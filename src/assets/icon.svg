@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <!-- Gradient for the monitor frame -->
+    <linearGradient id="frameGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#51576d"/>
+      <stop offset="100%" style="stop-color:#414559"/>
+    </linearGradient>
+    <!-- Gradient for the screen -->
+    <linearGradient id="screenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#303446"/>
+      <stop offset="100%" style="stop-color:#292c3c"/>
+    </linearGradient>
+    <!-- Accent gradient (mauve) -->
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#ca9ee6"/>
+      <stop offset="100%" style="stop-color:#babbf1"/>
+    </linearGradient>
+    <!-- Landscape gradient for wallpaper preview -->
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#8caaee"/>
+      <stop offset="60%" style="stop-color:#e5c890"/>
+      <stop offset="100%" style="stop-color:#ef9f76"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Monitor outer frame -->
+  <rect x="56" y="48" width="400" height="320" rx="20" ry="20" fill="url(#frameGrad)"/>
+
+  <!-- Monitor inner bezel -->
+  <rect x="72" y="64" width="368" height="288" rx="12" ry="12" fill="url(#screenGrad)"/>
+
+  <!-- Screen/wallpaper area -->
+  <rect x="88" y="80" width="336" height="256" rx="4" ry="4" fill="url(#skyGrad)"/>
+
+  <!-- Stylized mountains/landscape on screen -->
+  <path d="M88 336 L88 280 L160 220 L220 260 L300 180 L380 240 L424 200 L424 336 Z" fill="#626880" opacity="0.8"/>
+  <path d="M88 336 L88 300 L140 260 L200 290 L280 220 L360 280 L424 240 L424 336 Z" fill="#51576d" opacity="0.9"/>
+
+  <!-- Sun/moon accent -->
+  <circle cx="360" cy="140" r="32" fill="url(#accentGrad)" opacity="0.9"/>
+
+  <!-- Monitor stand neck -->
+  <rect x="216" y="368" width="80" height="48" fill="url(#frameGrad)"/>
+
+  <!-- Monitor stand base -->
+  <ellipse cx="256" cy="440" rx="100" ry="24" fill="url(#frameGrad)"/>
+
+  <!-- Play button overlay (indicates live wallpaper) -->
+  <circle cx="256" cy="208" r="48" fill="#303446" opacity="0.7"/>
+  <path d="M240 184 L240 232 L280 208 Z" fill="url(#accentGrad)"/>
+
+  <!-- Small animated indicator dots -->
+  <circle cx="380" cy="100" r="6" fill="#a6d189"/>
+  <circle cx="396" cy="100" r="6" fill="#e5c890"/>
+  <circle cx="412" cy="100" r="6" fill="#e78284"/>
+</svg>

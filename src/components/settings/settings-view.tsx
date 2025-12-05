@@ -1,0 +1,539 @@
+import { useState, useEffect } from "react";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Slider } from "@/components/ui/slider";
+import {
+  SettingsSection,
+  SettingsItem,
+  SettingsGroup,
+  SettingsGroupItem,
+} from "./settings-section";
+import {
+  Gauge,
+  Volume2,
+  Mouse,
+  KeyRound,
+  Server,
+  Save,
+  Trash2,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  AlertCircle,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  getWallpaperConfig,
+  updateWallpaperConfig,
+  getServiceStatus,
+  installService,
+  enableService,
+  disableService,
+  startService,
+  stopService,
+  storeSteamCredentials,
+  hasSteamCredentials,
+  deleteSteamCredentials,
+  type WallpaperConfig,
+  type ServiceStatus,
+} from "@/types/tauri";
+
+type QualityPreset = "Low" | "Medium" | "High";
+
+const QUALITY_PRESETS: Record<QualityPreset, { fps: number; label: string; description: string }> = {
+  Low: { fps: 15, label: "Low", description: "15 FPS, reduced quality" },
+  Medium: { fps: 30, label: "Medium", description: "30 FPS, balanced" },
+  High: { fps: 60, label: "High", description: "60 FPS, best quality" },
+};
+
+export function SettingsView() {
+  // Config state
+  const [config, setConfig] = useState<WallpaperConfig>({
+    fps: 30,
+    quality_preset: "Medium",
+    audio_enabled: true,
+    volume: 50,
+    mouse_input_enabled: false,
+    auto_pause_on_battery: true,
+    auto_pause_on_fullscreen: true,
+  });
+
+  // Service state
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus>({
+    installed: false,
+    enabled: false,
+    running: false,
+  });
+
+  // UI state
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Steam credentials state
+  const [steamUsername, setSteamUsername] = useState("");
+  const [steamPassword, setSteamPassword] = useState("");
+  const [hasCredentials, setHasCredentials] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [savingCredentials, setSavingCredentials] = useState(false);
+
+  // Load all settings on mount
+  useEffect(() => {
+    loadAllSettings();
+  }, []);
+
+  const loadAllSettings = async () => {
+    setLoading(true);
+    try {
+      await Promise.all([loadConfig(), loadServiceStatus(), loadCredentialStatus()]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadConfig = async () => {
+    try {
+      const currentConfig = await getWallpaperConfig();
+      setConfig(currentConfig);
+    } catch (error) {
+      console.error("Failed to load settings:", error);
+      toast.error("Failed to load settings");
+    }
+  };
+
+  const loadServiceStatus = async () => {
+    try {
+      const status = await getServiceStatus();
+      setServiceStatus(status);
+    } catch (error) {
+      console.error("Failed to load service status:", error);
+    }
+  };
+
+  const loadCredentialStatus = async () => {
+    try {
+      const status = await hasSteamCredentials();
+      setHasCredentials(status);
+    } catch (error) {
+      console.error("Failed to load credential status:", error);
+    }
+  };
+
+  // Save settings
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await updateWallpaperConfig(config);
+      toast.success("Settings saved successfully");
+    } catch (error) {
+      console.error("Failed to save settings:", error);
+      toast.error(`Failed to save settings: ${error}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Handle preset change
+  const handlePresetChange = (preset: QualityPreset) => {
+    setConfig({
+      ...config,
+      fps: QUALITY_PRESETS[preset].fps,
+      quality_preset: preset,
+    });
+  };
+
+  // Service handlers
+  const handleInstallService = async () => {
+    try {
+      await installService();
+      await loadServiceStatus();
+      toast.success("Service installed! Enable it to auto-start your wallpaper on login.");
+    } catch (error) {
+      console.error("Failed to install service:", error);
+      toast.error(`Failed to install service: ${error}`);
+    }
+  };
+
+  const handleToggleService = async () => {
+    try {
+      if (serviceStatus.enabled) {
+        await disableService();
+        toast.success("Auto-start disabled");
+      } else {
+        await enableService();
+        toast.success("Auto-start enabled");
+      }
+      await loadServiceStatus();
+    } catch (error) {
+      console.error("Failed to toggle service:", error);
+      toast.error(`Failed to toggle service: ${error}`);
+    }
+  };
+
+  const handleStartStopService = async () => {
+    try {
+      if (serviceStatus.running) {
+        await stopService();
+        toast.success("Service stopped");
+      } else {
+        await startService();
+        toast.success("Service started");
+      }
+      await loadServiceStatus();
+    } catch (error) {
+      console.error("Failed to start/stop service:", error);
+      toast.error(`Failed to ${serviceStatus.running ? "stop" : "start"} service: ${error}`);
+    }
+  };
+
+  // Credential handlers
+  const handleSaveCredentials = async () => {
+    if (!steamUsername.trim() || !steamPassword.trim()) {
+      toast.error("Please enter both username and password");
+      return;
+    }
+
+    setSavingCredentials(true);
+    try {
+      await storeSteamCredentials(steamUsername, steamPassword);
+      await loadCredentialStatus();
+      toast.success("Steam credentials saved securely");
+      setSteamPassword("");
+      setSteamUsername("");
+    } catch (error) {
+      console.error("Failed to save credentials:", error);
+      toast.error(`Failed to save credentials: ${error}`);
+    } finally {
+      setSavingCredentials(false);
+    }
+  };
+
+  const handleDeleteCredentials = async () => {
+    try {
+      await deleteSteamCredentials();
+      await loadCredentialStatus();
+      toast.success("Steam credentials deleted");
+    } catch (error) {
+      console.error("Failed to delete credentials:", error);
+      toast.error(`Failed to delete credentials: ${error}`);
+    }
+  };
+
+  // Loading state
+  if (loading) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <Loader2 className="size-8 animate-spin text-accent" />
+          <p className="text-sm text-foreground-muted">Loading settings...</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-3xl space-y-8 p-6">
+        {/* Header */}
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-2xl font-bold">Settings</h1>
+            <p className="text-sm text-foreground-muted">
+              Configure wallpaper engine behavior and system integration
+            </p>
+          </div>
+          <Button onClick={handleSave} disabled={saving} className="gap-2">
+            {saving ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <Save className="size-4" />
+            )}
+            {saving ? "Saving..." : "Save Settings"}
+          </Button>
+        </div>
+
+        {/* Performance Section */}
+        <SettingsSection
+          title="Performance"
+          description="Adjust quality and resource usage"
+          icon={Gauge}
+        >
+          {/* Quality Presets */}
+          <div className="rounded-lg border border-border bg-surface p-4">
+            <p className="mb-3 text-sm font-medium">Quality Preset</p>
+            <div className="flex gap-2">
+              {(Object.keys(QUALITY_PRESETS) as QualityPreset[]).map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => handlePresetChange(preset)}
+                  className={cn(
+                    "flex-1 rounded-md border px-4 py-2 text-sm font-medium transition-colors",
+                    config.quality_preset === preset
+                      ? "border-accent bg-accent text-white"
+                      : "border-border bg-surface-elevated hover:border-accent/50"
+                  )}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-foreground-muted">
+              {QUALITY_PRESETS[config.quality_preset as QualityPreset]?.description}
+            </p>
+          </div>
+
+          {/* FPS Slider */}
+          <SettingsItem label="Frame Rate" description={`${config.fps} FPS`}>
+            <div className="w-32">
+              <Slider
+                value={[config.fps]}
+                min={15}
+                max={60}
+                step={5}
+                onValueChange={([value]) => setConfig({ ...config, fps: value })}
+              />
+            </div>
+          </SettingsItem>
+
+          {/* Auto-pause options */}
+          <SettingsGroup>
+            <SettingsGroupItem
+              label="Auto-pause on low battery"
+              description="Save power when running on battery"
+            >
+              <Switch
+                checked={config.auto_pause_on_battery}
+                onCheckedChange={(checked) =>
+                  setConfig({ ...config, auto_pause_on_battery: checked })
+                }
+              />
+            </SettingsGroupItem>
+            <SettingsGroupItem
+              label="Auto-pause when apps are fullscreen"
+              description="Pause wallpaper when gaming or watching videos"
+            >
+              <Switch
+                checked={config.auto_pause_on_fullscreen}
+                onCheckedChange={(checked) =>
+                  setConfig({ ...config, auto_pause_on_fullscreen: checked })
+                }
+              />
+            </SettingsGroupItem>
+          </SettingsGroup>
+        </SettingsSection>
+
+        {/* Audio Section */}
+        <SettingsSection
+          title="Audio"
+          description="Configure wallpaper sound settings"
+          icon={Volume2}
+        >
+          <SettingsItem
+            label="Enable audio"
+            description="Allow wallpapers to play sound"
+          >
+            <Switch
+              checked={config.audio_enabled}
+              onCheckedChange={(checked) =>
+                setConfig({ ...config, audio_enabled: checked })
+              }
+            />
+          </SettingsItem>
+
+          {config.audio_enabled && (
+            <SettingsItem label="Volume" description={`${config.volume}%`}>
+              <div className="w-32">
+                <Slider
+                  value={[config.volume]}
+                  min={0}
+                  max={100}
+                  step={5}
+                  onValueChange={([value]) =>
+                    setConfig({ ...config, volume: value })
+                  }
+                />
+              </div>
+            </SettingsItem>
+          )}
+        </SettingsSection>
+
+        {/* Input Section */}
+        <SettingsSection
+          title="Input"
+          description="Mouse and keyboard interaction"
+          icon={Mouse}
+        >
+          <SettingsItem
+            label="Enable mouse interaction"
+            description="Allow interactive wallpapers to respond to mouse"
+          >
+            <Switch
+              checked={config.mouse_input_enabled}
+              onCheckedChange={(checked) =>
+                setConfig({ ...config, mouse_input_enabled: checked })
+              }
+            />
+          </SettingsItem>
+        </SettingsSection>
+
+        {/* Steam Credentials Section */}
+        <SettingsSection
+          title="Steam Credentials"
+          description="Required to download wallpapers from the Workshop"
+          icon={KeyRound}
+        >
+          {/* Status */}
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-surface p-4">
+            {hasCredentials ? (
+              <>
+                <CheckCircle2 className="size-5 text-success" />
+                <span className="text-sm">Credentials stored securely</span>
+              </>
+            ) : (
+              <>
+                <XCircle className="size-5 text-error" />
+                <span className="text-sm">No credentials saved</span>
+              </>
+            )}
+          </div>
+
+          {/* Credential inputs */}
+          <div className="space-y-3 rounded-lg border border-border bg-surface p-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Steam Username</label>
+              <Input
+                type="text"
+                placeholder="Enter your Steam username"
+                value={steamUsername}
+                onChange={(e) => setSteamUsername(e.target.value)}
+                disabled={savingCredentials}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Steam Password</label>
+              <div className="relative">
+                <Input
+                  type={showPassword ? "text" : "password"}
+                  placeholder="Enter your Steam password"
+                  value={steamPassword}
+                  onChange={(e) => setSteamPassword(e.target.value)}
+                  disabled={savingCredentials}
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                >
+                  {showPassword ? (
+                    <EyeOff className="size-4" />
+                  ) : (
+                    <Eye className="size-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <Button
+                onClick={handleSaveCredentials}
+                disabled={savingCredentials || !steamUsername.trim() || !steamPassword.trim()}
+                className="gap-2"
+              >
+                {savingCredentials ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                Save Credentials
+              </Button>
+              {hasCredentials && (
+                <Button
+                  variant="outline"
+                  onClick={handleDeleteCredentials}
+                  className="gap-2 text-error hover:text-error"
+                >
+                  <Trash2 className="size-4" />
+                  Delete
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-start gap-2 text-xs text-foreground-muted">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" />
+            <p>
+              Your password is never stored in plain text. It's encrypted by your
+              system keyring (GNOME Keyring/KWallet).
+            </p>
+          </div>
+        </SettingsSection>
+
+        {/* System Service Section */}
+        <SettingsSection
+          title="System Service"
+          description="Auto-start wallpaper on login"
+          icon={Server}
+        >
+          {/* Service Status */}
+          <div className="rounded-lg border border-border bg-surface p-4">
+            <div className="grid grid-cols-3 gap-4 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="text-foreground-muted">Installed:</span>
+                {serviceStatus.installed ? (
+                  <CheckCircle2 className="size-4 text-success" />
+                ) : (
+                  <XCircle className="size-4 text-error" />
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-foreground-muted">Enabled:</span>
+                {serviceStatus.enabled ? (
+                  <CheckCircle2 className="size-4 text-success" />
+                ) : (
+                  <XCircle className="size-4 text-error" />
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-foreground-muted">Running:</span>
+                {serviceStatus.running ? (
+                  <CheckCircle2 className="size-4 text-success" />
+                ) : (
+                  <XCircle className="size-4 text-error" />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Service Actions */}
+          <div className="flex gap-2">
+            {!serviceStatus.installed ? (
+              <Button onClick={handleInstallService}>Install Service</Button>
+            ) : (
+              <>
+                <Button variant="outline" onClick={handleToggleService}>
+                  {serviceStatus.enabled ? "Disable Auto-Start" : "Enable Auto-Start"}
+                </Button>
+                <Button
+                  variant={serviceStatus.running ? "destructive" : "default"}
+                  onClick={handleStartStopService}
+                >
+                  {serviceStatus.running ? "Stop Service" : "Start Service"}
+                </Button>
+              </>
+            )}
+          </div>
+
+          <p className="text-xs text-foreground-muted">
+            The wallpaper service keeps your selected wallpaper running. Enable
+            auto-start to launch it automatically when you log in.
+          </p>
+        </SettingsSection>
+      </div>
+    </div>
+  );
+}

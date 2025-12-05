@@ -1,0 +1,291 @@
+use anyhow::{anyhow, Context, Result};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::fs;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command as TokioCommand};
+use tokio::sync::Mutex;
+
+use super::auth::SteamAuth;
+use super::progress::{DownloadProgress, ProgressTracker};
+
+const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
+
+pub struct SteamCMD {
+    steamcmd_path: PathBuf,
+    auth: SteamAuth,
+    persistent_session: Arc<Mutex<Option<Child>>>,
+    is_logged_in: Arc<Mutex<bool>>,
+}
+
+impl SteamCMD {
+    pub fn new() -> Result<Self> {
+        let auth = SteamAuth::new();
+        let steamcmd_path = auth
+            .get_steamcmd_path()
+            .context("SteamCMD not found. Please install SteamCMD first.")?;
+
+        Ok(Self {
+            steamcmd_path,
+            auth,
+            persistent_session: Arc::new(Mutex::new(None)),
+            is_logged_in: Arc::new(Mutex::new(false)),
+        })
+    }
+
+    /// Download a workshop item with authenticated user
+    pub async fn download_item_authenticated(
+        &self,
+        workshop_id: &str,
+        username: &str,
+        password: &str,
+        two_factor_code: Option<&str>,
+        progress_tracker: Option<ProgressTracker>,
+    ) -> Result<PathBuf> {
+        log::info!(
+            "Downloading workshop item with authentication: {}",
+            workshop_id
+        );
+
+        // Update progress: connecting
+        if let Some(ref tracker) = progress_tracker {
+            let mut progress_map = tracker.write().await;
+            progress_map.insert(
+                workshop_id.to_string(),
+                DownloadProgress::connecting(workshop_id.to_string()),
+            );
+        }
+
+        // Get the Steam installation path for downloads
+        log::info!("Retrieving Steam installation path...");
+        let steam_path = self
+            .auth
+            .get_steam_path()
+            .ok_or_else(|| anyhow!("Steam installation not found"))?;
+        log::info!("Steam path: {:?}", steam_path);
+
+        log::info!("Building SteamCMD command...");
+
+        // Set working directory to SteamCMD directory so it can find/save sentry files
+        let steamcmd_dir = self.steamcmd_path.parent()
+            .ok_or_else(|| anyhow!("Failed to get SteamCMD directory"))?;
+
+        let mut cmd = TokioCommand::new(&self.steamcmd_path);
+        cmd.current_dir(steamcmd_dir)
+            .arg("+force_install_dir")
+            .arg(&steam_path)
+            .arg("+login")
+            .arg(username)
+            .arg(password);
+
+        // Add 2FA code if provided
+        if let Some(code) = two_factor_code {
+            log::info!("Using provided 2FA code");
+            cmd.arg(code);
+        } else {
+            log::info!("No 2FA code provided - will rely on sentry file or mobile approval");
+        }
+
+        cmd.arg("+workshop_download_item")
+            .arg(WALLPAPER_ENGINE_APP_ID.to_string())
+            .arg(workshop_id)
+            .arg("validate")
+            .arg("+quit")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        log::info!("SteamCMD command: {:?}", cmd);
+        log::info!("SteamCMD working directory: {:?}", steamcmd_dir);
+        log::info!("Spawning SteamCMD process...");
+        let mut child = cmd.spawn().context("Failed to spawn SteamCMD process")?;
+        let pid = child.id();
+        log::info!("SteamCMD process spawned with PID: {:?}", pid);
+
+        // Capture stdout for logging and progress tracking
+        if let Some(stdout) = child.stdout.take() {
+            log::info!("Starting stdout capture task");
+            let reader = BufReader::new(stdout);
+            let mut lines = reader.lines();
+            let tracker_clone = progress_tracker.clone();
+            let workshop_id_clone = workshop_id.to_string();
+
+            tokio::spawn(async move {
+                log::info!("Stdout capture task started");
+                let mut line_count = 0;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    line_count += 1;
+                    log::info!("SteamCMD stdout [{}]: {}", line_count, line);
+
+                    // Update progress based on SteamCMD output
+                    if let Some(ref tracker) = tracker_clone {
+                        if line.contains("Downloading item") {
+                            let mut progress_map = tracker.write().await;
+                            progress_map.insert(
+                                workshop_id_clone.clone(),
+                                DownloadProgress::downloading(workshop_id_clone.clone()),
+                            );
+                        } else if line.contains("Success. Downloaded item") {
+                            // Parse bytes from success message
+                            let bytes = line
+                                .split('(')
+                                .nth(1)
+                                .and_then(|s| s.split(' ').next())
+                                .and_then(|s| s.parse::<u64>().ok());
+
+                            let mut progress_map = tracker.write().await;
+                            progress_map.insert(
+                                workshop_id_clone.clone(),
+                                DownloadProgress::complete(workshop_id_clone.clone(), bytes),
+                            );
+                        }
+                    }
+                }
+                log::info!("Stdout capture task ended, captured {} lines", line_count);
+            });
+        } else {
+            log::warn!("No stdout to capture!");
+        }
+
+        // Capture stderr to prevent pipe buffer deadlock
+        if let Some(stderr) = child.stderr.take() {
+            log::info!("Starting stderr capture task");
+            let reader = BufReader::new(stderr);
+            let mut lines = reader.lines();
+
+            tokio::spawn(async move {
+                log::info!("Stderr capture task started");
+                let mut line_count = 0;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    line_count += 1;
+                    log::warn!("SteamCMD stderr [{}]: {}", line_count, line);
+                }
+                log::info!("Stderr capture task ended, captured {} lines", line_count);
+            });
+        } else {
+            log::warn!("No stderr to capture!");
+        }
+
+        log::info!("Waiting for SteamCMD process to complete...");
+        let status = child
+            .wait()
+            .await
+            .context("Failed to wait for SteamCMD process")?;
+
+        log::info!("SteamCMD process completed with status: {:?}", status);
+
+        if !status.success() {
+            // Mark download as failed
+            if let Some(ref tracker) = progress_tracker {
+                let mut progress_map = tracker.write().await;
+                progress_map.insert(
+                    workshop_id.to_string(),
+                    DownloadProgress::failed(
+                        workshop_id.to_string(),
+                        format!("SteamCMD failed with status: {}", status),
+                    ),
+                );
+            }
+            return Err(anyhow!("SteamCMD failed with status: {}", status));
+        }
+
+        log::info!("Getting workshop path for verification...");
+        let workshop_path = self.auth.get_workshop_path()?;
+        let item_path = workshop_path.join(workshop_id);
+
+        log::info!("Checking for downloaded item at: {:?}", item_path);
+
+        if !item_path.exists() {
+            // Mark download as failed
+            if let Some(ref tracker) = progress_tracker {
+                let mut progress_map = tracker.write().await;
+                progress_map.insert(
+                    workshop_id.to_string(),
+                    DownloadProgress::failed(
+                        workshop_id.to_string(),
+                        "Item was not downloaded to expected location".to_string(),
+                    ),
+                );
+            }
+            return Err(anyhow!(
+                "Workshop item was not downloaded to expected location: {:?}",
+                item_path
+            ));
+        }
+
+        log::info!("Successfully downloaded workshop item to: {:?}", item_path);
+        Ok(item_path)
+    }
+
+    /// Check if a workshop item is already downloaded
+    pub async fn is_item_downloaded(&self, workshop_id: &str) -> Result<bool> {
+        let workshop_path = self.auth.get_workshop_path()?;
+        let item_path = workshop_path.join(workshop_id);
+        Ok(item_path.exists())
+    }
+
+    /// Get the local path for a workshop item
+    pub async fn get_item_path(&self, workshop_id: &str) -> Result<PathBuf> {
+        let workshop_path = self.auth.get_workshop_path()?;
+        let item_path = workshop_path.join(workshop_id);
+
+        if !item_path.exists() {
+            return Err(anyhow!("Workshop item not found locally: {}", workshop_id));
+        }
+
+        Ok(item_path)
+    }
+
+    /// List all downloaded workshop items
+    pub async fn list_downloaded_items(&self) -> Result<Vec<String>> {
+        let workshop_path = self.auth.get_workshop_path()?;
+
+        if !workshop_path.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut entries = fs::read_dir(&workshop_path)
+            .await
+            .context("Failed to read workshop directory")?;
+
+        let mut items = Vec::new();
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .context("Failed to read directory entry")?
+        {
+            if entry
+                .file_type()
+                .await
+                .map(|ft| ft.is_dir())
+                .unwrap_or(false)
+            {
+                if let Some(name) = entry.file_name().to_str() {
+                    items.push(name.to_string());
+                }
+            }
+        }
+
+        Ok(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_steamcmd_detection() {
+        let result = SteamCMD::new();
+        println!("SteamCMD available: {}", result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_list_downloaded_items() {
+        if let Ok(steamcmd) = SteamCMD::new() {
+            let items = steamcmd.list_downloaded_items().await;
+            println!("Downloaded items: {:?}", items);
+        }
+    }
+}

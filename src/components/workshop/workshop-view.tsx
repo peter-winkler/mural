@@ -1,0 +1,479 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+import { FilterBar, type FilterOption } from "./filter-bar";
+import { WallpaperGrid, WallpaperDetail, type WallpaperData } from "@/components/wallpaper";
+import { AlertCircle } from "lucide-react";
+import {
+  searchWorkshop,
+  downloadWallpaper,
+  isWallpaperDownloaded,
+  getWallpaperPath,
+  startWallpaper,
+  startPreview,
+  unsubscribeFromWorkshop,
+  type WorkshopItem,
+  type SortType,
+} from "@/types/tauri";
+import { toast } from "sonner";
+
+// Common Wallpaper Engine categories (exact tag names from Steam Workshop)
+const CATEGORIES: FilterOption[] = [
+  { value: "Anime", label: "Anime" },
+  { value: "Abstract", label: "Abstract" },
+  { value: "Nature", label: "Nature" },
+  { value: "Sci-Fi", label: "Sci-Fi" },
+  { value: "Fantasy", label: "Fantasy" },
+  { value: "Game", label: "Gaming" },
+  { value: "Relaxing", label: "Relaxing" },
+  { value: "MMD", label: "MMD" },
+  { value: "Landscape", label: "Landscape" },
+  { value: "Girls", label: "Girls" },
+  { value: "Technology", label: "Technology" },
+  { value: "Cyberpunk", label: "Cyberpunk" },
+];
+
+// Common wallpaper resolutions (exact tag names from Steam Workshop)
+const RESOLUTIONS: FilterOption[] = [
+  { value: "1920 x 1080", label: "1920×1080 (FHD)" },
+  { value: "2560 x 1440", label: "2560×1440 (QHD)" },
+  { value: "3840 x 2160", label: "3840×2160 (4K)" },
+  { value: "Ultrawide 2560 x 1080", label: "Ultrawide 21:9" },
+  { value: "Ultrawide 3440 x 1440", label: "Ultrawide QHD" },
+  { value: "Dual 3840 x 1080", label: "Dual Monitor" },
+  { value: "Triple 5760 x 1080", label: "Triple Monitor" },
+];
+
+function workshopItemToWallpaperData(
+  item: WorkshopItem,
+  isDownloaded: boolean = false,
+  downloadProgress?: number
+): WallpaperData {
+  // Calculate rating percentage from vote data
+  let rating: number | undefined;
+  if (item.vote_data) {
+    const total = item.vote_data.votes_up + item.vote_data.votes_down;
+    if (total > 0) {
+      rating = Math.round((item.vote_data.votes_up / total) * 100);
+    }
+  }
+
+  // Extract type from tags
+  const typeTag = item.tags?.find((t) =>
+    ["Scene", "Video", "Web", "Application"].includes(t.tag)
+  );
+
+  // Extract resolution from tags
+  const resTag = item.tags?.find((t) =>
+    t.tag.includes("x") || t.tag.includes("Ultrawide") || t.tag.includes("Dual") || t.tag.includes("Triple")
+  );
+
+  return {
+    id: item.publishedfileid,
+    workshopId: item.publishedfileid,
+    title: item.title,
+    author: item.creator || "Unknown",
+    previewUrl: item.preview_url,
+    rating,
+    subscriptions: item.subscriptions,
+    isDownloaded,
+    isFavorite: false,
+    downloadProgress,
+    type: typeTag?.tag,
+    resolution: resTag?.tag?.replace(" x ", "×"),
+  };
+}
+
+export function WorkshopView() {
+  // Filter state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<SortType>("popular");
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [selectedResolutions, setSelectedResolutions] = useState<string[]>([]);
+  const [safeMode, setSafeMode] = useState(true); // Default to safe mode enabled
+
+  // Data state
+  const [items, setItems] = useState<WorkshopItem[]>([]);
+  const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
+  const [downloadProgress, setDownloadProgress] = useState<Map<string, number>>(new Map());
+  const [loading, setLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [error, setError] = useState<string>("");
+
+  // Detail modal state
+  const [selectedWallpaper, setSelectedWallpaper] = useState<WallpaperData | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  // Track loaded IDs to prevent duplicates
+  const loadedIdsRef = useRef(new Set<string>());
+  const isLoadingRef = useRef(false);
+  const hasInitializedRef = useRef(false);
+  const itemsPerPage = 20;
+
+  // Track current filter values to detect actual changes
+  const currentFiltersRef = useRef({
+    sortBy,
+    selectedCategories: [...selectedCategories],
+    selectedResolutions: [...selectedResolutions],
+    safeMode,
+  });
+
+  // Load items
+  const loadItems = useCallback(
+    async (page: number, isInitialLoad: boolean = false) => {
+      console.log("[WorkshopView] loadItems called:", { page, isInitialLoad, isLoadingRef: isLoadingRef.current });
+
+      // Prevent concurrent initial loads (React StrictMode double-render issue)
+      if (isInitialLoad && isLoadingRef.current) {
+        console.log("[WorkshopView] Already loading, skipping duplicate call");
+        return;
+      }
+
+      // Clear loaded IDs on initial load to prevent duplicate filtering issues
+      if (isInitialLoad) {
+        isLoadingRef.current = true;
+        loadedIdsRef.current.clear();
+        setLoading(true);
+      } else {
+        setIsLoadingMore(true);
+      }
+      setError("");
+
+      try {
+        // Build tags array from selected filters
+        // Add "Everyone" tag when safe mode is enabled to exclude mature content
+        const tags = [
+          ...selectedCategories,
+          ...selectedResolutions,
+          ...(safeMode ? ["Everyone"] : []),
+        ];
+
+        // Use null query for popular/browse mode
+        const query = searchQuery || null;
+
+        const results = await searchWorkshop(query, page, itemsPerPage, tags, sortBy);
+
+        // Filter out duplicates
+        console.log("[WorkshopView] Results received:", results.length, "items");
+        console.log("[WorkshopView] loadedIdsRef size before filter:", loadedIdsRef.current.size);
+        const newItems = results.filter(
+          (item) => !loadedIdsRef.current.has(item.publishedfileid)
+        );
+        console.log("[WorkshopView] After filtering duplicates:", newItems.length, "items");
+
+        // Track loaded IDs
+        newItems.forEach((item) => loadedIdsRef.current.add(item.publishedfileid));
+        console.log("[WorkshopView] loadedIdsRef size after adding:", loadedIdsRef.current.size);
+
+        // Check download status for new items
+        const downloadStatusPromises = newItems.map(async (item) => {
+          try {
+            const downloaded = await isWallpaperDownloaded(item.publishedfileid);
+            return { id: item.publishedfileid, downloaded };
+          } catch {
+            return { id: item.publishedfileid, downloaded: false };
+          }
+        });
+
+        const downloadStatuses = await Promise.all(downloadStatusPromises);
+        setDownloadedIds((prevDownloadedIds) => {
+          const newDownloadedIds = new Set(prevDownloadedIds);
+          downloadStatuses.forEach(({ id, downloaded }) => {
+            if (downloaded) {
+              newDownloadedIds.add(id);
+            }
+          });
+          return newDownloadedIds;
+        });
+
+        // Update items state
+        if (isInitialLoad) {
+          console.log("[WorkshopView] Setting items (initial load):", newItems.length, "items");
+          setItems(newItems);
+        } else {
+          console.log("[WorkshopView] Appending items:", newItems.length, "new items");
+          setItems((prev) => [...prev, ...newItems]);
+        }
+
+        // Check if there are more items to load
+        setHasMore(results.length === itemsPerPage);
+        console.log("[WorkshopView] loadItems complete, hasMore:", results.length === itemsPerPage);
+      } catch (err) {
+        console.error("[WorkshopView] Failed to load items:", err);
+        const errorMsg = String(err);
+        if (errorMsg.includes("Forbidden") || errorMsg.includes("key=")) {
+          setError(
+            "Search requires a Steam API key. Browse popular wallpapers instead, or add your Steam Web API key in Settings."
+          );
+        } else {
+          setError(`Failed to load wallpapers: ${errorMsg}`);
+        }
+        setHasMore(false);
+      } finally {
+        setLoading(false);
+        setIsLoadingMore(false);
+        if (isInitialLoad) {
+          isLoadingRef.current = false;
+        }
+      }
+    },
+    [searchQuery, sortBy, selectedCategories, selectedResolutions, safeMode]
+  );
+
+  // Reset and reload when filters change
+  useEffect(() => {
+    // Check if filters actually changed (avoid re-render-triggered reloads)
+    const prev = currentFiltersRef.current;
+    const categoriesChanged = JSON.stringify(prev.selectedCategories) !== JSON.stringify(selectedCategories);
+    const resolutionsChanged = JSON.stringify(prev.selectedResolutions) !== JSON.stringify(selectedResolutions);
+    const sortChanged = prev.sortBy !== sortBy;
+    const safeModeChanged = prev.safeMode !== safeMode;
+
+    const filtersActuallyChanged = categoriesChanged || resolutionsChanged || sortChanged || safeModeChanged;
+
+    // On first run (initialization), load items
+    if (!hasInitializedRef.current) {
+      hasInitializedRef.current = true;
+      console.log("[WorkshopView] Initial load");
+      loadItems(1, true);
+      return;
+    }
+
+    // Skip if filters haven't actually changed (just a re-render)
+    if (!filtersActuallyChanged) {
+      console.log("[WorkshopView] Filters unchanged, skipping reload");
+      return;
+    }
+
+    // Update the ref to track current filter values
+    currentFiltersRef.current = {
+      sortBy,
+      selectedCategories: [...selectedCategories],
+      selectedResolutions: [...selectedResolutions],
+      safeMode,
+    };
+
+    console.log("[WorkshopView] Filter change detected, reloading items:", {
+      sortBy,
+      selectedCategories,
+      selectedResolutions,
+      safeMode,
+    });
+    setItems([]);
+    setCurrentPage(1);
+    setHasMore(true);
+    setError("");
+    // loadedIdsRef is cleared inside loadItems when isInitialLoad=true
+    loadItems(1, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortBy, selectedCategories, selectedResolutions, safeMode]);
+
+  // Handle search
+  const handleSearch = () => {
+    console.log("[WorkshopView] Search triggered");
+    setItems([]);
+    setCurrentPage(1);
+    setHasMore(true);
+    setError("");
+    // loadedIdsRef is cleared inside loadItems when isInitialLoad=true
+    loadItems(1, true);
+  };
+
+  // Load more for infinite scroll
+  const handleLoadMore = useCallback(() => {
+    if (!isLoadingMore && !loading && hasMore) {
+      const nextPage = currentPage + 1;
+      setCurrentPage(nextPage);
+      loadItems(nextPage, false);
+    }
+  }, [currentPage, isLoadingMore, loading, hasMore, loadItems]);
+
+  // Convert items to WallpaperData
+  const wallpapers: WallpaperData[] = items.map((item) =>
+    workshopItemToWallpaperData(
+      item,
+      downloadedIds.has(item.publishedfileid),
+      downloadProgress.get(item.publishedfileid)
+    )
+  );
+
+  // Handle subscribe (download) or apply
+  const handleApply = async (wallpaper: WallpaperData) => {
+    if (!wallpaper.workshopId) return;
+
+    if (!wallpaper.isDownloaded) {
+      // Subscribe: download only, don't apply
+      const workshopId = wallpaper.workshopId;
+      try {
+        toast.info(`Subscribing to "${wallpaper.title}"...`);
+        // Mark as downloading (use -1 to indicate spinner mode)
+        setDownloadProgress((prev) => new Map(prev).set(workshopId, -1));
+
+        // Start download (this blocks until complete)
+        try {
+          await downloadWallpaper(workshopId);
+
+          // Download succeeded - clear progress and mark as downloaded
+          setDownloadProgress((prev) => {
+            const next = new Map(prev);
+            next.delete(workshopId);
+            return next;
+          });
+          setDownloadedIds((prev) => new Set(prev).add(workshopId));
+          toast.success(`Subscribed to "${wallpaper.title}"`);
+        } catch (err) {
+          // Download failed
+          console.error("Subscribe failed:", err);
+          toast.error(`Subscribe failed: ${err}`);
+          setDownloadProgress((prev) => {
+            const next = new Map(prev);
+            next.delete(workshopId);
+            return next;
+          });
+        }
+      } catch (err) {
+        console.error("Subscribe setup failed:", err);
+        toast.error(`Subscribe failed: ${err}`);
+        setDownloadProgress((prev) => {
+          const next = new Map(prev);
+          next.delete(workshopId);
+          return next;
+        });
+      }
+    } else {
+      // Already downloaded, apply directly
+      try {
+        const path = await getWallpaperPath(wallpaper.workshopId);
+        await startWallpaper(path);
+        toast.success(`Applied "${wallpaper.title}"`);
+      } catch (err) {
+        console.error("Failed to apply wallpaper:", err);
+        toast.error(`Failed to apply: ${err}`);
+      }
+    }
+  };
+
+  // Handle view details
+  const handleViewDetails = (wallpaper: WallpaperData) => {
+    setSelectedWallpaper(wallpaper);
+    setDetailOpen(true);
+  };
+
+  // Handle preview (windowed mode)
+  const handlePreview = async (wallpaper: WallpaperData) => {
+    if (!wallpaper.workshopId || !wallpaper.isDownloaded) return;
+
+    try {
+      const path = await getWallpaperPath(wallpaper.workshopId);
+      await startPreview(path);
+      toast.success(`Previewing "${wallpaper.title}"`);
+    } catch (err) {
+      console.error("Failed to preview wallpaper:", err);
+      toast.error(`Failed to preview: ${err}`);
+    }
+  };
+
+  // Handle open in workshop
+  const handleOpenInWorkshop = (wallpaper: WallpaperData) => {
+    if (wallpaper.workshopId) {
+      window.open(
+        `https://steamcommunity.com/sharedfiles/filedetails/?id=${wallpaper.workshopId}`,
+        "_blank"
+      );
+    }
+  };
+
+  // Handle unsubscribe from Steam Workshop (optimistic update)
+  const handleUnsubscribe = (wallpaper: WallpaperData) => {
+    if (!wallpaper.workshopId) return;
+
+    const workshopId = wallpaper.workshopId;
+    const title = wallpaper.title;
+
+    // Optimistically update UI immediately
+    setDownloadedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(workshopId);
+      return next;
+    });
+
+    // Fire off the API call without blocking
+    unsubscribeFromWorkshop(workshopId)
+      .then(() => {
+        toast.success(`Unsubscribed from "${title}"`);
+      })
+      .catch((err) => {
+        console.error("Failed to unsubscribe:", err);
+        toast.error(`Failed to unsubscribe: ${err}`);
+        // Revert the optimistic update on failure
+        setDownloadedIds((prev) => new Set(prev).add(workshopId));
+      });
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Filter Bar */}
+      <div className="shrink-0 p-4 border-b border-border">
+        <FilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSearch={handleSearch}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
+          selectedCategories={selectedCategories}
+          onCategoriesChange={setSelectedCategories}
+          selectedResolutions={selectedResolutions}
+          onResolutionsChange={setSelectedResolutions}
+          categories={CATEGORIES}
+          resolutions={RESOLUTIONS}
+          safeMode={safeMode}
+          onSafeModeChange={setSafeMode}
+        />
+      </div>
+
+      {/* Error Banner */}
+      {error && (
+        <div className="mx-4 mt-4 p-4 rounded-lg bg-error/10 border border-error/30 flex items-start gap-3">
+          <AlertCircle className="size-5 text-error shrink-0 mt-0.5" />
+          <p className="text-sm text-error">{error}</p>
+        </div>
+      )}
+
+      {/* Grid */}
+      <div className="flex-1 min-h-0 p-4">
+        <WallpaperGrid
+          wallpapers={wallpapers}
+          isLoading={loading}
+          showWorkshopActions={true}
+          onApply={handleApply}
+          onPreview={handlePreview}
+          onViewDetails={handleViewDetails}
+          onOpenInWorkshop={handleOpenInWorkshop}
+          onUnsubscribe={handleUnsubscribe}
+          onLoadMore={handleLoadMore}
+          hasMore={hasMore}
+          emptyState={
+            <div className="text-center py-12">
+              <p className="text-lg font-medium text-foreground-secondary">
+                No wallpapers found
+              </p>
+              <p className="text-sm text-foreground-muted mt-1">
+                Try adjusting your search or filters
+              </p>
+            </div>
+          }
+        />
+      </div>
+
+      {/* Detail Modal */}
+      <WallpaperDetail
+        wallpaper={selectedWallpaper}
+        open={detailOpen}
+        onOpenChange={setDetailOpen}
+        onApply={handleApply}
+        onPreview={handlePreview}
+        onOpenInWorkshop={handleOpenInWorkshop}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,323 @@
+use anyhow::{Context, Result};
+use chrono::Utc;
+use directories::BaseDirs;
+use sqlx::{sqlite::SqlitePool, Row};
+use std::path::PathBuf;
+
+use super::models::{Collection, NewWallpaper, Wallpaper, WallpaperFilter};
+
+pub struct LibraryDatabase {
+    pool: SqlitePool,
+}
+
+impl LibraryDatabase {
+    pub async fn new() -> Result<Self> {
+        let db_path = Self::get_db_path()?;
+
+        // Create parent directory if it doesn't exist
+        if let Some(parent) = db_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        let connection_string = format!("sqlite:{}?mode=rwc", db_path.display());
+
+        let pool = SqlitePool::connect(&connection_string)
+            .await
+            .context("Failed to connect to database")?;
+
+        let db = Self { pool };
+
+        // Run migrations
+        db.run_migrations().await?;
+
+        Ok(db)
+    }
+
+    fn get_db_path() -> Result<PathBuf> {
+        let base_dirs = BaseDirs::new().context("Failed to get base directories")?;
+        let data_dir = base_dirs.data_dir();
+        let app_dir = data_dir.join("wallpaper-engine-browser");
+
+        Ok(app_dir.join("library.db"))
+    }
+
+    async fn run_migrations(&self) -> Result<()> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS wallpapers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workshop_id TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                author TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                preview_path TEXT,
+                downloaded_at TEXT NOT NULL,
+                last_used TEXT,
+                favorite BOOLEAN NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '[]'
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS collections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS collection_items (
+                collection_id INTEGER NOT NULL,
+                wallpaper_id INTEGER NOT NULL,
+                PRIMARY KEY (collection_id, wallpaper_id),
+                FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+                FOREIGN KEY (wallpaper_id) REFERENCES wallpapers(id) ON DELETE CASCADE
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        // Create indexes
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_wallpapers_workshop_id ON wallpapers(workshop_id)")
+            .execute(&self.pool)
+            .await?;
+
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_wallpapers_favorite ON wallpapers(favorite)")
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    // Wallpaper operations
+
+    pub async fn add_wallpaper(&self, wallpaper: NewWallpaper) -> Result<i64> {
+        let tags_json = serde_json::to_string(&wallpaper.tags)?;
+        let now = Utc::now().to_rfc3339();
+
+        let result = sqlx::query(
+            r#"
+            INSERT INTO wallpapers (workshop_id, title, description, author, file_path, preview_path, downloaded_at, tags)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )
+        .bind(&wallpaper.workshop_id)
+        .bind(&wallpaper.title)
+        .bind(&wallpaper.description)
+        .bind(&wallpaper.author)
+        .bind(&wallpaper.file_path)
+        .bind(&wallpaper.preview_path)
+        .bind(&now)
+        .bind(&tags_json)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.last_insert_rowid())
+    }
+
+    pub async fn get_wallpaper(&self, id: i64) -> Result<Option<Wallpaper>> {
+        let wallpaper = sqlx::query_as::<_, Wallpaper>("SELECT * FROM wallpapers WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+
+        Ok(wallpaper)
+    }
+
+    pub async fn list_wallpapers(&self, filter: WallpaperFilter) -> Result<Vec<Wallpaper>> {
+        let mut query = String::from("SELECT * FROM wallpapers WHERE 1=1");
+
+        if filter.favorite_only {
+            query.push_str(" AND favorite = 1");
+        }
+
+        if let Some(ref q) = filter.query {
+            query.push_str(&format!(
+                " AND (title LIKE '%{}%' OR description LIKE '%{}%')",
+                q, q
+            ));
+        }
+
+        if let Some(collection_id) = filter.collection_id {
+            query.push_str(&format!(
+                " AND id IN (SELECT wallpaper_id FROM collection_items WHERE collection_id = {})",
+                collection_id
+            ));
+        }
+
+        query.push_str(" ORDER BY downloaded_at DESC");
+
+        let wallpapers = sqlx::query_as::<_, Wallpaper>(&query)
+            .fetch_all(&self.pool)
+            .await?;
+
+        Ok(wallpapers)
+    }
+
+    pub async fn toggle_favorite(&self, id: i64) -> Result<bool> {
+        let current = sqlx::query("SELECT favorite FROM wallpapers WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?
+            .get::<bool, _>("favorite");
+
+        let new_value = !current;
+
+        sqlx::query("UPDATE wallpapers SET favorite = ? WHERE id = ?")
+            .bind(new_value)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(new_value)
+    }
+
+    pub async fn delete_wallpaper(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM wallpapers WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    pub async fn update_author(&self, workshop_id: &str, author: &str) -> Result<()> {
+        sqlx::query("UPDATE wallpapers SET author = ? WHERE workshop_id = ?")
+            .bind(author)
+            .bind(workshop_id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    pub async fn get_all_workshop_ids(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query("SELECT workshop_id FROM wallpapers")
+            .fetch_all(&self.pool)
+            .await?;
+
+        let ids = rows
+            .into_iter()
+            .map(|row| row.get::<String, _>("workshop_id"))
+            .collect();
+
+        Ok(ids)
+    }
+
+    // Collection operations
+
+    pub async fn create_collection(&self, name: &str) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+
+        let result = sqlx::query("INSERT INTO collections (name, created_at) VALUES (?, ?)")
+            .bind(name)
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(result.last_insert_rowid())
+    }
+
+    pub async fn list_collections(&self) -> Result<Vec<Collection>> {
+        let collections = sqlx::query_as::<_, Collection>(
+            "SELECT * FROM collections ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(collections)
+    }
+
+    pub async fn delete_collection(&self, id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM collections WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    pub async fn add_to_collection(&self, collection_id: i64, wallpaper_id: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO collection_items (collection_id, wallpaper_id) VALUES (?, ?)",
+        )
+        .bind(collection_id)
+        .bind(wallpaper_id)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    // Statistics
+
+    pub async fn get_stats(&self) -> Result<LibraryStats> {
+        let total_wallpapers = sqlx::query("SELECT COUNT(*) as count FROM wallpapers")
+            .fetch_one(&self.pool)
+            .await?
+            .get::<i64, _>("count");
+
+        let total_favorites = sqlx::query("SELECT COUNT(*) as count FROM wallpapers WHERE favorite = 1")
+            .fetch_one(&self.pool)
+            .await?
+            .get::<i64, _>("count");
+
+        let total_collections = sqlx::query("SELECT COUNT(*) as count FROM collections")
+            .fetch_one(&self.pool)
+            .await?
+            .get::<i64, _>("count");
+
+        Ok(LibraryStats {
+            total_wallpapers,
+            total_favorites,
+            total_collections,
+        })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LibraryStats {
+    pub total_wallpapers: i64,
+    pub total_favorites: i64,
+    pub total_collections: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_database_creation() {
+        let db = LibraryDatabase::new().await;
+        assert!(db.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_add_wallpaper() {
+        let db = LibraryDatabase::new().await.unwrap();
+
+        let wallpaper = NewWallpaper {
+            workshop_id: "test123".to_string(),
+            title: "Test Wallpaper".to_string(),
+            description: "A test wallpaper".to_string(),
+            author: "Test Author".to_string(),
+            file_path: "/path/to/wallpaper".to_string(),
+            preview_path: Some("/path/to/preview.jpg".to_string()),
+            tags: vec!["test".to_string(), "anime".to_string()],
+        };
+
+        let id = db.add_wallpaper(wallpaper).await;
+        assert!(id.is_ok());
+    }
+}

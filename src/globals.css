@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+/* ===================================
+   Design Tokens - Catppuccin Frappé Theme
+   Mauve Accent (#ca9ee6)
+   https://catppuccin.com/palette
+   =================================== */
+
+@theme {
+  /* Background Colors - Catppuccin Frappé Base */
+  --color-background: #303446;        /* Base */
+  --color-background-secondary: #292c3c; /* Mantle */
+  --color-surface: #414559;           /* Surface0 */
+  --color-surface-hover: #51576d;     /* Surface1 */
+  --color-surface-active: #626880;    /* Surface2 */
+
+  /* Border Colors */
+  --color-border: #51576d;            /* Surface1 */
+  --color-border-subtle: #414559;     /* Surface0 */
+
+  /* Text Colors */
+  --color-foreground: #c6d0f5;        /* Text */
+  --color-foreground-secondary: #b5bfe2; /* Subtext1 */
+  --color-foreground-muted: #a5adce;  /* Subtext0 */
+
+  /* Mauve Accent (from your theme) */
+  --color-accent: #ca9ee6;            /* Mauve */
+  --color-accent-hover: #e78284;      /* Red (hover contrast) */
+  --color-accent-muted: #babbf1;      /* Lavender */
+  --color-accent-foreground: #232634; /* Crust (dark text on accent) */
+
+  /* Status Colors - Catppuccin Frappé */
+  --color-success: #a6d189;           /* Green */
+  --color-warning: #e5c890;           /* Yellow */
+  --color-error: #e78284;             /* Red */
+
+  /* Typography - Native Desktop Feel */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Font Sizes - Compact Desktop Scale */
+  --text-xs: 11px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 20px;
+
+  /* Spacing - 4px Base */
+  --spacing-0: 0px;
+  --spacing-0\.5: 2px;
+  --spacing-1: 4px;
+  --spacing-1\.5: 6px;
+  --spacing-2: 8px;
+  --spacing-2\.5: 10px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-10: 40px;
+  --spacing-12: 48px;
+
+  /* Border Radius - Subtle */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-full: 9999px;
+
+  /* Sidebar Widths */
+  --sidebar-expanded: 160px;
+  --sidebar-collapsed: 56px;
+
+  /* Animation */
+  --transition-fast: 100ms;
+  --transition-base: 200ms;
+  --transition-slow: 300ms;
+}
+
+/* ===================================
+   Base Styles
+   =================================== */
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 14px;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Prevent text selection on interactive elements */
+button,
+[role="button"] {
+  user-select: none;
+}
+
+/* Focus visible for accessibility */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* ===================================
+   Scrollbar Styling
+   =================================== */
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-foreground-muted);
+}
+
+/* ===================================
+   Animation Keyframes
+   =================================== */
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
