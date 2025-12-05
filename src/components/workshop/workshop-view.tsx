@@ -347,6 +347,33 @@ export function WorkshopView() {
         const path = await getWallpaperPath(wallpaper.workshopId);
         await startWallpaper(path);
         toast.success(`Applied "${wallpaper.title}"`);
+
+        // Check for compatibility warnings after a short delay
+        setTimeout(async () => {
+          try {
+            const warnings = await getWallpaperWarnings();
+            if (warnings.length > 0) {
+              const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
+              const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
+              const moreCount = uniqueWarnings.length - 3;
+
+              toast.warning(
+                <div className="space-y-1">
+                  <div className="font-medium">Compatibility Issues</div>
+                  <div className="text-sm opacity-90">
+                    {warningMessages.map((msg, i) => (
+                      <div key={i}>• {msg}</div>
+                    ))}
+                    {moreCount > 0 && <div>• ...and {moreCount} more</div>}
+                  </div>
+                </div>,
+                { duration: 8000 }
+              );
+            }
+          } catch (err) {
+            console.error("Failed to get wallpaper warnings:", err);
+          }
+        }, 2000);
       } catch (err) {
         console.error("Failed to apply wallpaper:", err);
         toast.error(`Failed to apply: ${err}`);
