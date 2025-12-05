@@ -128,11 +128,13 @@ export async function getRecentWorkshop(count: number): Promise<WorkshopItem[]> 
 
 /**
  * Unsubscribe from a Steam Workshop item.
- * This removes the wallpaper from your Steam subscriptions.
+ * This removes the wallpaper from your Steam subscriptions and deletes local files.
  * Requires Steam API key to be configured.
+ * @param workshopId - The workshop item ID
+ * @param deleteFiles - Whether to delete local files (default: true)
  */
-export async function unsubscribeFromWorkshop(workshopId: string): Promise<void> {
-  return apiCall('unsubscribe_from_workshop', { workshopId });
+export async function unsubscribeFromWorkshop(workshopId: string, deleteFiles: boolean = true): Promise<void> {
+  return apiCall('unsubscribe_from_workshop', { workshopId, deleteFiles });
 }
 
 export async function downloadPreviewImage(url: string): Promise<number[]> {

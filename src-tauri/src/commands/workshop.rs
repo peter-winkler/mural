@@ -134,18 +134,36 @@ pub async fn get_recent_workshop(
 #[tauri::command]
 pub async fn unsubscribe_from_workshop(
     workshop_id: String,
+    delete_files: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     log::info!(
-        "unsubscribe_from_workshop called: workshop_id={}",
-        workshop_id
+        "unsubscribe_from_workshop called: workshop_id={}, delete_files={:?}",
+        workshop_id,
+        delete_files
     );
 
+    // Unsubscribe via Steam API
     state
         .workshop_client
         .unsubscribe_from_workshop(&workshop_id)
         .await
         .map_cmd_err("Failed to unsubscribe")?;
+
+    // Delete local files if requested (default: true)
+    if delete_files.unwrap_or(true) {
+        let deleted = state
+            .steam_session
+            .delete_workshop_item(&workshop_id)
+            .await
+            .map_cmd_err("Failed to delete local files")?;
+
+        log::info!(
+            "Deleted {} local directory/directories for workshop item {}",
+            deleted,
+            workshop_id
+        );
+    }
 
     log::info!(
         "Successfully unsubscribed from workshop item: {}",

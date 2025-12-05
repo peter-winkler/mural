@@ -511,6 +511,43 @@ impl SteamSession {
             .join(WALLPAPER_ENGINE_APP_ID.to_string())
     }
 
+    /// Delete a downloaded workshop item from all locations
+    /// Returns the number of directories deleted
+    pub async fn delete_workshop_item(&self, workshop_id: &str) -> Result<u32> {
+        let paths = self.get_all_workshop_paths(workshop_id);
+        let mut deleted = 0;
+
+        for path in paths {
+            if path.exists() && path.is_dir() {
+                log::info!("Deleting workshop item directory: {:?}", path);
+                match std::fs::remove_dir_all(&path) {
+                    Ok(_) => {
+                        log::info!("Successfully deleted: {:?}", path);
+                        deleted += 1;
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to delete {:?}: {}", path, e);
+                    }
+                }
+            }
+        }
+
+        if deleted > 0 {
+            log::info!(
+                "Deleted {} location(s) for workshop item {}",
+                deleted,
+                workshop_id
+            );
+        } else {
+            log::info!(
+                "No local files found for workshop item {}",
+                workshop_id
+            );
+        }
+
+        Ok(deleted)
+    }
+
     /// Check if credentials are stored
     pub async fn has_stored_credentials(&self) -> bool {
         let steam_lock = self.steam.read().await;
