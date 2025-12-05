@@ -289,7 +289,10 @@ export function WallpaperCard({
           </ContextMenuItem>
         )}
 
-        <ContextMenuSeparator />
+        {/* Separator before favorites/collections section */}
+        {(onToggleFavorite || (collections.length > 0 && onAddToCollection)) && (
+          <ContextMenuSeparator />
+        )}
 
         {onToggleFavorite && (
           <ContextMenuItem onClick={() => onToggleFavorite(wallpaper)}>
