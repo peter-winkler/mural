@@ -265,18 +265,21 @@ pub fn run() {
                 let app_handle = window.app_handle();
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     let steam_session = state.steam_session.clone();
-                    log::info!("Window closing requested, cleaning up Steam session...");
+                    log::info!("Window closing requested...");
 
+                    // For podman backend, keep the container running for faster startup next time.
+                    // For native backend, we still need to close properly to save credentials.
+                    if steam_session.is_podman() {
+                        // Just exit immediately - container stays running for reuse
+                        log::info!("Podman backend: keeping container running for reuse");
+                        std::process::exit(0);
+                    }
+
+                    // Native backend: need to close gracefully
                     api.prevent_close();
-
                     tauri::async_runtime::spawn(async move {
                         steam_session.close().await;
                         log::info!("Steam session closed successfully");
-
-                        // Give SteamCMD extra time to write config files
-                        tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
-                        log::info!("Cleanup complete, exiting application");
-
                         std::process::exit(0);
                     });
                 }
