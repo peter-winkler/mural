@@ -9,12 +9,22 @@ use tokio::time::Duration;
 
 use super::config::WallpaperConfig;
 
+/// Check if a process with the given PID is still alive.
+fn is_process_alive(pid: i32) -> bool {
+    Path::new(&format!("/proc/{}", pid)).exists()
+}
+
+/// Send a signal to a process, returning Ok if successful or if process doesn't exist.
+fn send_signal(pid: i32, signal: Signal) -> Result<()> {
+    kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
+}
+
 pub struct WallpaperManager {
     current_process: Arc<Mutex<Option<Child>>>,
-    current_pid: Arc<Mutex<Option<u32>>>,  // PID of process we started (stored separately for reliable killing)
+    current_pid: Arc<Mutex<Option<u32>>>, // PID of process we started (stored separately for reliable killing)
     current_wallpaper: Arc<Mutex<Option<String>>>,
-    detected_pid: Arc<Mutex<Option<i32>>>,  // PID of externally detected process
-    preview_process: Arc<Mutex<Option<Child>>>,  // Separate preview window process
+    detected_pid: Arc<Mutex<Option<i32>>>, // PID of externally detected process
+    preview_process: Arc<Mutex<Option<Child>>>, // Separate preview window process
     config: Arc<Mutex<WallpaperConfig>>,
     linux_wallpaperengine_path: PathBuf,
 }
@@ -282,121 +292,88 @@ impl WallpaperManager {
         Ok(())
     }
 
-    /// Pause the current wallpaper
-    pub fn pause_wallpaper(&self) -> Result<()> {
-        let process_guard = self.current_process.lock().unwrap();
-
-        // First check if we have a process started by the app
-        if let Some(child) = process_guard.as_ref() {
-            let pid = child.id();
-            log::info!("Pausing wallpaper process with PID: {}", pid);
-
-            kill(Pid::from_raw(pid as i32), Signal::SIGSTOP)
-                .context("Failed to pause wallpaper")?;
-        } else {
-            // Check if we have a detected external process
-            let detected_pid_guard = self.detected_pid.lock().unwrap();
-            if let Some(pid) = *detected_pid_guard {
-                log::info!("Pausing detected wallpaper process with PID: {}", pid);
-
-                kill(Pid::from_raw(pid), Signal::SIGSTOP)
-                    .context("Failed to pause detected wallpaper")?;
-            }
+    /// Get the PID of the current wallpaper process (either managed or detected).
+    fn get_wallpaper_pid(&self) -> Option<i32> {
+        // First check our managed process
+        if let Some(pid) = *self.current_pid.lock().unwrap() {
+            return Some(pid as i32);
         }
 
+        // Fallback to Child handle
+        if let Some(ref child) = *self.current_process.lock().unwrap() {
+            return Some(child.id() as i32);
+        }
+
+        // Check detected external process
+        *self.detected_pid.lock().unwrap()
+    }
+
+    /// Send a signal to the current wallpaper process.
+    fn send_signal_to_wallpaper(&self, signal: Signal, action: &str) -> Result<()> {
+        if let Some(pid) = self.get_wallpaper_pid() {
+            log::info!("{} wallpaper process with PID: {}", action, pid);
+            send_signal(pid, signal).context(format!("Failed to {} wallpaper", action.to_lowercase()))?;
+        }
         Ok(())
+    }
+
+    /// Pause the current wallpaper
+    pub fn pause_wallpaper(&self) -> Result<()> {
+        self.send_signal_to_wallpaper(Signal::SIGSTOP, "Pausing")
     }
 
     /// Resume the current wallpaper
     pub fn resume_wallpaper(&self) -> Result<()> {
-        let process_guard = self.current_process.lock().unwrap();
+        self.send_signal_to_wallpaper(Signal::SIGCONT, "Resuming")
+    }
 
-        // First check if we have a process started by the app
-        if let Some(child) = process_guard.as_ref() {
-            let pid = child.id();
-            log::info!("Resuming wallpaper process with PID: {}", pid);
-
-            kill(Pid::from_raw(pid as i32), Signal::SIGCONT)
-                .context("Failed to resume wallpaper")?;
-        } else {
-            // Check if we have a detected external process
-            let detected_pid_guard = self.detected_pid.lock().unwrap();
-            if let Some(pid) = *detected_pid_guard {
-                log::info!("Resuming detected wallpaper process with PID: {}", pid);
-
-                kill(Pid::from_raw(pid), Signal::SIGCONT)
-                    .context("Failed to resume detected wallpaper")?;
-            }
-        }
-
-        Ok(())
+    /// Clear all wallpaper-related state.
+    fn clear_wallpaper_state(&self) {
+        *self.current_pid.lock().unwrap() = None;
+        *self.current_process.lock().unwrap() = None;
+        *self.current_wallpaper.lock().unwrap() = None;
+        *self.detected_pid.lock().unwrap() = None;
     }
 
     /// Check if a wallpaper is currently running
     pub fn is_running(&self) -> bool {
         // First check using our stored PID (most reliable)
-        {
-            let current_pid = self.current_pid.lock().unwrap();
-            if let Some(pid) = *current_pid {
-                let proc_path = format!("/proc/{}", pid);
-                if std::path::Path::new(&proc_path).exists() {
-                    return true;
-                } else {
-                    // Process died - clean up state
-                    log::warn!("Wallpaper process (PID {}) has exited", pid);
-                    drop(current_pid);
-                    *self.current_pid.lock().unwrap() = None;
-                    *self.current_process.lock().unwrap() = None;
-                    *self.current_wallpaper.lock().unwrap() = None;
-                    // Don't return yet, check detected_pid below
-                }
+        if let Some(pid) = *self.current_pid.lock().unwrap() {
+            if is_process_alive(pid as i32) {
+                return true;
             }
+            // Process died - clean up state
+            log::warn!("Wallpaper process (PID {}) has exited", pid);
+            self.clear_wallpaper_state();
         }
 
         // Fallback: check our managed process handle
         {
             let mut process_guard = self.current_process.lock().unwrap();
             if let Some(ref mut child) = *process_guard {
-                // Try to check if process is still running
                 match child.try_wait() {
                     Ok(Some(status)) => {
-                        // Process has exited - clean up state
                         log::warn!("Wallpaper process exited with status: {:?}", status);
                         drop(process_guard);
-                        *self.current_process.lock().unwrap() = None;
-                        *self.current_pid.lock().unwrap() = None;
-                        *self.current_wallpaper.lock().unwrap() = None;
-                        // Don't return yet, check detected_pid below
+                        self.clear_wallpaper_state();
                     }
-                    Ok(None) => {
-                        // Process is still running
-                        return true;
-                    }
+                    Ok(None) => return true,
                     Err(e) => {
                         log::error!("Error checking process status: {}", e);
-                        // Assume it's dead if we can't check
                         drop(process_guard);
-                        *self.current_process.lock().unwrap() = None;
-                        *self.current_pid.lock().unwrap() = None;
-                        *self.current_wallpaper.lock().unwrap() = None;
+                        self.clear_wallpaper_state();
                     }
                 }
             }
         }
 
         // Check for detected external process
-        let detected_pid = self.detected_pid.lock().unwrap();
-        if let Some(pid) = *detected_pid {
-            // Check if the detected process is still alive
-            let proc_path = format!("/proc/{}", pid);
-            if std::path::Path::new(&proc_path).exists() {
+        if let Some(pid) = *self.detected_pid.lock().unwrap() {
+            if is_process_alive(pid) {
                 return true;
-            } else {
-                // Process died - clean up
-                drop(detected_pid);
-                *self.detected_pid.lock().unwrap() = None;
-                *self.current_wallpaper.lock().unwrap() = None;
             }
+            // Process died - clean up
+            self.clear_wallpaper_state();
         }
 
         false

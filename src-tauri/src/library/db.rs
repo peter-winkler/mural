@@ -136,31 +136,47 @@ impl LibraryDatabase {
     }
 
     pub async fn list_wallpapers(&self, filter: WallpaperFilter) -> Result<Vec<Wallpaper>> {
-        let mut query = String::from("SELECT * FROM wallpapers WHERE 1=1");
+        // Build query with proper parameterized placeholders to prevent SQL injection
+        let mut conditions = vec!["1=1".to_string()];
+        let mut bind_values: Vec<String> = Vec::new();
 
         if filter.favorite_only {
-            query.push_str(" AND favorite = 1");
+            conditions.push("favorite = 1".to_string());
         }
 
         if let Some(ref q) = filter.query {
-            query.push_str(&format!(
-                " AND (title LIKE '%{}%' OR description LIKE '%{}%')",
-                q, q
-            ));
+            conditions.push("(title LIKE ? OR description LIKE ?)".to_string());
+            let search_pattern = format!("%{}%", q);
+            bind_values.push(search_pattern.clone());
+            bind_values.push(search_pattern);
         }
 
+        if filter.collection_id.is_some() {
+            conditions.push(
+                "id IN (SELECT wallpaper_id FROM collection_items WHERE collection_id = ?)"
+                    .to_string(),
+            );
+        }
+
+        let query = format!(
+            "SELECT * FROM wallpapers WHERE {} ORDER BY downloaded_at DESC",
+            conditions.join(" AND ")
+        );
+
+        // Build and execute query with bound parameters
+        let mut query_builder = sqlx::query_as::<_, Wallpaper>(&query);
+
+        // Bind search parameters
+        for value in &bind_values {
+            query_builder = query_builder.bind(value);
+        }
+
+        // Bind collection_id if present
         if let Some(collection_id) = filter.collection_id {
-            query.push_str(&format!(
-                " AND id IN (SELECT wallpaper_id FROM collection_items WHERE collection_id = {})",
-                collection_id
-            ));
+            query_builder = query_builder.bind(collection_id);
         }
 
-        query.push_str(" ORDER BY downloaded_at DESC");
-
-        let wallpapers = sqlx::query_as::<_, Wallpaper>(&query)
-            .fetch_all(&self.pool)
-            .await?;
+        let wallpapers = query_builder.fetch_all(&self.pool).await?;
 
         Ok(wallpapers)
     }

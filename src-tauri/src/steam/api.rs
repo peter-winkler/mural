@@ -407,9 +407,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_get_popular_items() {
+    async fn test_get_recent_items() {
         let client = WorkshopClient::new(None);
-        let items = client.get_popular_items(10).await;
+        let items = client.get_recent_items(10).await;
         assert!(items.is_ok());
     }
 }
