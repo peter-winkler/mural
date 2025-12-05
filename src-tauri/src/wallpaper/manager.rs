@@ -1,6 +1,8 @@
 use anyhow::{anyhow, Context, Result};
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +21,71 @@ fn send_signal(pid: i32, signal: Signal) -> Result<()> {
     kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
 }
 
+/// Represents a compatibility warning from linux-wallpaperengine
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct WallpaperWarning {
+    pub category: String,
+    pub message: String,
+}
+
+/// Parse a line of output from linux-wallpaperengine and extract warnings
+fn parse_warning(line: &str) -> Option<WallpaperWarning> {
+    // Text objects not supported
+    if line.contains("Text objects are not supported yet") {
+        return Some(WallpaperWarning {
+            category: "Unsupported Feature".to_string(),
+            message: "Text objects are not supported".to_string(),
+        });
+    }
+
+    // Unknown object type
+    if line.contains("Unknown object type found") {
+        // Try to extract the object name
+        if let Some(name_start) = line.find("\"name\":\"") {
+            let rest = &line[name_start + 8..];
+            if let Some(name_end) = rest.find('"') {
+                let name = &rest[..name_end];
+                if !name.is_empty() {
+                    return Some(WallpaperWarning {
+                        category: "Unknown Object".to_string(),
+                        message: format!("Unknown object type: {}", name),
+                    });
+                }
+            }
+        }
+        return Some(WallpaperWarning {
+            category: "Unknown Object".to_string(),
+            message: "Unknown object type found".to_string(),
+        });
+    }
+
+    // Script-based properties (complex animations)
+    if line.contains("Found user setting with script value") {
+        return Some(WallpaperWarning {
+            category: "Limited Support".to_string(),
+            message: "Complex scripted animations may not work correctly".to_string(),
+        });
+    }
+
+    // Audio not supported
+    if line.contains("audio") && line.to_lowercase().contains("not supported") {
+        return Some(WallpaperWarning {
+            category: "Unsupported Feature".to_string(),
+            message: "Audio is not supported".to_string(),
+        });
+    }
+
+    // Shader errors
+    if line.contains("shader") && (line.contains("error") || line.contains("failed")) {
+        return Some(WallpaperWarning {
+            category: "Shader Error".to_string(),
+            message: "Some visual effects may not render correctly".to_string(),
+        });
+    }
+
+    None
+}
+
 pub struct WallpaperManager {
     current_process: Arc<Mutex<Option<Child>>>,
     current_pid: Arc<Mutex<Option<u32>>>, // PID of process we started (stored separately for reliable killing)
@@ -27,6 +94,8 @@ pub struct WallpaperManager {
     preview_process: Arc<Mutex<Option<Child>>>, // Separate preview window process
     config: Arc<Mutex<WallpaperConfig>>,
     linux_wallpaperengine_path: PathBuf,
+    /// Warnings from the current wallpaper
+    warnings: Arc<Mutex<HashSet<WallpaperWarning>>>,
 }
 
 impl WallpaperManager {
@@ -41,6 +110,7 @@ impl WallpaperManager {
             preview_process: Arc::new(Mutex::new(None)),
             config: Arc::new(Mutex::new(WallpaperConfig::default())),
             linux_wallpaperengine_path,
+            warnings: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
@@ -139,6 +209,9 @@ impl WallpaperManager {
         // This also reaps our tracked children and clears state
         self.kill_all_wallpaper_processes()?;
 
+        // Clear previous warnings
+        self.warnings.lock().unwrap().clear();
+
         let config = self.config.lock().unwrap();
         let args = config.to_cli_args(&wallpaper_path.as_ref().to_path_buf());
 
@@ -160,25 +233,37 @@ impl WallpaperManager {
         let pid = child.id();
         log::info!("Wallpaper process started with PID: {}", pid);
 
-        // Spawn threads to read stdout/stderr and log them
+        // Spawn threads to read stdout/stderr, log them, and collect warnings
+        let warnings_clone = self.warnings.clone();
         if let Some(stdout) = child.stdout.take() {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines() {
                     match line {
-                        Ok(line) => log::info!("[wallpaper] {}", line),
+                        Ok(line) => {
+                            log::info!("[wallpaper] {}", line);
+                            if let Some(warning) = parse_warning(&line) {
+                                warnings_clone.lock().unwrap().insert(warning);
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
             });
         }
 
+        let warnings_clone = self.warnings.clone();
         if let Some(stderr) = child.stderr.take() {
             std::thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines() {
                     match line {
-                        Ok(line) => log::warn!("[wallpaper] {}", line),
+                        Ok(line) => {
+                            log::warn!("[wallpaper] {}", line);
+                            if let Some(warning) = parse_warning(&line) {
+                                warnings_clone.lock().unwrap().insert(warning);
+                            }
+                        }
                         Err(_) => break,
                     }
                 }
@@ -454,6 +539,9 @@ impl WallpaperManager {
         // This also reaps our tracked children and clears state
         self.kill_all_wallpaper_processes()?;
 
+        // Clear previous warnings
+        self.warnings.lock().unwrap().clear();
+
         let config = self.config.lock().unwrap();
 
         // Build args for window mode preview (no --screen-root)
@@ -474,17 +562,66 @@ impl WallpaperManager {
             args
         );
 
-        let child = Command::new(&self.linux_wallpaperengine_path)
-            .args(&args)
-            .spawn()
-            .context("Failed to start preview process")?;
+        let mut cmd = Command::new(&self.linux_wallpaperengine_path);
+        cmd.args(&args);
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let mut child = cmd.spawn().context("Failed to start preview process")?;
 
         let pid = child.id();
         log::info!("Preview process started with PID: {}", pid);
 
+        // Spawn threads to read stdout/stderr and collect warnings
+        let warnings_clone = self.warnings.clone();
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines() {
+                    match line {
+                        Ok(line) => {
+                            log::info!("[preview] {}", line);
+                            if let Some(warning) = parse_warning(&line) {
+                                warnings_clone.lock().unwrap().insert(warning);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        let warnings_clone = self.warnings.clone();
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines() {
+                    match line {
+                        Ok(line) => {
+                            log::warn!("[preview] {}", line);
+                            if let Some(warning) = parse_warning(&line) {
+                                warnings_clone.lock().unwrap().insert(warning);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
         *self.preview_process.lock().unwrap() = Some(child);
 
         Ok(())
+    }
+
+    /// Get all warnings from the current wallpaper/preview
+    pub fn get_warnings(&self) -> Vec<WallpaperWarning> {
+        self.warnings.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Clear all warnings
+    pub fn clear_warnings(&self) {
+        self.warnings.lock().unwrap().clear();
     }
 
     /// Stop the preview window

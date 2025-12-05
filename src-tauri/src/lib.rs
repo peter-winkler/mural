@@ -230,6 +230,9 @@ pub fn run() {
             commands::start_preview,
             commands::stop_preview,
             commands::is_preview_running,
+            // Warnings
+            commands::get_wallpaper_warnings,
+            commands::clear_wallpaper_warnings,
             // Library
             commands::refresh_library_author_names,
             commands::add_to_library,

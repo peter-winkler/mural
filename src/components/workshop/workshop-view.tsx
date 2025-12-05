@@ -10,6 +10,7 @@ import {
   startWallpaper,
   startPreview,
   unsubscribeFromWorkshop,
+  getWallpaperWarnings,
   type WorkshopItem,
   type SortType,
 } from "@/types/tauri";
@@ -367,6 +368,34 @@ export function WorkshopView() {
       const path = await getWallpaperPath(wallpaper.workshopId);
       await startPreview(path);
       toast.success(`Previewing "${wallpaper.title}"`);
+
+      // Check for compatibility warnings after a short delay
+      setTimeout(async () => {
+        try {
+          const warnings = await getWallpaperWarnings();
+          if (warnings.length > 0) {
+            // Deduplicate by message
+            const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
+            const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
+            const moreCount = uniqueWarnings.length - 3;
+
+            toast.warning(
+              <div className="space-y-1">
+                <div className="font-medium">Compatibility Issues</div>
+                <div className="text-sm opacity-90">
+                  {warningMessages.map((msg, i) => (
+                    <div key={i}>• {msg}</div>
+                  ))}
+                  {moreCount > 0 && <div>• ...and {moreCount} more</div>}
+                </div>
+              </div>,
+              { duration: 8000 }
+            );
+          }
+        } catch (err) {
+          console.error("Failed to get wallpaper warnings:", err);
+        }
+      }, 2000); // Wait 2s for warnings to accumulate
     } catch (err) {
       console.error("Failed to preview wallpaper:", err);
       toast.error(`Failed to preview: ${err}`);

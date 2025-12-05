@@ -1,7 +1,7 @@
 //! Wallpaper playback control commands.
 
 use crate::system::SystemService;
-use crate::wallpaper::WallpaperConfig;
+use crate::wallpaper::{WallpaperConfig, WallpaperWarning};
 use crate::AppState;
 use tauri::State;
 
@@ -115,4 +115,19 @@ pub async fn stop_preview(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn is_preview_running(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.wallpaper_manager.is_preview_running())
+}
+
+// Warnings commands
+
+#[tauri::command]
+pub async fn get_wallpaper_warnings(
+    state: State<'_, AppState>,
+) -> Result<Vec<WallpaperWarning>, String> {
+    Ok(state.wallpaper_manager.get_warnings())
+}
+
+#[tauri::command]
+pub async fn clear_wallpaper_warnings(state: State<'_, AppState>) -> Result<(), String> {
+    state.wallpaper_manager.clear_warnings();
+    Ok(())
 }

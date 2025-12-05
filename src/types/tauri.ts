@@ -231,6 +231,33 @@ export async function isPreviewRunning(): Promise<boolean> {
 }
 
 // ============================================================================
+// Wallpaper Warnings
+// ============================================================================
+
+/**
+ * Represents a compatibility warning from linux-wallpaperengine
+ */
+export interface WallpaperWarning {
+  category: string;
+  message: string;
+}
+
+/**
+ * Get all warnings from the current wallpaper/preview.
+ * Warnings indicate features that may not work correctly.
+ */
+export async function getWallpaperWarnings(): Promise<WallpaperWarning[]> {
+  return apiCall('get_wallpaper_warnings');
+}
+
+/**
+ * Clear all wallpaper warnings.
+ */
+export async function clearWallpaperWarnings(): Promise<void> {
+  return apiCall('clear_wallpaper_warnings');
+}
+
+// ============================================================================
 // Library Database Commands
 // ============================================================================
 
