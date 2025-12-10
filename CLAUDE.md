@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Linux Wallpaper Engine Browser is a Tauri application (Rust + React/TypeScript) for browsing, downloading, and managing Steam Workshop wallpapers using [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine).
+Mural is a Tauri application (Rust + React/TypeScript) for browsing, downloading, and managing Steam Workshop wallpapers using [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine).
 
 ## Common Commands
 
@@ -34,10 +34,8 @@ The Rust backend is organized into modules:
 - **lib.rs** - Tauri command handlers and AppState initialization
 - **steam/** - Steam Workshop integration
   - `api.rs` - Workshop API client (requires STEAM_API_KEY for full search)
-  - `steamcmd.rs` - SteamCMD wrapper for downloading wallpapers
+  - `session.rs` - SteamCMD wrapper for downloading wallpapers
   - `auth.rs` - Steam installation detection
-  - `credentials.rs` - Secure credential storage via system keyring
-  - `progress.rs` - Download progress tracking
 - **wallpaper/** - Wallpaper lifecycle management
   - `manager.rs` - Process control (start/stop/pause linux-wallpaperengine)
   - `config.rs` - Performance settings (FPS, quality, audio)
@@ -64,7 +62,7 @@ React 19 with TypeScript, Tailwind CSS 4, and shadcn/ui-style components:
 
 Frontend calls `invoke('command_name', { params })` which maps to `#[tauri::command]` functions in `lib.rs`. AppState holds shared instances:
 - `WorkshopClient` - Steam API access
-- `SteamCMD` - Download management with authenticated sessions
+- `SteamSession` - Download management with authenticated sessions
 - `WallpaperManager` - linux-wallpaperengine process control
 - `LibraryDatabase` - SQLite connection pool
 
@@ -72,7 +70,7 @@ Frontend calls `invoke('command_name', { params })` which maps to `#[tauri::comm
 
 ### Steam API Key
 The app works in two modes:
-- **With API key**: Full search via Steam Web API (`STEAM_API_KEY` env var or `.env` file)
+- **With API key**: Full search via Steam Web API (Settings > Steam API Key or `STEAM_API_KEY` env var)
 - **Without API key**: Limited to curated popular wallpapers
 
 ### SteamCMD Authentication

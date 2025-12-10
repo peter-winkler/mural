@@ -13,15 +13,17 @@ pub async fn search_workshop(
     per_page: u32,
     tags: Vec<String>,
     sort_by: Option<String>,
+    days: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkshopItem>, String> {
     log::info!(
-        "search_workshop called: query={:?}, page={}, per_page={}, tags={:?}, sort_by={:?}",
+        "search_workshop called: query={:?}, page={}, per_page={}, tags={:?}, sort_by={:?}, days={:?}",
         query,
         page,
         per_page,
         tags,
-        sort_by
+        sort_by,
+        days
     );
 
     let sort_type = parse_sort_type(sort_by.as_deref());
@@ -32,6 +34,7 @@ pub async fn search_workshop(
         per_page,
         tags,
         sort_by: sort_type,
+        days,
     };
 
     let items = state
@@ -82,12 +85,14 @@ pub async fn get_workshop_details(
 pub async fn get_popular_workshop(
     count: u32,
     sort_by: Option<String>,
+    days: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkshopItem>, String> {
     log::info!(
-        "get_popular_workshop called: count={}, sort_by={:?}",
+        "get_popular_workshop called: count={}, sort_by={:?}, days={:?}",
         count,
-        sort_by
+        sort_by,
+        days
     );
 
     let sort_type = parse_sort_type(sort_by.as_deref());
@@ -98,6 +103,7 @@ pub async fn get_popular_workshop(
         per_page: count,
         tags: Vec::new(),
         sort_by: sort_type,
+        days,
     };
 
     let items = state
@@ -163,6 +169,13 @@ pub async fn unsubscribe_from_workshop(
             deleted,
             workshop_id
         );
+    }
+
+    // Also remove from the library database
+    match state.db.delete_wallpaper_by_workshop_id(&workshop_id).await {
+        Ok(true) => log::info!("Removed wallpaper {} from library database", workshop_id),
+        Ok(false) => log::debug!("Wallpaper {} was not in library database", workshop_id),
+        Err(e) => log::warn!("Failed to remove from library database: {}", e),
     }
 
     log::info!(

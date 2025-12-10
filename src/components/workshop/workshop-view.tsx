@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { FilterBar, type FilterOption } from "./filter-bar";
 import { WallpaperGrid, WallpaperDetail, type WallpaperData } from "@/components/wallpaper";
+import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle } from "lucide-react";
 import {
   searchWorkshop,
@@ -11,8 +12,10 @@ import {
   startPreview,
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
+  getServiceStatus,
   type WorkshopItem,
   type SortType,
+  type TimePeriod,
 } from "@/types/tauri";
 import { toast } from "sonner";
 
@@ -87,6 +90,7 @@ export function WorkshopView() {
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortType>("popular");
+  const [timePeriod, setTimePeriod] = useState<TimePeriod>(null);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedResolutions, setSelectedResolutions] = useState<string[]>([]);
   const [safeMode, setSafeMode] = useState(true); // Default to safe mode enabled
@@ -105,6 +109,10 @@ export function WorkshopView() {
   const [selectedWallpaper, setSelectedWallpaper] = useState<WallpaperData | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
+  // Service install dialog state
+  const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
+  const pendingApplyRef = useRef<{ wallpaper: WallpaperData; path: string } | null>(null);
+
   // Track loaded IDs to prevent duplicates
   const loadedIdsRef = useRef(new Set<string>());
   const isLoadingRef = useRef(false);
@@ -114,6 +122,7 @@ export function WorkshopView() {
   // Track current filter values to detect actual changes
   const currentFiltersRef = useRef({
     sortBy,
+    timePeriod,
     selectedCategories: [...selectedCategories],
     selectedResolutions: [...selectedResolutions],
     safeMode,
@@ -152,7 +161,7 @@ export function WorkshopView() {
         // Use null query for popular/browse mode
         const query = searchQuery || null;
 
-        const results = await searchWorkshop(query, page, itemsPerPage, tags, sortBy);
+        const results = await searchWorkshop(query, page, itemsPerPage, tags, sortBy, timePeriod);
 
         // Filter out duplicates
         console.log("[WorkshopView] Results received:", results.length, "items");
@@ -218,7 +227,7 @@ export function WorkshopView() {
         }
       }
     },
-    [searchQuery, sortBy, selectedCategories, selectedResolutions, safeMode]
+    [searchQuery, sortBy, timePeriod, selectedCategories, selectedResolutions, safeMode]
   );
 
   // Reset and reload when filters change
@@ -228,9 +237,10 @@ export function WorkshopView() {
     const categoriesChanged = JSON.stringify(prev.selectedCategories) !== JSON.stringify(selectedCategories);
     const resolutionsChanged = JSON.stringify(prev.selectedResolutions) !== JSON.stringify(selectedResolutions);
     const sortChanged = prev.sortBy !== sortBy;
+    const timePeriodChanged = prev.timePeriod !== timePeriod;
     const safeModeChanged = prev.safeMode !== safeMode;
 
-    const filtersActuallyChanged = categoriesChanged || resolutionsChanged || sortChanged || safeModeChanged;
+    const filtersActuallyChanged = categoriesChanged || resolutionsChanged || sortChanged || timePeriodChanged || safeModeChanged;
 
     // On first run (initialization), load items
     if (!hasInitializedRef.current) {
@@ -249,6 +259,7 @@ export function WorkshopView() {
     // Update the ref to track current filter values
     currentFiltersRef.current = {
       sortBy,
+      timePeriod,
       selectedCategories: [...selectedCategories],
       selectedResolutions: [...selectedResolutions],
       safeMode,
@@ -256,6 +267,7 @@ export function WorkshopView() {
 
     console.log("[WorkshopView] Filter change detected, reloading items:", {
       sortBy,
+      timePeriod,
       selectedCategories,
       selectedResolutions,
       safeMode,
@@ -267,7 +279,7 @@ export function WorkshopView() {
     // loadedIdsRef is cleared inside loadItems when isInitialLoad=true
     loadItems(1, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortBy, selectedCategories, selectedResolutions, safeMode]);
+  }, [sortBy, timePeriod, selectedCategories, selectedResolutions, safeMode]);
 
   // Handle search
   const handleSearch = () => {
@@ -297,6 +309,53 @@ export function WorkshopView() {
       downloadProgress.get(item.publishedfileid)
     )
   );
+
+  // Actually apply the wallpaper (called after service check)
+  const doApplyWallpaper = async (wallpaper: WallpaperData, path: string) => {
+    try {
+      await startWallpaper(path);
+      toast.success(`Applied "${wallpaper.title}"`);
+
+      // Check for compatibility warnings after a short delay
+      setTimeout(async () => {
+        try {
+          const warnings = await getWallpaperWarnings();
+          if (warnings.length > 0) {
+            const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
+            const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
+            const moreCount = uniqueWarnings.length - 3;
+
+            toast.warning(
+              <div className="space-y-1">
+                <div className="font-medium">Compatibility Issues</div>
+                <div className="text-sm opacity-90">
+                  {warningMessages.map((msg, i) => (
+                    <div key={i}>• {msg}</div>
+                  ))}
+                  {moreCount > 0 && <div>• ...and {moreCount} more</div>}
+                </div>
+              </div>,
+              { duration: 8000 }
+            );
+          }
+        } catch (err) {
+          console.error("Failed to get wallpaper warnings:", err);
+        }
+      }, 2000);
+    } catch (err) {
+      console.error("Failed to apply wallpaper:", err);
+      toast.error(`Failed to apply: ${err}`);
+    }
+  };
+
+  // Handle service dialog completion
+  const handleServiceDialogComplete = () => {
+    if (pendingApplyRef.current) {
+      const { wallpaper, path } = pendingApplyRef.current;
+      pendingApplyRef.current = null;
+      doApplyWallpaper(wallpaper, path);
+    }
+  };
 
   // Handle subscribe (download) or apply
   const handleApply = async (wallpaper: WallpaperData) => {
@@ -342,38 +401,21 @@ export function WorkshopView() {
         });
       }
     } else {
-      // Already downloaded, apply directly
+      // Already downloaded, apply with service check
       try {
         const path = await getWallpaperPath(wallpaper.workshopId);
-        await startWallpaper(path);
-        toast.success(`Applied "${wallpaper.title}"`);
 
-        // Check for compatibility warnings after a short delay
-        setTimeout(async () => {
-          try {
-            const warnings = await getWallpaperWarnings();
-            if (warnings.length > 0) {
-              const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
-              const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
-              const moreCount = uniqueWarnings.length - 3;
+        // Check if we should show the service install prompt
+        const serviceStatus = await getServiceStatus();
+        if (!serviceStatus.installed && !isServicePromptDismissed()) {
+          // Store pending apply and show dialog
+          pendingApplyRef.current = { wallpaper, path };
+          setServiceDialogOpen(true);
+          return;
+        }
 
-              toast.warning(
-                <div className="space-y-1">
-                  <div className="font-medium">Compatibility Issues</div>
-                  <div className="text-sm opacity-90">
-                    {warningMessages.map((msg, i) => (
-                      <div key={i}>• {msg}</div>
-                    ))}
-                    {moreCount > 0 && <div>• ...and {moreCount} more</div>}
-                  </div>
-                </div>,
-                { duration: 8000 }
-              );
-            }
-          } catch (err) {
-            console.error("Failed to get wallpaper warnings:", err);
-          }
-        }, 2000);
+        // Apply directly if service is installed or prompt was dismissed
+        await doApplyWallpaper(wallpaper, path);
       } catch (err) {
         console.error("Failed to apply wallpaper:", err);
         toast.error(`Failed to apply: ${err}`);
@@ -475,7 +517,15 @@ export function WorkshopView() {
           onSearchChange={setSearchQuery}
           onSearch={handleSearch}
           sortBy={sortBy}
-          onSortChange={setSortBy}
+          onSortChange={(newSort) => {
+            setSortBy(newSort);
+            // Reset time period when switching away from trending
+            if (newSort !== "trending" && timePeriod !== null) {
+              setTimePeriod(null);
+            }
+          }}
+          timePeriod={timePeriod}
+          onTimePeriodChange={setTimePeriod}
           selectedCategories={selectedCategories}
           onCategoriesChange={setSelectedCategories}
           selectedResolutions={selectedResolutions}
@@ -529,6 +579,13 @@ export function WorkshopView() {
         onApply={handleApply}
         onPreview={handlePreview}
         onOpenInWorkshop={handleOpenInWorkshop}
+      />
+
+      {/* Service Install Dialog */}
+      <ServiceInstallDialog
+        open={serviceDialogOpen}
+        onOpenChange={setServiceDialogOpen}
+        onComplete={handleServiceDialogComplete}
       />
     </div>
   );

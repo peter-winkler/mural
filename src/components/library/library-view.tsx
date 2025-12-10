@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { LibraryToolbar } from "./library-toolbar";
 import { CollectionTabs } from "./collection-tabs";
 import { WallpaperGrid, WallpaperDetail, type WallpaperData, type Collection as WallpaperCollection } from "@/components/wallpaper";
+import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,11 +22,13 @@ import {
   refreshLibraryAuthorNames,
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
+  getServiceStatus,
   type Wallpaper,
   type Collection,
   type LibraryStats,
   type WallpaperFilter,
   type NewWallpaper,
+  type LibrarySortBy,
 } from "@/types/tauri";
 import { toast } from "sonner";
 
@@ -43,11 +46,16 @@ function libraryWallpaperToWallpaperData(
   };
 }
 
-export function LibraryView() {
+interface LibraryViewProps {
+  isActive?: boolean;
+}
+
+export function LibraryView({ isActive = true }: LibraryViewProps) {
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState<number | null>(null);
+  const [sortBy, setSortBy] = useState<LibrarySortBy>("recently_added");
 
   // Data state
   const [wallpapers, setWallpapers] = useState<Wallpaper[]>([]);
@@ -64,6 +72,10 @@ export function LibraryView() {
   const [selectedWallpaper, setSelectedWallpaper] = useState<WallpaperData | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
+  // Service install dialog state
+  const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
+  const pendingApplyRef = useRef<{ wallpaper: WallpaperData; path: string } | null>(null);
+
   // Load library data
   const loadLibrary = useCallback(async () => {
     setLoading(true);
@@ -73,6 +85,7 @@ export function LibraryView() {
         query: searchQuery || undefined,
         favorite_only: showFavoritesOnly,
         collection_id: selectedCollection || undefined,
+        sort_by: sortBy,
       };
       const items = await listLibrary(filter);
       setWallpapers(items);
@@ -82,7 +95,7 @@ export function LibraryView() {
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, showFavoritesOnly, selectedCollection]);
+  }, [searchQuery, showFavoritesOnly, selectedCollection, sortBy]);
 
   const loadCollections = async () => {
     try {
@@ -128,6 +141,14 @@ export function LibraryView() {
   useEffect(() => {
     loadLibrary();
   }, [loadLibrary]);
+
+  // Reload when view becomes active (e.g., after unsubscribing from workshop)
+  useEffect(() => {
+    if (isActive) {
+      loadLibrary();
+      loadStats();
+    }
+  }, [isActive]);
 
   // Handle sync subscriptions
   const handleSync = async () => {
@@ -241,23 +262,9 @@ export function LibraryView() {
     name: c.name,
   }));
 
-  // Handle apply wallpaper
-  const handleApply = async (wallpaper: WallpaperData) => {
-    const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
-    if (!libraryWallpaper) return;
-
+  // Actually apply the wallpaper (called after service check)
+  const doApplyWallpaper = async (wallpaper: WallpaperData, path: string) => {
     try {
-      // Use file_path if available, otherwise look up by workshop_id
-      let path = libraryWallpaper.file_path;
-      if (!path && libraryWallpaper.workshop_id) {
-        path = await getWallpaperPath(libraryWallpaper.workshop_id);
-      }
-
-      if (!path) {
-        toast.error("Wallpaper path not found");
-        return;
-      }
-
       await startWallpaper(path);
       toast.success(`Applied "${wallpaper.title}"`);
 
@@ -290,6 +297,52 @@ export function LibraryView() {
     } catch (err) {
       console.error("Failed to apply wallpaper:", err);
       toast.error(`Failed to apply: ${err}`);
+    }
+  };
+
+  // Handle apply wallpaper (with service check)
+  const handleApply = async (wallpaper: WallpaperData) => {
+    const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
+    if (!libraryWallpaper) {
+      toast.error("Could not find wallpaper in library");
+      return;
+    }
+
+    try {
+      // Use file_path if available, otherwise look up by workshop_id
+      let path = libraryWallpaper.file_path;
+      if (!path && libraryWallpaper.workshop_id) {
+        path = await getWallpaperPath(libraryWallpaper.workshop_id);
+      }
+
+      if (!path) {
+        toast.error("Wallpaper path not found");
+        return;
+      }
+
+      // Check if we should show the service install prompt
+      const serviceStatus = await getServiceStatus();
+      if (!serviceStatus.installed && !isServicePromptDismissed()) {
+        // Store pending apply and show dialog
+        pendingApplyRef.current = { wallpaper, path };
+        setServiceDialogOpen(true);
+        return;
+      }
+
+      // Apply directly if service is installed or prompt was dismissed
+      await doApplyWallpaper(wallpaper, path);
+    } catch (err) {
+      console.error("Failed to apply wallpaper:", err);
+      toast.error(`Failed to apply: ${err}`);
+    }
+  };
+
+  // Handle service dialog completion
+  const handleServiceDialogComplete = () => {
+    if (pendingApplyRef.current) {
+      const { wallpaper, path } = pendingApplyRef.current;
+      pendingApplyRef.current = null;
+      doApplyWallpaper(wallpaper, path);
     }
   };
 
@@ -460,6 +513,8 @@ export function LibraryView() {
           onSearchChange={setSearchQuery}
           showFavoritesOnly={showFavoritesOnly}
           onToggleFavorites={() => setShowFavoritesOnly(!showFavoritesOnly)}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
           onSync={handleSync}
           isSyncing={syncing}
           syncStatus={syncStatus}
@@ -524,6 +579,13 @@ export function LibraryView() {
         onToggleFavorite={handleToggleFavorite}
         onAddToCollection={handleAddToCollection}
         onOpenInWorkshop={handleOpenInWorkshop}
+      />
+
+      {/* Service Install Dialog */}
+      <ServiceInstallDialog
+        open={serviceDialogOpen}
+        onOpenChange={setServiceDialogOpen}
+        onComplete={handleServiceDialogComplete}
       />
     </div>
   );

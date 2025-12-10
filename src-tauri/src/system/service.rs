@@ -22,7 +22,7 @@ impl SystemService {
     fn get_wallpaper_config_path() -> Result<PathBuf> {
         let base_dirs = BaseDirs::new().context("Failed to get base directories")?;
         let config_dir = base_dirs.config_dir();
-        let app_config_dir = config_dir.join("wallpaper-engine-browser");
+        let app_config_dir = config_dir.join("mural");
 
         fs::create_dir_all(&app_config_dir)?;
         Ok(app_config_dir.join("current-wallpaper"))
@@ -50,49 +50,102 @@ impl SystemService {
         Ok(None)
     }
 
+    /// Get the settings.json path
+    fn get_settings_path() -> Result<PathBuf> {
+        let base_dirs = BaseDirs::new().context("Failed to get base directories")?;
+        let config_dir = base_dirs.config_dir();
+        let app_config_dir = config_dir.join("mural");
+
+        Ok(app_config_dir.join("settings.json"))
+    }
+
     /// Create the systemd service file for linux-wallpaperengine
     pub fn install_service(linux_wallpaperengine_path: &str) -> Result<()> {
         let service_path = Self::get_service_path()?;
         let config_path = Self::get_wallpaper_config_path()?;
+        let settings_path = Self::get_settings_path()?;
 
         // Create parent directory if it doesn't exist
         if let Some(parent) = service_path.parent() {
             fs::create_dir_all(parent)?;
         }
 
-        // Create a wrapper script that reads the wallpaper from config
+        // Create a wrapper script that reads the wallpaper and settings from config
         let wrapper_script_path = config_path.parent().unwrap().join("start-wallpaper.sh");
         let wrapper_content = format!(
             r#"#!/bin/bash
-WALLPAPER_CONFIG="{}"
-if [ -f "$WALLPAPER_CONFIG" ]; then
-    WALLPAPER=$(cat "$WALLPAPER_CONFIG")
-    if [ -n "$WALLPAPER" ]; then
-        # Detect primary monitor using xrandr
-        MONITOR=$(xrandr --listmonitors | grep -E '^\s*[0-9]+:' | head -1 | awk '{{print $NF}}')
-        if [ -z "$MONITOR" ]; then
-            MONITOR="DP-2"  # Fallback
-        fi
-        exec {} --screen-root "$MONITOR" --bg "$WALLPAPER" --fps 30
-    fi
+# Wallpaper Engine Browser - Wrapper Script
+# This script is managed by the app - do not edit manually
+
+WALLPAPER_CONFIG="{config_file}"
+SETTINGS_FILE="{settings_file}"
+LWE_PATH="{lwe_path}"
+
+# Read wallpaper path
+if [ ! -f "$WALLPAPER_CONFIG" ]; then
+    echo "No wallpaper configured" >&2
+    exit 1
 fi
-echo "No wallpaper configured"
-exit 1
+
+WALLPAPER=$(cat "$WALLPAPER_CONFIG" 2>/dev/null)
+if [ -z "$WALLPAPER" ]; then
+    echo "Empty wallpaper path" >&2
+    exit 1
+fi
+
+# Read settings from JSON (using jq if available, otherwise use defaults)
+FPS=30
+VOLUME=50
+AUDIO_ENABLED=true
+MOUSE_ENABLED=true
+
+if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
+    FPS=$(jq -r '.fps // 30' "$SETTINGS_FILE" 2>/dev/null || echo 30)
+    VOLUME=$(jq -r '.volume // 50' "$SETTINGS_FILE" 2>/dev/null || echo 50)
+    AUDIO_ENABLED=$(jq -r '.audio_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
+    MOUSE_ENABLED=$(jq -r '.mouse_input_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
+fi
+
+# Detect primary monitor
+MONITOR=$(xrandr --listmonitors 2>/dev/null | grep -E '^\s*[0-9]+:' | head -1 | awk '{{print $NF}}')
+if [ -z "$MONITOR" ]; then
+    MONITOR="DP-2"  # Fallback
+fi
+
+# Build command arguments
+ARGS="--screen-root $MONITOR --bg $WALLPAPER --fps $FPS"
+
+if [ "$AUDIO_ENABLED" = "true" ]; then
+    ARGS="$ARGS --volume $VOLUME"
+else
+    ARGS="$ARGS --silent"
+fi
+
+if [ "$MOUSE_ENABLED" = "false" ]; then
+    ARGS="$ARGS --disable-mouse"
+fi
+
+echo "Running with: $LWE_PATH $ARGS"
+exec $LWE_PATH $ARGS
 "#,
-            config_path.display(),
-            linux_wallpaperengine_path
+            config_file = config_path.display(),
+            settings_file = settings_path.display(),
+            lwe_path = linux_wallpaperengine_path
         );
 
         fs::write(&wrapper_script_path, wrapper_content)?;
 
         // Make wrapper executable
         Command::new("chmod")
-            .args(&["+x", wrapper_script_path.to_str().unwrap()])
+            .args(["+x", wrapper_script_path.to_str().unwrap()])
             .output()?;
 
         // Get XDG_RUNTIME_DIR for the current user (typically /run/user/<uid>)
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
             .unwrap_or_else(|_| String::from("/run/user/1000"));
+
+        // Get Hyprland signature if available
+        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
         let service_content = format!(
             r#"[Unit]
@@ -101,19 +154,24 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart={}
-Restart=on-failure
-RestartSec=5
+ExecStart={wrapper_script}
+# Don't auto-restart - app controls lifecycle to avoid race conditions
+Restart=no
+# Clean shutdown
+ExecStop=/bin/kill -TERM $MAINPID
+TimeoutStopSec=5
 Environment=DISPLAY=:0
 Environment=XDG_SESSION_TYPE=wayland
 Environment=WAYLAND_DISPLAY=wayland-1
-Environment=XDG_RUNTIME_DIR={}
+Environment=XDG_RUNTIME_DIR={runtime_dir}
+Environment=HYPRLAND_INSTANCE_SIGNATURE={hyprland_sig}
 
 [Install]
 WantedBy=default.target
 "#,
-            wrapper_script_path.display(),
-            runtime_dir
+            wrapper_script = wrapper_script_path.display(),
+            runtime_dir = runtime_dir,
+            hyprland_sig = hyprland_sig
         );
 
         fs::write(&service_path, service_content)

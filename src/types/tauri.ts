@@ -62,11 +62,14 @@ export interface NewWallpaper {
   tags: string[];
 }
 
+export type LibrarySortBy = 'recently_added' | 'recently_used' | 'title' | 'author';
+
 export interface WallpaperFilter {
   query?: string;
   favorite_only?: boolean;
   tags?: string[];
   collection_id?: number;
+  sort_by?: LibrarySortBy;
 }
 
 export interface Collection {
@@ -104,22 +107,26 @@ export interface ServiceStatus {
 
 export type SortType = 'popular' | 'recent' | 'trending';
 
+/** Time period for filtering workshop results (in days) */
+export type TimePeriod = 1 | 3 | 7 | null;
+
 export async function searchWorkshop(
   query: string | null,
   page: number,
   perPage: number,
   tags: string[],
-  sortBy?: SortType
+  sortBy?: SortType,
+  days?: TimePeriod
 ): Promise<WorkshopItem[]> {
-  return apiCall('search_workshop', { query, page, perPage, tags, sortBy });
+  return apiCall('search_workshop', { query, page, perPage, tags, sortBy, days });
 }
 
 export async function getWorkshopDetails(workshopIds: string[]): Promise<WorkshopItem[]> {
   return apiCall('get_workshop_details', { workshopIds });
 }
 
-export async function getPopularWorkshop(count: number, sortBy?: SortType): Promise<WorkshopItem[]> {
-  return apiCall('get_popular_workshop', { count, sortBy });
+export async function getPopularWorkshop(count: number, sortBy?: SortType, days?: TimePeriod): Promise<WorkshopItem[]> {
+  return apiCall('get_popular_workshop', { count, sortBy, days });
 }
 
 export async function getRecentWorkshop(count: number): Promise<WorkshopItem[]> {
@@ -257,6 +264,14 @@ export async function clearWallpaperWarnings(): Promise<void> {
   return apiCall('clear_wallpaper_warnings');
 }
 
+/**
+ * Check if wallpaper is currently being managed by systemd service.
+ * Returns true if using service mode, false if using direct process spawning.
+ */
+export async function isUsingService(): Promise<boolean> {
+  return apiCall('is_using_service');
+}
+
 // ============================================================================
 // Library Database Commands
 // ============================================================================
@@ -271,6 +286,10 @@ export async function addToLibrary(wallpaper: NewWallpaper): Promise<number> {
 
 export async function getLibraryWallpaper(id: number): Promise<Wallpaper | null> {
   return apiCall('get_library_wallpaper', { id });
+}
+
+export async function getLibraryWallpaperByWorkshopId(workshopId: string): Promise<Wallpaper | null> {
+  return apiCall('get_library_wallpaper_by_workshop_id', { workshopId });
 }
 
 export async function listLibrary(filter: WallpaperFilter): Promise<Wallpaper[]> {
@@ -472,4 +491,47 @@ export interface GtkThemeColors {
  */
 export async function getThemeColors(): Promise<GtkThemeColors> {
   return apiCall('get_theme_colors');
+}
+
+/**
+ * Check if running on a tiling window manager (Hyprland, Sway, i3, etc.)
+ * These WMs typically provide their own window decorations.
+ */
+export async function isTilingWm(): Promise<boolean> {
+  return apiCall('is_tiling_wm');
+}
+
+// ============================================================================
+// Steam API Key Management Commands
+// ============================================================================
+
+/**
+ * Check if a Steam API key is configured (stored in system keyring).
+ */
+export async function hasSteamApiKey(): Promise<boolean> {
+  return apiCall('has_steam_api_key');
+}
+
+/**
+ * Get the Steam API key in masked format for display (e.g., "4B0A...7FD").
+ * Returns null if no key is stored.
+ */
+export async function getSteamApiKeyMasked(): Promise<string | null> {
+  return apiCall('get_steam_api_key_masked');
+}
+
+/**
+ * Store the Steam API key in the system keyring.
+ * This key is used for Workshop search functionality.
+ * @param apiKey The Steam Web API key to store
+ */
+export async function setSteamApiKey(apiKey: string): Promise<void> {
+  return apiCall('set_steam_api_key', { apiKey });
+}
+
+/**
+ * Clear the Steam API key from the system keyring.
+ */
+export async function clearSteamApiKey(): Promise<void> {
+  return apiCall('clear_steam_api_key');
 }

@@ -12,6 +12,7 @@ use library::LibraryDatabase;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use steam::api::get_api_key_from_keyring;
 use steam::{SteamSession, WorkshopClient};
 use system::TrayManager;
 use tauri::Manager;
@@ -78,9 +79,10 @@ fn init_logging() {
 fn run_http_bridge_only() {
     log::info!("Starting HTTP Bridge server (no Tauri window)");
 
-    let api_key = std::env::var("STEAM_API_KEY").ok();
+    let api_key = get_api_key_from_keyring()
+        .or_else(|| std::env::var("STEAM_API_KEY").ok());
     if api_key.is_none() {
-        log::warn!("STEAM_API_KEY not set. Search functionality will be limited.");
+        log::warn!("Steam API key not set. Search functionality will be limited.");
     }
     let workshop_client = WorkshopClient::new(api_key);
 
@@ -133,11 +135,15 @@ pub fn run() {
             // Setup system tray
             TrayManager::setup_tray(&app.handle())?;
 
-            // Read Steam API key from environment variable
-            let api_key = std::env::var("STEAM_API_KEY").ok();
-            if api_key.is_none() {
+            // Read Steam API key from keyring first, then fall back to environment variable
+            let api_key = get_api_key_from_keyring()
+                .or_else(|| std::env::var("STEAM_API_KEY").ok());
+            if api_key.is_some() {
+                log::info!("Steam API key loaded from keyring or environment");
+            } else {
                 log::warn!(
-                    "STEAM_API_KEY not set. Search functionality will be limited to popular wallpapers."
+                    "Steam API key not configured. Search functionality will be limited to popular wallpapers. \
+                     Configure via Settings > Steam API Key."
                 );
             }
             let workshop_client = WorkshopClient::new(api_key);
@@ -233,10 +239,13 @@ pub fn run() {
             // Warnings
             commands::get_wallpaper_warnings,
             commands::clear_wallpaper_warnings,
+            // Service mode check
+            commands::is_using_service,
             // Library
             commands::refresh_library_author_names,
             commands::add_to_library,
             commands::get_library_wallpaper,
+            commands::get_library_wallpaper_by_workshop_id,
             commands::list_library,
             commands::toggle_favorite,
             commands::delete_from_library,
@@ -255,8 +264,14 @@ pub fn run() {
             // Steam Auth
             commands::check_steam_installation,
             commands::check_steamcmd_installation,
-            // Theme
+            // Theme & Desktop
             commands::get_theme_colors,
+            commands::is_tiling_wm,
+            // Steam API Key Management
+            commands::has_steam_api_key,
+            commands::get_steam_api_key_masked,
+            commands::set_steam_api_key,
+            commands::clear_steam_api_key,
             // Dev Logs
             commands::get_logs,
             commands::get_logs_since,

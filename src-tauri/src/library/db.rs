@@ -4,7 +4,7 @@ use directories::BaseDirs;
 use sqlx::{sqlite::SqlitePool, Row};
 use std::path::PathBuf;
 
-use super::models::{Collection, NewWallpaper, Wallpaper, WallpaperFilter};
+use super::models::{Collection, LibrarySortBy, NewWallpaper, Wallpaper, WallpaperFilter};
 
 pub struct LibraryDatabase {
     pool: SqlitePool,
@@ -36,7 +36,7 @@ impl LibraryDatabase {
     fn get_db_path() -> Result<PathBuf> {
         let base_dirs = BaseDirs::new().context("Failed to get base directories")?;
         let data_dir = base_dirs.data_dir();
-        let app_dir = data_dir.join("wallpaper-engine-browser");
+        let app_dir = data_dir.join("mural");
 
         Ok(app_dir.join("library.db"))
     }
@@ -135,6 +135,15 @@ impl LibraryDatabase {
         Ok(wallpaper)
     }
 
+    pub async fn get_wallpaper_by_workshop_id(&self, workshop_id: &str) -> Result<Option<Wallpaper>> {
+        let wallpaper = sqlx::query_as::<_, Wallpaper>("SELECT * FROM wallpapers WHERE workshop_id = ?")
+            .bind(workshop_id)
+            .fetch_optional(&self.pool)
+            .await?;
+
+        Ok(wallpaper)
+    }
+
     pub async fn list_wallpapers(&self, filter: WallpaperFilter) -> Result<Vec<Wallpaper>> {
         // Build query with proper parameterized placeholders to prevent SQL injection
         let mut conditions = vec!["1=1".to_string()];
@@ -145,8 +154,9 @@ impl LibraryDatabase {
         }
 
         if let Some(ref q) = filter.query {
-            conditions.push("(title LIKE ? OR description LIKE ?)".to_string());
+            conditions.push("(title LIKE ? OR description LIKE ? OR author LIKE ?)".to_string());
             let search_pattern = format!("%{}%", q);
+            bind_values.push(search_pattern.clone());
             bind_values.push(search_pattern.clone());
             bind_values.push(search_pattern);
         }
@@ -158,9 +168,18 @@ impl LibraryDatabase {
             );
         }
 
+        // Determine sort order
+        let order_by = match filter.sort_by {
+            LibrarySortBy::RecentlyAdded => "downloaded_at DESC",
+            LibrarySortBy::RecentlyUsed => "COALESCE(last_used, downloaded_at) DESC",
+            LibrarySortBy::Title => "title COLLATE NOCASE ASC",
+            LibrarySortBy::Author => "author COLLATE NOCASE ASC",
+        };
+
         let query = format!(
-            "SELECT * FROM wallpapers WHERE {} ORDER BY downloaded_at DESC",
-            conditions.join(" AND ")
+            "SELECT * FROM wallpapers WHERE {} ORDER BY {}",
+            conditions.join(" AND "),
+            order_by
         );
 
         // Build and execute query with bound parameters
@@ -206,6 +225,16 @@ impl LibraryDatabase {
             .await?;
 
         Ok(())
+    }
+
+    /// Delete a wallpaper by its workshop ID
+    pub async fn delete_wallpaper_by_workshop_id(&self, workshop_id: &str) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM wallpapers WHERE workshop_id = ?")
+            .bind(workshop_id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(result.rows_affected() > 0)
     }
 
     pub async fn update_author(&self, workshop_id: &str, author: &str) -> Result<()> {

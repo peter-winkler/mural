@@ -128,12 +128,12 @@ WorkshopClient::new(api_key)
 
 **Successful startup (no API key warning):**
 ```
-[INFO  wallpaper_engine_browser_lib] Application initialized successfully
+[INFO  mural_lib] Application initialized successfully
 ```
 
 **Failed startup (if API key missing):**
 ```
-[WARN  wallpaper_engine_browser_lib] STEAM_API_KEY not set. Search functionality will be limited to popular wallpapers.
+[WARN  mural_lib] STEAM_API_KEY not set. Search functionality will be limited to popular wallpapers.
 ```
 
 **Workshop API calls (when browsing):**

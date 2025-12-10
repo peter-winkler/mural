@@ -43,7 +43,7 @@ For production builds, the API key will be read from the environment at runtime:
 npm run tauri build
 
 # Run the built binary with API key
-STEAM_API_KEY=4B0ADC2F4719CA6AC29B8BBCFAE317FD ./src-tauri/target/release/wallpaper-engine-browser
+STEAM_API_KEY=YOUR_API_KEY ./src-tauri/target/release/mural
 ```
 
 ## 🧪 Testing Search Functionality

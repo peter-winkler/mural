@@ -60,7 +60,7 @@ export function Sidebar({
           <Package className="size-4" />
         </div>
         {!isCollapsed && (
-          <span className="text-sm font-semibold truncate">WE Browser</span>
+          <span className="text-sm font-semibold truncate">Mural</span>
         )}
       </div>
 

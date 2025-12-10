@@ -1,8 +1,9 @@
+import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
-import { CheckCircle, XCircle, Command, Minus, Square, X, Loader2, User } from "lucide-react";
+import { CheckCircle, XCircle, Minus, Square, X, Loader2, User } from "lucide-react";
 import type { View } from "./sidebar";
 import type { AuthStatus } from "@/types/tauri";
+import { isTilingWm } from "@/types/tauri";
 
 interface HeaderProps {
   activeView: View;
@@ -11,7 +12,6 @@ interface HeaderProps {
   authStatus: AuthStatus;
   authUsername?: string | null;
   hasStoredCredentials?: boolean;
-  onOpenCommandPalette?: () => void;
 }
 
 const viewTitles: Record<View, string> = {
@@ -44,8 +44,19 @@ export function Header({
   authStatus,
   authUsername,
   hasStoredCredentials,
-  onOpenCommandPalette,
 }: HeaderProps) {
+  const [showWindowControls, setShowWindowControls] = useState(true);
+
+  // Detect tiling WM on mount
+  useEffect(() => {
+    isTilingWm().then((isTiling) => {
+      setShowWindowControls(!isTiling);
+    }).catch(() => {
+      // If detection fails, show controls by default
+      setShowWindowControls(true);
+    });
+  }, []);
+
   return (
     <header
       className="flex items-center justify-between h-10 px-4 border-b border-border bg-surface"
@@ -67,41 +78,32 @@ export function Header({
         />
         <AuthBadge status={authStatus} username={authUsername} hasStoredCredentials={hasStoredCredentials} />
 
-        {/* Command Palette Trigger */}
-        <Button
-          variant="outline"
-          size="sm"
-          className="gap-2 text-foreground-muted h-7"
-          onClick={onOpenCommandPalette}
-        >
-          <Command className="size-3" />
-          <span className="text-xs">Ctrl+K</span>
-        </Button>
-
-        {/* Window Controls */}
-        <div className="flex items-center ml-2 -mr-2">
-          <button
-            onClick={windowControls.minimize}
-            className="flex items-center justify-center w-10 h-10 hover:bg-surface-hover transition-colors"
-            title="Minimize"
-          >
-            <Minus className="size-4 text-foreground-muted" />
-          </button>
-          <button
-            onClick={windowControls.toggleMaximize}
-            className="flex items-center justify-center w-10 h-10 hover:bg-surface-hover transition-colors"
-            title="Maximize"
-          >
-            <Square className="size-3 text-foreground-muted" />
-          </button>
-          <button
-            onClick={windowControls.close}
-            className="flex items-center justify-center w-10 h-10 hover:bg-error/80 hover:text-white transition-colors"
-            title="Close"
-          >
-            <X className="size-4 text-foreground-muted hover:text-white" />
-          </button>
-        </div>
+        {/* Window Controls - hidden on tiling WMs */}
+        {showWindowControls && (
+          <div className="flex items-center ml-2 -mr-2">
+            <button
+              onClick={windowControls.minimize}
+              className="flex items-center justify-center w-10 h-10 hover:bg-surface-hover transition-colors"
+              title="Minimize"
+            >
+              <Minus className="size-4 text-foreground-muted" />
+            </button>
+            <button
+              onClick={windowControls.toggleMaximize}
+              className="flex items-center justify-center w-10 h-10 hover:bg-surface-hover transition-colors"
+              title="Maximize"
+            >
+              <Square className="size-3 text-foreground-muted" />
+            </button>
+            <button
+              onClick={windowControls.close}
+              className="flex items-center justify-center w-10 h-10 hover:bg-error/80 hover:text-white transition-colors"
+              title="Close"
+            >
+              <X className="size-4 text-foreground-muted hover:text-white" />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

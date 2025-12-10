@@ -1,4 +1,6 @@
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -37,6 +39,64 @@ impl Default for WallpaperConfig {
 }
 
 impl WallpaperConfig {
+    /// Get the config file path
+    fn get_config_path() -> Result<PathBuf> {
+        let config_dir = dirs::config_dir()
+            .context("Failed to get config directory")?
+            .join("mural");
+
+        if !config_dir.exists() {
+            fs::create_dir_all(&config_dir)
+                .context("Failed to create config directory")?;
+        }
+
+        Ok(config_dir.join("settings.json"))
+    }
+
+    /// Load config from disk, or return default if not found
+    pub fn load() -> Self {
+        match Self::try_load() {
+            Ok(config) => {
+                log::info!("Loaded wallpaper config from disk");
+                config
+            }
+            Err(e) => {
+                log::info!("Using default config: {}", e);
+                Self::default()
+            }
+        }
+    }
+
+    /// Try to load config from disk
+    fn try_load() -> Result<Self> {
+        let config_path = Self::get_config_path()?;
+        if !config_path.exists() {
+            anyhow::bail!("Config file not found");
+        }
+
+        let content = fs::read_to_string(&config_path)
+            .context("Failed to read config file")?;
+
+        let config: Self = serde_json::from_str(&content)
+            .context("Failed to parse config file")?;
+
+        Ok(config)
+    }
+
+    /// Save config to disk
+    pub fn save(&self) -> Result<()> {
+        let config_path = Self::get_config_path()?;
+
+        let content = serde_json::to_string_pretty(self)
+            .context("Failed to serialize config")?;
+
+        fs::write(&config_path, content)
+            .context("Failed to write config file")?;
+
+        log::info!("Saved wallpaper config to {:?}", config_path);
+        Ok(())
+    }
+
     /// Detect the primary monitor using xrandr
     fn get_primary_monitor() -> String {
         // Try to get primary monitor from xrandr

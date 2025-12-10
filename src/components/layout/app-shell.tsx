@@ -31,7 +31,6 @@ interface AppShellProps {
   onStop: () => void;
   onRandom: () => void;
   onToggleFavorite?: () => void;
-  onOpenCommandPalette?: () => void;
 }
 
 export function AppShell({
@@ -53,7 +52,6 @@ export function AppShell({
   onStop,
   onRandom,
   onToggleFavorite,
-  onOpenCommandPalette,
 }: AppShellProps) {
   return (
     <TooltipProvider>
@@ -76,7 +74,6 @@ export function AppShell({
             authStatus={authStatus}
             authUsername={authUsername}
             hasStoredCredentials={hasStoredCredentials}
-            onOpenCommandPalette={onOpenCommandPalette}
           />
 
           {/* Content */}

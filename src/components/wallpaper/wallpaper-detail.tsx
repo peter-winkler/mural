@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -45,6 +46,20 @@ export function WallpaperDetail({
 }: WallpaperDetailProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
 
+  // Convert local file paths to Tauri asset URLs
+  const previewSrc = useMemo(() => {
+    if (!wallpaper?.previewUrl) return undefined;
+    // If it's already an HTTP URL, use it directly
+    if (wallpaper.previewUrl.startsWith("http://") || wallpaper.previewUrl.startsWith("https://")) {
+      return wallpaper.previewUrl;
+    }
+    // If it's a local file path, convert to asset URL
+    if (wallpaper.previewUrl.startsWith("/")) {
+      return convertFileSrc(wallpaper.previewUrl);
+    }
+    return wallpaper.previewUrl;
+  }, [wallpaper?.previewUrl]);
+
   if (!wallpaper) return null;
 
   const isDownloading =
@@ -74,9 +89,9 @@ export function WallpaperDetail({
             </div>
           )}
 
-          {wallpaper.previewUrl && (
+          {previewSrc && (
             <img
-              src={wallpaper.previewUrl}
+              src={previewSrc}
               alt={wallpaper.title}
               className={cn(
                 "size-full object-contain",

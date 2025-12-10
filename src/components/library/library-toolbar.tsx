@@ -9,6 +9,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Search,
   Heart,
   RefreshCw,
@@ -17,14 +24,17 @@ import {
   Library,
   Star,
   Folders,
+  ArrowDownAZ,
 } from "lucide-react";
-import type { LibraryStats } from "@/types/tauri";
+import type { LibraryStats, LibrarySortBy } from "@/types/tauri";
 
 interface LibraryToolbarProps {
   searchQuery: string;
   onSearchChange: (query: string) => void;
   showFavoritesOnly: boolean;
   onToggleFavorites: () => void;
+  sortBy: LibrarySortBy;
+  onSortChange: (sort: LibrarySortBy) => void;
   onSync: () => void;
   isSyncing: boolean;
   syncStatus: string;
@@ -33,11 +43,20 @@ interface LibraryToolbarProps {
   className?: string;
 }
 
+const SORT_OPTIONS: { value: LibrarySortBy; label: string }[] = [
+  { value: "recently_added", label: "Recently Added" },
+  { value: "recently_used", label: "Recently Used" },
+  { value: "title", label: "Title" },
+  { value: "author", label: "Author" },
+];
+
 export function LibraryToolbar({
   searchQuery,
   onSearchChange,
   showFavoritesOnly,
   onToggleFavorites,
+  sortBy,
+  onSortChange,
   onSync,
   isSyncing,
   syncStatus,
@@ -92,6 +111,21 @@ export function LibraryToolbar({
             className="pl-9"
           />
         </div>
+
+        {/* Sort Dropdown */}
+        <Select value={sortBy} onValueChange={(value) => onSortChange(value as LibrarySortBy)}>
+          <SelectTrigger className="w-[180px]">
+            <ArrowDownAZ className="size-4 mr-2 text-foreground-muted" />
+            <SelectValue placeholder="Sort by..." />
+          </SelectTrigger>
+          <SelectContent>
+            {SORT_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         {/* Favorites Toggle */}
         <Button

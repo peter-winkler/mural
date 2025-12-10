@@ -3,17 +3,33 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tokio::time::Duration;
 
 use super::config::WallpaperConfig;
+use crate::system::SystemService;
 
 /// Check if a process with the given PID is still alive.
 fn is_process_alive(pid: i32) -> bool {
     Path::new(&format!("/proc/{}", pid)).exists()
+}
+
+/// Get the current user's UID by reading /proc/self/status
+fn get_current_uid() -> u32 {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        if let Some(line) = status.lines().find(|l| l.starts_with("Uid:")) {
+            // Format: "Uid:\treal\teffective\tsaved\tfs"
+            if let Some(uid_str) = line.split_whitespace().nth(1) {
+                if let Ok(uid) = uid_str.parse() {
+                    return uid;
+                }
+            }
+        }
+    }
+    // Fallback to 1000 (typical first user UID)
+    1000
 }
 
 /// Send a signal to a process, returning Ok if successful or if process doesn't exist.
@@ -28,7 +44,9 @@ pub struct WallpaperWarning {
     pub message: String,
 }
 
-/// Parse a line of output from linux-wallpaperengine and extract warnings
+/// Parse a line of output from linux-wallpaperengine and extract warnings.
+/// Currently unused as we use fire-and-forget for process spawning.
+#[allow(dead_code)]
 fn parse_warning(line: &str) -> Option<WallpaperWarning> {
     // Text objects not supported
     if line.contains("Text objects are not supported yet") {
@@ -91,27 +109,36 @@ pub struct WallpaperManager {
     current_pid: Arc<Mutex<Option<u32>>>, // PID of process we started (stored separately for reliable killing)
     current_wallpaper: Arc<Mutex<Option<String>>>,
     detected_pid: Arc<Mutex<Option<i32>>>, // PID of externally detected process
-    preview_process: Arc<Mutex<Option<Child>>>, // Separate preview window process
     config: Arc<Mutex<WallpaperConfig>>,
     linux_wallpaperengine_path: PathBuf,
     /// Warnings from the current wallpaper
     warnings: Arc<Mutex<HashSet<WallpaperWarning>>>,
+    /// Whether wallpaper is currently managed by systemd service
+    using_service: Arc<Mutex<bool>>,
 }
 
 impl WallpaperManager {
     pub fn new() -> Result<Self> {
         let linux_wallpaperengine_path = Self::find_linux_wallpaperengine()?;
 
+        // Check if service is currently running (e.g., on app startup after login)
+        let service_running = SystemService::is_service_running();
+
         Ok(Self {
             current_process: Arc::new(Mutex::new(None)),
             current_pid: Arc::new(Mutex::new(None)),
             current_wallpaper: Arc::new(Mutex::new(None)),
             detected_pid: Arc::new(Mutex::new(None)),
-            preview_process: Arc::new(Mutex::new(None)),
-            config: Arc::new(Mutex::new(WallpaperConfig::default())),
+            config: Arc::new(Mutex::new(WallpaperConfig::load())),
             linux_wallpaperengine_path,
             warnings: Arc::new(Mutex::new(HashSet::new())),
+            using_service: Arc::new(Mutex::new(service_running)),
         })
+    }
+
+    /// Check if wallpaper is currently managed by systemd service
+    pub fn is_using_service(&self) -> bool {
+        *self.using_service.lock().unwrap()
     }
 
     /// Find the linux-wallpaperengine binary
@@ -147,40 +174,77 @@ impl WallpaperManager {
         ))
     }
 
+    /// Ensure critical display environment variables are set for child process.
+    /// Some app launchers (like Vicinae) may not pass these correctly.
+    /// NOTE: This function is no longer used - we now pass env vars directly in shell command.
+    #[allow(dead_code)]
+    fn ensure_display_env(cmd: &mut Command) {
+        // DISPLAY - X11 display server
+        if std::env::var("DISPLAY").is_err() {
+            cmd.env("DISPLAY", ":0");
+            log::debug!("Setting DISPLAY=:0 (was not set)");
+        }
+
+        // WAYLAND_DISPLAY - Wayland display server
+        if std::env::var("WAYLAND_DISPLAY").is_err() {
+            cmd.env("WAYLAND_DISPLAY", "wayland-1");
+            log::debug!("Setting WAYLAND_DISPLAY=wayland-1 (was not set)");
+        }
+
+        // XDG_RUNTIME_DIR - Required for Wayland socket access
+        if std::env::var("XDG_RUNTIME_DIR").is_err() {
+            // Use current user's runtime dir - read UID from /proc/self/status
+            if let Ok(uid_str) = std::fs::read_to_string("/proc/self/status") {
+                if let Some(line) = uid_str.lines().find(|l| l.starts_with("Uid:")) {
+                    // Format: "Uid:\treal\teffective\tsaved\tfs"
+                    if let Some(uid) = line.split_whitespace().nth(1) {
+                        let runtime_dir = format!("/run/user/{}", uid);
+                        cmd.env("XDG_RUNTIME_DIR", &runtime_dir);
+                        log::debug!("Setting XDG_RUNTIME_DIR={} (was not set)", runtime_dir);
+                    }
+                }
+            }
+        }
+
+        // HYPRLAND_INSTANCE_SIGNATURE - Required for Hyprland
+        if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+            cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+        }
+    }
+
     /// Kill all running linux-wallpaperengine processes and reap our tracked children
     fn kill_all_wallpaper_processes(&self) -> Result<()> {
-        // First, reap any Child processes we're tracking to prevent zombies
-        // We need to take ownership and wait() on them before pkill kills them externally
-
         // Reap current_process if we have one
         if let Some(mut child) = self.current_process.lock().unwrap().take() {
             log::info!("Reaping tracked wallpaper process PID: {}", child.id());
-            let _ = child.kill();  // Send kill signal
-            let _ = child.wait();  // Reap the zombie
+            let _ = child.kill();
+            let _ = child.wait();
         }
 
-        // Reap preview_process if we have one
-        if let Some(mut child) = self.preview_process.lock().unwrap().take() {
-            log::info!("Reaping tracked preview process PID: {}", child.id());
-            let _ = child.kill();  // Send kill signal
-            let _ = child.wait();  // Reap the zombie
-        }
-
-        // Clear other tracked state
+        // Clear tracked state
         *self.current_pid.lock().unwrap() = None;
         *self.current_wallpaper.lock().unwrap() = None;
         *self.detected_pid.lock().unwrap() = None;
 
-        // Now use pkill -9 to kill any remaining linux-wallpaperengine processes
-        // (including any child processes spawned by the wrapper script)
-        // Note: We use the exact binary name (not -f) to avoid killing our own app
-        // which contains "wallpaper" in its name
+        // Use pkill -f to kill any remaining linux-wallpaperengine processes
+        // This uses full command line matching to catch both wrapper scripts and binaries
         log::info!("Killing all linux-wallpaperengine processes");
 
+        // First try SIGTERM for graceful shutdown
+        let _ = Command::new("pkill")
+            .arg("-15")  // SIGTERM
+            .arg("-f")   // Full command line match
+            .arg("linux-wallpaperengine")
+            .output();
+
+        // Brief pause for graceful shutdown
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Then SIGKILL to ensure they're dead
         let output = Command::new("pkill")
-            .arg("-9")  // SIGKILL
-            .arg("-x")  // Exact match on process name only
-            .arg("linux-wallpaper")  // pkill truncates to 15 chars
+            .arg("-9")   // SIGKILL
+            .arg("-f")   // Full command line match
+            .arg("linux-wallpaperengine")
             .output();
 
         match output {
@@ -188,7 +252,6 @@ impl WallpaperManager {
                 if result.status.success() {
                     log::info!("Successfully killed linux-wallpaperengine processes");
                 } else {
-                    // Exit code 1 means no processes found, which is fine
                     log::debug!("No linux-wallpaperengine processes found to kill");
                 }
             }
@@ -203,73 +266,131 @@ impl WallpaperManager {
         Ok(())
     }
 
-    /// Start a wallpaper
+    /// Start a wallpaper - uses systemd service if installed, otherwise direct spawn
     pub fn start_wallpaper<P: AsRef<Path>>(&self, wallpaper_path: P) -> Result<()> {
+        // Clear previous warnings
+        self.warnings.lock().unwrap().clear();
+
+        // Check if systemd service is installed
+        let service_status = SystemService::get_service_status();
+
+        if service_status.installed {
+            // Use systemd service to manage the wallpaper
+            self.start_via_service(&wallpaper_path)
+        } else {
+            // Fallback to direct spawning
+            self.start_direct(&wallpaper_path)
+        }
+    }
+
+    /// Start wallpaper via systemd service
+    fn start_via_service<P: AsRef<Path>>(&self, wallpaper_path: P) -> Result<()> {
+        log::info!(
+            "Starting wallpaper via systemd service: {:?}",
+            wallpaper_path.as_ref()
+        );
+
+        // Stop any currently running service/processes first
+        if SystemService::is_service_running() {
+            log::info!("Stopping current service before starting new wallpaper");
+            if let Err(e) = SystemService::stop_service() {
+                log::warn!("Failed to stop service: {}", e);
+            }
+            // Brief wait for clean shutdown
+            std::thread::sleep(Duration::from_millis(300));
+        }
+
+        // Also clean up any stray direct-spawned processes
+        self.cleanup_direct_processes();
+
+        // Start the service (it will read the updated config file)
+        SystemService::start_service()
+            .context("Failed to start systemd service")?;
+
+        // Update our tracking state
+        *self.using_service.lock().unwrap() = true;
+        *self.current_wallpaper.lock().unwrap() =
+            Some(wallpaper_path.as_ref().to_string_lossy().to_string());
+        *self.current_process.lock().unwrap() = None;
+        *self.current_pid.lock().unwrap() = None;
+        *self.detected_pid.lock().unwrap() = None;
+
+        log::info!("Wallpaper started via systemd service");
+        Ok(())
+    }
+
+    /// Start wallpaper directly (fallback when service not installed)
+    fn start_direct<P: AsRef<Path>>(&self, wallpaper_path: P) -> Result<()> {
         // Kill ALL running linux-wallpaperengine processes first
         // This also reaps our tracked children and clears state
         self.kill_all_wallpaper_processes()?;
-
-        // Clear previous warnings
-        self.warnings.lock().unwrap().clear();
 
         let config = self.config.lock().unwrap();
         let args = config.to_cli_args(&wallpaper_path.as_ref().to_path_buf());
 
         log::info!(
-            "Starting wallpaper: {:?} with args: {:?}",
+            "Starting wallpaper directly: {:?} with args: {:?}",
             wallpaper_path.as_ref(),
             args
         );
 
-        let mut cmd = Command::new(&self.linux_wallpaperengine_path);
-        cmd.args(&args);
+        // Use setsid to create a new session and fully detach the process.
+        // This ensures the wallpaper keeps running after the app closes.
+        // We spawn via sh -c to properly handle the setsid and redirection.
+        let wallpaper_path_str = self.linux_wallpaperengine_path.to_string_lossy();
 
-        // Capture stdout and stderr for logging
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+        // Quote args that might contain spaces (like paths)
+        let args_str = args.iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('\'') || a.contains('"') {
+                    format!("'{}'", a.replace('\'', "'\\''"))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
 
-        let mut child = cmd.spawn().context("Failed to start wallpaper process")?;
+        // Build environment export string for display variables
+        // These must be exported inside the shell command since setsid creates a new session
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+        let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
+        let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
+            .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
+        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+
+        // Build the shell command with setsid for full detachment
+        // Include environment exports to ensure display access works
+        let shell_cmd = format!(
+            "DISPLAY='{}' WAYLAND_DISPLAY='{}' XDG_RUNTIME_DIR='{}' HYPRLAND_INSTANCE_SIGNATURE='{}' setsid '{}' {} </dev/null >/dev/null 2>&1 &",
+            display,
+            wayland,
+            xdg_runtime,
+            hyprland_sig,
+            wallpaper_path_str,
+            args_str
+        );
+
+        log::info!("Shell command: {}", shell_cmd);
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &shell_cmd])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                log::error!("Failed to spawn shell command: {}", e);
+                return Err(anyhow!("Failed to start wallpaper process: {}", e));
+            }
+        };
 
         let pid = child.id();
-        log::info!("Wallpaper process started with PID: {}", pid);
+        log::info!("Shell process started with PID: {}", pid);
 
-        // Spawn threads to read stdout/stderr, log them, and collect warnings
-        let warnings_clone = self.warnings.clone();
-        if let Some(stdout) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
-                    match line {
-                        Ok(line) => {
-                            log::info!("[wallpaper] {}", line);
-                            if let Some(warning) = parse_warning(&line) {
-                                warnings_clone.lock().unwrap().insert(warning);
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-        }
-
-        let warnings_clone = self.warnings.clone();
-        if let Some(stderr) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines() {
-                    match line {
-                        Ok(line) => {
-                            log::warn!("[wallpaper] {}", line);
-                            if let Some(warning) = parse_warning(&line) {
-                                warnings_clone.lock().unwrap().insert(warning);
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-        }
-
+        *self.using_service.lock().unwrap() = false;
         *self.current_process.lock().unwrap() = Some(child);
         *self.current_pid.lock().unwrap() = Some(pid);  // Store PID separately for reliable killing
         *self.current_wallpaper.lock().unwrap() =
@@ -279,100 +400,77 @@ impl WallpaperManager {
         Ok(())
     }
 
-    /// Stop the current wallpaper
-    pub fn stop_wallpaper(&self) -> Result<()> {
-        // First try to use the stored PID (most reliable)
-        let stored_pid = self.current_pid.lock().unwrap().take();
-
-        if let Some(pid) = stored_pid {
-            log::info!("Stopping wallpaper process with stored PID: {}", pid);
-
-            // Try graceful termination first
-            if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-                log::warn!("Failed to send SIGTERM to PID {}: {}", pid, e);
-            } else {
-                // Wait a bit for graceful shutdown
-                std::thread::sleep(Duration::from_millis(500));
-
-                // Check if still running and force kill if needed
-                let proc_path = format!("/proc/{}", pid);
-                if std::path::Path::new(&proc_path).exists() {
-                    log::warn!("Process {} still running, sending SIGKILL", pid);
-                    let _ = kill(Pid::from_raw(pid as i32), Signal::SIGKILL);
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-
-            // Clean up the Child handle if we have one
-            if let Some(mut child) = self.current_process.lock().unwrap().take() {
-                let _ = child.wait();  // Reap the zombie
-            }
-
-            *self.current_wallpaper.lock().unwrap() = None;
-            *self.detected_pid.lock().unwrap() = None;
-            return Ok(());
+    /// Clean up any direct-spawned processes without touching service
+    fn cleanup_direct_processes(&self) {
+        // Reap current_process if we have one
+        if let Some(mut child) = self.current_process.lock().unwrap().take() {
+            log::info!("Reaping tracked direct process PID: {}", child.id());
+            let _ = child.kill();
+            let _ = child.wait();
         }
 
-        // Fallback: try to use the Child handle directly
-        let mut process_guard = self.current_process.lock().unwrap();
+        // Clear direct process tracking
+        *self.current_pid.lock().unwrap() = None;
+        *self.current_process.lock().unwrap() = None;
+    }
 
-        // First check if we have a process started by the app
-        if let Some(mut child) = process_guard.take() {
-            let pid = child.id();
-            log::info!("Stopping wallpaper process with PID: {}", pid);
+    /// Stop the current wallpaper - handles both service and direct modes
+    pub fn stop_wallpaper(&self) -> Result<()> {
+        log::info!("Stopping wallpaper...");
 
-            // Try graceful termination first
-            if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-                log::warn!("Failed to send SIGTERM: {}", e);
+        // Stop service if it's running
+        if SystemService::is_service_running() {
+            log::info!("Stopping systemd service");
+            if let Err(e) = SystemService::stop_service() {
+                log::warn!("Failed to stop service: {}", e);
             }
+        }
 
-            // Wait a bit for graceful shutdown
-            std::thread::sleep(Duration::from_millis(500));
+        // Clean up any direct-spawned processes
+        if let Some(mut child) = self.current_process.lock().unwrap().take() {
+            log::info!("Cleaning up tracked child process");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
 
-            // Force kill if still running
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    log::info!("Wallpaper process terminated gracefully");
-                    // Process already exited, but we still need to reap it
-                    let _ = child.wait();
-                }
-                Ok(None) => {
-                    log::warn!("Process still running, sending SIGKILL");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                Err(e) => {
-                    log::error!("Error checking process status: {}", e);
-                    // Try to wait anyway to prevent zombies
-                    let _ = child.wait();
-                }
-            }
+        // Clear tracked PIDs
+        *self.current_pid.lock().unwrap() = None;
+        *self.detected_pid.lock().unwrap() = None;
 
-            *self.current_wallpaper.lock().unwrap() = None;
-            *self.detected_pid.lock().unwrap() = None;
-        } else {
-            // Check if we have a detected external process
-            let mut detected_pid_guard = self.detected_pid.lock().unwrap();
-            if let Some(pid) = detected_pid_guard.take() {
-                log::info!("Stopping detected wallpaper process with PID: {}", pid);
+        // Use pkill -f to catch any remaining processes (belt and suspenders)
+        // Using -f for full command line match to catch wrapper scripts too
+        log::info!("Running pkill to ensure all linux-wallpaperengine processes are stopped");
 
-                // Try graceful termination first
-                if let Err(e) = kill(Pid::from_raw(pid), Signal::SIGTERM) {
-                    log::warn!("Failed to send SIGTERM: {}", e);
-                } else {
-                    // Wait a bit for graceful shutdown
+        // First SIGTERM for graceful shutdown
+        let output = Command::new("pkill")
+            .arg("-15")  // SIGTERM
+            .arg("-f")   // Full command line match
+            .arg("linux-wallpaperengine")
+            .output();
+
+        match output {
+            Ok(result) => {
+                if result.status.success() {
+                    log::info!("Sent SIGTERM to linux-wallpaperengine processes");
                     std::thread::sleep(Duration::from_millis(500));
 
-                    // Check if process still exists and force kill if needed
-                    if kill(Pid::from_raw(pid), Signal::SIGTERM).is_ok() {
-                        log::warn!("Process still running, sending SIGKILL");
-                        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
-                    }
+                    // Force kill any remaining
+                    let _ = Command::new("pkill")
+                        .arg("-9")
+                        .arg("-f")
+                        .arg("linux-wallpaperengine")
+                        .output();
+                } else {
+                    log::debug!("No additional linux-wallpaperengine processes found to stop");
                 }
-
-                *self.current_wallpaper.lock().unwrap() = None;
+            }
+            Err(e) => {
+                log::warn!("Failed to run pkill: {}", e);
             }
         }
+
+        *self.current_wallpaper.lock().unwrap() = None;
+        *self.using_service.lock().unwrap() = false;
 
         Ok(())
     }
@@ -488,23 +586,67 @@ impl WallpaperManager {
 
         // Parse the process list to find workshop ID or path
         for line in stdout.lines() {
+            // Skip bash wrapper scripts - we want the actual binary
+            if line.contains("/bin/bash") || line.contains("/bin/sh") {
+                continue;
+            }
+            // Only detect desktop wallpapers (with --screen-root), not preview windows
+            if !line.contains("--screen-root") {
+                continue;
+            }
             if line.contains("linux-wallpaperengine") {
                 let parts: Vec<&str> = line.split_whitespace().collect();
 
                 // First part is the PID
                 if let Some(pid_str) = parts.first() {
                     if let Ok(pid) = pid_str.parse::<i32>() {
-                        // Extract the last argument which should be the workshop ID or path
-                        if let Some(last_arg) = parts.last() {
-                            // Check if it's a workshop ID (numeric) or a path
-                            if last_arg.parse::<u64>().is_ok() {
-                                log::info!("Detected running wallpaper with PID {} and workshop ID: {}", pid, last_arg);
+                        // Look for workshop path or ID in the command line arguments
+                        // Skip PID (index 0) and binary name (index 1)
+                        for (i, arg) in parts.iter().enumerate().skip(2) {
+                            // Skip option flags themselves
+                            if arg.starts_with('-') || arg.starts_with("--") {
+                                continue;
+                            }
+
+                            // Check if previous arg was an option that takes a non-path value
+                            // Note: --bg takes the wallpaper path, so we DON'T skip its value
+                            if i > 0 {
+                                let prev = parts.get(i - 1).unwrap_or(&"");
+                                if *prev == "--screen-root" || *prev == "--fps" || *prev == "--volume"
+                                    || *prev == "-r" || *prev == "-f" {
+                                    continue;
+                                }
+                                // If previous was --bg or -b, this IS the wallpaper path - use it!
+                                if *prev == "--bg" || *prev == "-b" {
+                                    log::info!("Detected running wallpaper with PID {} from --bg arg: {}", pid, arg);
+                                    *self.detected_pid.lock().unwrap() = Some(pid);
+                                    *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
+                                    return Ok(Some(arg.to_string()));
+                                }
+                            }
+
+                            // Check if it's a workshop path (contains workshop/content)
+                            if arg.contains("workshop/content") || arg.contains("workshop\\content") {
+                                log::info!("Detected running wallpaper with PID {} at path: {}", pid, arg);
                                 *self.detected_pid.lock().unwrap() = Some(pid);
-                                return Ok(Some(last_arg.to_string()));
-                            } else if PathBuf::from(last_arg).exists() {
-                                log::info!("Detected running wallpaper with PID {} at path: {}", pid, last_arg);
+                                *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
+                                return Ok(Some(arg.to_string()));
+                            }
+
+                            // Check if it's a numeric workshop ID
+                            if arg.parse::<u64>().is_ok() && arg.len() >= 6 {
+                                log::info!("Detected running wallpaper with PID {} and workshop ID: {}", pid, arg);
                                 *self.detected_pid.lock().unwrap() = Some(pid);
-                                return Ok(Some(last_arg.to_string()));
+                                *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
+                                return Ok(Some(arg.to_string()));
+                            }
+
+                            // Check if it's an existing path
+                            if PathBuf::from(arg).exists() {
+                                log::info!("Detected running wallpaper with PID {} at path: {}", pid, arg);
+                                *self.detected_pid.lock().unwrap() = Some(pid);
+                                *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
+                                return Ok(Some(arg.to_string()));
                             }
                         }
                     }
@@ -534,14 +676,8 @@ impl WallpaperManager {
 
     /// Start a preview window for a wallpaper
     /// This opens the wallpaper in a separate window (not on desktop)
+    /// The preview is completely detached - we fire and forget
     pub fn start_preview<P: AsRef<Path>>(&self, wallpaper_path: P) -> Result<()> {
-        // Kill ALL running linux-wallpaperengine processes first
-        // This also reaps our tracked children and clears state
-        self.kill_all_wallpaper_processes()?;
-
-        // Clear previous warnings
-        self.warnings.lock().unwrap().clear();
-
         let config = self.config.lock().unwrap();
 
         // Build args for window mode preview (no --screen-root)
@@ -562,54 +698,57 @@ impl WallpaperManager {
             args
         );
 
-        let mut cmd = Command::new(&self.linux_wallpaperengine_path);
-        cmd.args(&args);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+        // Fire and forget - completely detach the preview process using setsid
+        // User can open multiple previews and close them manually
+        let wallpaper_path_str = self.linux_wallpaperengine_path.to_string_lossy();
 
-        let mut child = cmd.spawn().context("Failed to start preview process")?;
-
-        let pid = child.id();
-        log::info!("Preview process started with PID: {}", pid);
-
-        // Spawn threads to read stdout/stderr and collect warnings
-        let warnings_clone = self.warnings.clone();
-        if let Some(stdout) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
-                    match line {
-                        Ok(line) => {
-                            log::info!("[preview] {}", line);
-                            if let Some(warning) = parse_warning(&line) {
-                                warnings_clone.lock().unwrap().insert(warning);
-                            }
-                        }
-                        Err(_) => break,
-                    }
+        // Quote args that might contain spaces (like paths)
+        let args_str = args.iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('\'') || a.contains('"') {
+                    format!("'{}'", a.replace('\'', "'\\''"))
+                } else {
+                    a.clone()
                 }
-            });
-        }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
 
-        let warnings_clone = self.warnings.clone();
-        if let Some(stderr) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines() {
-                    match line {
-                        Ok(line) => {
-                            log::warn!("[preview] {}", line);
-                            if let Some(warning) = parse_warning(&line) {
-                                warnings_clone.lock().unwrap().insert(warning);
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-        }
+        // Build environment export string for display variables
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+        let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
+        let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
+            .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
+        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
-        *self.preview_process.lock().unwrap() = Some(child);
+        // Use setsid to fully detach
+        let shell_cmd = format!(
+            "DISPLAY='{}' WAYLAND_DISPLAY='{}' XDG_RUNTIME_DIR='{}' HYPRLAND_INSTANCE_SIGNATURE='{}' setsid '{}' {} </dev/null &",
+            display,
+            wayland,
+            xdg_runtime,
+            hyprland_sig,
+            wallpaper_path_str,
+            args_str
+        );
+
+        log::info!("Preview shell command: {}", shell_cmd);
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &shell_cmd])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        match cmd.spawn() {
+            Ok(child) => {
+                log::info!("Preview shell process started with PID: {}", child.id());
+            }
+            Err(e) => {
+                log::error!("Failed to spawn preview command: {}", e);
+                return Err(anyhow!("Failed to start preview process: {}", e));
+            }
+        }
 
         Ok(())
     }
@@ -625,47 +764,16 @@ impl WallpaperManager {
     }
 
     /// Stop the preview window
+    /// Stop preview is now a no-op since previews are fire-and-forget
+    /// User closes preview windows manually
     pub fn stop_preview(&self) -> Result<()> {
-        let mut process_guard = self.preview_process.lock().unwrap();
-
-        if let Some(mut child) = process_guard.take() {
-            let pid = child.id();
-            log::info!("Stopping preview process with PID: {}", pid);
-
-            // Try graceful termination first
-            if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-                log::warn!("Failed to send SIGTERM to preview: {}", e);
-            }
-
-            // Wait a bit for graceful shutdown
-            std::thread::sleep(Duration::from_millis(200));
-
-            // Force kill if still running
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    log::info!("Preview process terminated gracefully");
-                    let _ = child.wait();
-                }
-                Ok(None) => {
-                    log::warn!("Preview still running, sending SIGKILL");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                Err(e) => {
-                    log::error!("Error checking preview status: {}", e);
-                    let _ = child.wait();
-                }
-            }
-        }
-
         Ok(())
     }
 
-    /// Check if a preview is currently running
+    /// Preview tracking is no longer done - always returns false
     pub fn is_preview_running(&self) -> bool {
-        self.preview_process.lock().unwrap().is_some()
+        false
     }
-
 }
 
 impl Default for WallpaperManager {
@@ -676,8 +784,12 @@ impl Default for WallpaperManager {
 
 impl Drop for WallpaperManager {
     fn drop(&mut self) {
-        let _ = self.stop_preview();
-        let _ = self.stop_wallpaper();
+        // Don't stop the wallpaper when the app closes - it should keep running
+        // Only clean up our tracked Child handle to avoid zombie processes
+        if let Some(mut child) = self.current_process.lock().unwrap().take() {
+            // Forget about the child without killing it - let it run independently
+            std::mem::forget(child);
+        }
     }
 }
 

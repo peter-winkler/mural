@@ -27,9 +27,10 @@ import {
   Monitor,
   Tag,
   ShieldCheck,
+  Calendar,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
-import type { SortType } from "@/types/tauri";
+import type { SortType, TimePeriod } from "@/types/tauri";
 
 export interface FilterOption {
   value: string;
@@ -42,6 +43,8 @@ interface FilterBarProps {
   onSearch: () => void;
   sortBy: SortType;
   onSortChange: (sort: SortType) => void;
+  timePeriod: TimePeriod;
+  onTimePeriodChange: (period: TimePeriod) => void;
   selectedCategories: string[];
   onCategoriesChange: (categories: string[]) => void;
   selectedResolutions: string[];
@@ -59,6 +62,8 @@ export function FilterBar({
   onSearch,
   sortBy,
   onSortChange,
+  timePeriod,
+  onTimePeriodChange,
   selectedCategories,
   onCategoriesChange,
   selectedResolutions,
@@ -148,6 +153,25 @@ export function FilterBar({
             </SelectItem>
           </SelectContent>
         </Select>
+
+        {/* Time Period Filter - Only visible for Trending sort */}
+        {sortBy === "trending" && (
+          <Select
+            value={timePeriod === null ? "all" : String(timePeriod)}
+            onValueChange={(v) => onTimePeriodChange(v === "all" ? null : (Number(v) as TimePeriod))}
+          >
+            <SelectTrigger className="w-36">
+              <Calendar className="size-4 mr-2 text-foreground-muted" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Time</SelectItem>
+              <SelectItem value="1">Today</SelectItem>
+              <SelectItem value="3">Past 3 Days</SelectItem>
+              <SelectItem value="7">Past Week</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
       </div>
 
       {/* Filters Row */}

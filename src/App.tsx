@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AppShell, type View, type WallpaperInfo, CommandPalette } from "@/components/layout";
+import { Toaster } from "@/components/ui/sonner";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useGtkTheme } from "@/hooks/useGtkTheme";
 import {
@@ -11,8 +12,13 @@ import {
   pauseWallpaper,
   resumeWallpaper,
   stopWallpaper,
+  startWallpaper,
   getWorkshopDetails,
   getSteamAuthStatus,
+  getLibraryWallpaperByWorkshopId,
+  toggleFavorite,
+  listLibrary,
+  getWallpaperPath,
   type AuthStatus,
 } from "./types/tauri";
 
@@ -46,6 +52,8 @@ function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentWallpaper, setCurrentWallpaper] = useState<WallpaperInfo | null>(null);
   const [wallpaperPath, setWallpaperPath] = useState<string | null>(null);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [libraryWallpaperId, setLibraryWallpaperId] = useState<number | null>(null);
   const workshopInfoCache = useRef<Map<string, WallpaperInfo>>(new Map());
 
   // Extract workshop ID from path (e.g., .../workshop/content/431960/1234567890/...)
@@ -106,6 +114,24 @@ function App() {
     return () => clearInterval(interval);
   }, []);
 
+  // Check library for favorite status
+  const checkLibraryFavorite = useCallback(async (workshopId: string) => {
+    try {
+      const libraryEntry = await getLibraryWallpaperByWorkshopId(workshopId);
+      if (libraryEntry) {
+        setLibraryWallpaperId(libraryEntry.id);
+        setIsFavorite(libraryEntry.is_favorite);
+      } else {
+        setLibraryWallpaperId(null);
+        setIsFavorite(false);
+      }
+    } catch (error) {
+      console.error("Failed to check library favorite:", error);
+      setLibraryWallpaperId(null);
+      setIsFavorite(false);
+    }
+  }, []);
+
   // Fetch workshop info for a given path
   const fetchWorkshopInfo = useCallback(async (path: string): Promise<WallpaperInfo | null> => {
     const workshopId = extractWorkshopId(path);
@@ -113,8 +139,13 @@ function App() {
       // No workshop ID found, use folder name as fallback
       const parts = path.split("/");
       const name = parts[parts.length - 1] || "Unknown";
+      setLibraryWallpaperId(null);
+      setIsFavorite(false);
       return { id: path, title: name };
     }
+
+    // Check library favorite status
+    checkLibraryFavorite(workshopId);
 
     // Check cache first
     const cached = workshopInfoCache.current.get(workshopId);
@@ -139,7 +170,7 @@ function App() {
 
     // Fallback to using workshop ID as title
     return { id: workshopId, title: `Wallpaper #${workshopId}` };
-  }, [extractWorkshopId]);
+  }, [extractWorkshopId, checkLibraryFavorite]);
 
   // Check wallpaper status periodically
   useEffect(() => {
@@ -213,10 +244,48 @@ function App() {
     }
   }, []);
 
-  const handleRandom = useCallback(() => {
-    // TODO: Implement random wallpaper from library
-    console.log("Random wallpaper - not yet implemented");
-  }, []);
+  const handleRandom = useCallback(async () => {
+    try {
+      // Fetch all wallpapers from library
+      const wallpapers = await listLibrary({});
+      if (wallpapers.length === 0) {
+        console.log("No wallpapers in library");
+        return;
+      }
+
+      // Filter out current wallpaper if possible
+      const currentId = currentWallpaper?.id;
+      const candidates = wallpapers.length > 1
+        ? wallpapers.filter(w => w.workshop_id !== currentId)
+        : wallpapers;
+
+      // Pick a random wallpaper
+      const randomIndex = Math.floor(Math.random() * candidates.length);
+      const selected = candidates[randomIndex];
+
+      // Get the wallpaper path from the workshop ID
+      const wallpaperPath = await getWallpaperPath(selected.workshop_id);
+
+      // Start the wallpaper
+      await startWallpaper(wallpaperPath);
+      console.log(`Started random wallpaper: ${selected.title}`);
+    } catch (error) {
+      console.error("Failed to start random wallpaper:", error);
+    }
+  }, [currentWallpaper?.id]);
+
+  const handleToggleFavorite = useCallback(async () => {
+    if (!libraryWallpaperId) {
+      console.log("Wallpaper not in library - cannot toggle favorite");
+      return;
+    }
+    try {
+      const newFavoriteStatus = await toggleFavorite(libraryWallpaperId);
+      setIsFavorite(newFavoriteStatus);
+    } catch (error) {
+      console.error("Failed to toggle favorite:", error);
+    }
+  }, [libraryWallpaperId]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -282,7 +351,7 @@ function App() {
       case "workshop":
         return <WorkshopView />;
       case "library":
-        return <LibraryView />;
+        return <LibraryView isActive={currentView === "library"} />;
       case "settings":
         return <SettingsView />;
       case "dev-logs":
@@ -318,10 +387,12 @@ function App() {
         hasStoredCredentials={hasStoredCredentials}
         currentWallpaper={currentWallpaper}
         isPlaying={isPlaying}
+        isFavorite={libraryWallpaperId !== null ? isFavorite : undefined}
         onPlay={handlePlay}
         onPause={handlePause}
         onStop={handleStop}
         onRandom={handleRandom}
+        onToggleFavorite={libraryWallpaperId !== null ? handleToggleFavorite : undefined}
       >
         {/* Warning Banner */}
         {!steamcmdInstalled && (
@@ -351,6 +422,9 @@ function App() {
         isPlaying={isPlaying}
         hasWallpaper={!!currentWallpaper}
       />
+
+      {/* Toast notifications */}
+      <Toaster />
     </>
   );
 }

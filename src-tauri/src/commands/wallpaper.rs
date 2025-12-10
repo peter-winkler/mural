@@ -80,6 +80,12 @@ pub async fn update_wallpaper_config(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     log::info!("update_wallpaper_config called: {:?}", config);
+
+    // Save config to disk for persistence
+    if let Err(e) = config.save() {
+        log::error!("Failed to save config to disk: {}", e);
+    }
+
     state.wallpaper_manager.update_config(config);
     Ok(())
 }
@@ -130,4 +136,9 @@ pub async fn get_wallpaper_warnings(
 pub async fn clear_wallpaper_warnings(state: State<'_, AppState>) -> Result<(), String> {
     state.wallpaper_manager.clear_warnings();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn is_using_service(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.wallpaper_manager.is_using_service())
 }

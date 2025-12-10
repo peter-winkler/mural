@@ -89,6 +89,18 @@ pub async fn get_library_wallpaper(
 }
 
 #[tauri::command]
+pub async fn get_library_wallpaper_by_workshop_id(
+    workshop_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<Wallpaper>, String> {
+    state
+        .db
+        .get_wallpaper_by_workshop_id(&workshop_id)
+        .await
+        .map_cmd_err("Failed to get wallpaper by workshop ID")
+}
+
+#[tauri::command]
 pub async fn list_library(
     filter: WallpaperFilter,
     state: State<'_, AppState>,

@@ -1,9 +1,77 @@
 //! Wallpaper download commands.
 
+use crate::library::models::NewWallpaper;
 use crate::{AppState, DownloadProgress, DownloadStatus};
+use std::path::Path;
 use tauri::State;
 
 use super::CommandResultExt;
+
+/// Wallpaper info parsed from project.json
+struct WallpaperInfo {
+    title: String,
+    description: String,
+    tags: Vec<String>,
+    preview_path: Option<String>,
+    dependency: Option<String>,
+}
+
+/// Parse project.json to get wallpaper info
+fn parse_project_json(wallpaper_path: &Path) -> Option<WallpaperInfo> {
+    let project_json = wallpaper_path.join("project.json");
+    if !project_json.exists() {
+        return None;
+    }
+
+    let content = std::fs::read_to_string(&project_json).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+
+    let title = json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unknown")
+        .to_string();
+
+    let description = json
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let tags = json
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let preview_path = json
+        .get("preview")
+        .and_then(|v| v.as_str())
+        .map(|p| wallpaper_path.join(p).to_string_lossy().to_string());
+
+    let dependency = json
+        .get("dependency")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    Some(WallpaperInfo {
+        title,
+        description,
+        tags,
+        preview_path,
+        dependency,
+    })
+}
+
+/// Parse project.json to get dependency workshop ID if present
+fn get_wallpaper_dependency(wallpaper_path: &Path) -> Option<String> {
+    parse_project_json(wallpaper_path).and_then(|info| info.dependency)
+}
 
 #[tauri::command]
 pub async fn download_wallpaper(
@@ -49,6 +117,82 @@ pub async fn download_wallpaper(
     match result {
         Ok(path) => {
             log::info!("Download successful: {:?}", path);
+
+            // Parse project.json for wallpaper info
+            let wallpaper_info = parse_project_json(&path);
+
+            // Check for dependencies and download them
+            if let Some(ref info) = wallpaper_info {
+                if let Some(ref dep_id) = info.dependency {
+                    log::info!("Wallpaper has dependency: {}", dep_id);
+
+                    // Check if dependency is already downloaded
+                    let dep_downloaded = state
+                        .steam_session
+                        .is_item_downloaded(dep_id)
+                        .await
+                        .unwrap_or(false);
+
+                    if !dep_downloaded {
+                        log::info!("Downloading dependency: {}", dep_id);
+                        state
+                            .set_download_progress(
+                                &workshop_id,
+                                DownloadStatus::Downloading,
+                                Some(format!("Downloading dependency {}...", dep_id)),
+                            )
+                            .await;
+
+                        match state.steam_session.download_workshop_item(dep_id).await {
+                            Ok(dep_path) => {
+                                log::info!("Dependency downloaded: {:?}", dep_path);
+                            }
+                            Err(e) => {
+                                log::warn!("Failed to download dependency {}: {}", dep_id, e);
+                                // Don't fail the main download, just warn
+                            }
+                        }
+                    } else {
+                        log::info!("Dependency {} already downloaded", dep_id);
+                    }
+                }
+            }
+
+            // Add wallpaper to library if not already present
+            let already_in_library = state
+                .db
+                .get_wallpaper_by_workshop_id(&workshop_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+
+            if !already_in_library {
+                let new_wallpaper = NewWallpaper {
+                    workshop_id: workshop_id.clone(),
+                    title: wallpaper_info
+                        .as_ref()
+                        .map(|i| i.title.clone())
+                        .unwrap_or_else(|| "Unknown".to_string()),
+                    description: wallpaper_info
+                        .as_ref()
+                        .map(|i| i.description.clone())
+                        .unwrap_or_default(),
+                    author: "Unknown".to_string(), // Will be enriched later via sync
+                    file_path: path.to_string_lossy().to_string(),
+                    preview_path: wallpaper_info.as_ref().and_then(|i| i.preview_path.clone()),
+                    tags: wallpaper_info
+                        .as_ref()
+                        .map(|i| i.tags.clone())
+                        .unwrap_or_default(),
+                };
+
+                match state.db.add_wallpaper(new_wallpaper).await {
+                    Ok(id) => log::info!("Added wallpaper to library with id: {}", id),
+                    Err(e) => log::warn!("Failed to add wallpaper to library: {}", e),
+                }
+            }
+
             state
                 .set_download_progress(
                     &workshop_id,

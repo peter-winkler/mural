@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "tauri-app",
+  "productName": "Mural",
   "version": "0.1.0",
-  "identifier": "com.peter.tauri-app",
+  "identifier": "com.mural.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,14 +12,23 @@
   "app": {
     "windows": [
       {
-        "title": "WE Browser",
+        "title": "Mural",
         "width": 1200,
         "height": 800,
         "decorations": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "/home/**/.steam/**",
+          "/home/**/.local/share/Steam/**",
+          "**/.steam/**",
+          "**"
+        ]
+      }
     },
     "withGlobalTauri": true
   },

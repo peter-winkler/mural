@@ -1,4 +1,5 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -83,6 +84,20 @@ export function WallpaperCard({
   const [imageError, setImageError] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
 
+  // Convert local file paths to Tauri asset URLs
+  const previewSrc = useMemo(() => {
+    if (!wallpaper.previewUrl) return undefined;
+    // If it's already an HTTP URL, use it directly
+    if (wallpaper.previewUrl.startsWith("http://") || wallpaper.previewUrl.startsWith("https://")) {
+      return wallpaper.previewUrl;
+    }
+    // If it's a local file path, convert to asset URL
+    if (wallpaper.previewUrl.startsWith("/")) {
+      return convertFileSrc(wallpaper.previewUrl);
+    }
+    return wallpaper.previewUrl;
+  }, [wallpaper.previewUrl]);
+
   // Download in progress: either spinner mode (-1) or progress (0-100)
   const isDownloading = wallpaper.downloadProgress !== undefined &&
     wallpaper.downloadProgress !== 0 &&
@@ -123,9 +138,9 @@ export function WallpaperCard({
               <Skeleton className="absolute inset-0" />
             )}
 
-            {wallpaper.previewUrl && !imageError ? (
+            {previewSrc && !imageError ? (
               <img
-                src={wallpaper.previewUrl}
+                src={previewSrc}
                 alt={wallpaper.title}
                 className={cn(
                   "size-full object-cover transition-transform duration-300",

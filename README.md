@@ -1,6 +1,6 @@
-# Wallpaper Engine Browser for Linux
+# Mural
 
-A comprehensive Linux application for browsing, downloading, and managing Steam Workshop wallpapers for [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine). Built with Rust (Tauri) and React/TypeScript.
+A live wallpaper manager for Linux using [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine). Built with Rust (Tauri) and React/TypeScript.
 
 ## ✨ Features
 
@@ -58,8 +58,8 @@ A comprehensive Linux application for browsing, downloading, and managing Steam 
 To enable **full search functionality**, you'll need a Steam Web API key:
 
 1. **Get Your API Key**: Visit [https://steamcommunity.com/dev/apikey](https://steamcommunity.com/dev/apikey)
-2. **Configure**: Copy `.env.example` to `.env` and add your key
-3. **Launch**: Use `./run-dev.sh` to run with API key support
+2. **Configure**: Go to Settings > Steam API Key and enter your key
+3. **Or use .env file**: Copy `.env.example` to `.env` and add your key
 
 **Without API Key**: The application will work but search is limited to a curated list of popular wallpapers. Browse and download functionality work normally.
 
@@ -96,23 +96,15 @@ To enable **full search functionality**, you'll need a Steam Web API key:
    ./steamcmd.sh +quit
    ```
 
-3. **Clone and Build Wallpaper Engine Browser**:
+3. **Clone and Build Mural**:
    ```bash
-   git clone <repository-url>
-   cd linux-wallpaperengine-browser
+   git clone https://github.com/YOUR_USERNAME/mural.git
+   cd mural
 
    # Install dependencies
    npm install
 
-   # Configure Steam API key (optional but recommended)
-   cp .env.example .env
-   # Edit .env and add your Steam Web API key
-   # Get one from: https://steamcommunity.com/dev/apikey
-
-   # Development (with API key)
-   ./run-dev.sh
-
-   # Or without API key (limited to popular wallpapers)
+   # Development
    npm run tauri dev
 
    # Production build
@@ -122,9 +114,9 @@ To enable **full search functionality**, you'll need a Steam Web API key:
 4. **Install Built Binary**:
    ```bash
    # After building, binary is at:
-   # src-tauri/target/release/wallpaper-engine-browser
+   # src-tauri/target/release/mural
 
-   sudo cp src-tauri/target/release/wallpaper-engine-browser /usr/local/bin/
+   sudo cp src-tauri/target/release/mural /usr/local/bin/
    ```
 
 ## 🎯 Usage
@@ -177,12 +169,12 @@ Enable systemd service for auto-start on login:
 ## 📁 Project Structure
 
 ```
-wallpaper-engine-browser/
+mural/
 ├── src-tauri/              # Rust backend
 │   ├── src/
 │   │   ├── steam/          # Steam Workshop API & SteamCMD
 │   │   │   ├── api.rs      # Workshop API client
-│   │   │   ├── steamcmd.rs # Download manager
+│   │   │   ├── session.rs  # Download manager
 │   │   │   └── auth.rs     # Steam auth detection
 │   │   ├── wallpaper/      # Wallpaper management
 │   │   │   ├── manager.rs  # Process control
@@ -201,103 +193,6 @@ wallpaper-engine-browser/
 │   ├── App.tsx            # Main app
 │   └── main.tsx           # Entry point
 └── package.json
-```
-
-## 🔌 Tauri API Reference
-
-### Workshop Commands
-
-```typescript
-import { invoke } from '@tauri-apps/api/core';
-
-// Search workshop
-const items = await invoke('search_workshop', {
-  query: 'anime',
-  page: 1,
-  perPage: 50,
-  tags: ['Anime', 'Girls']
-});
-
-// Get popular items
-const popular = await invoke('get_popular_workshop', { count: 20 });
-
-// Download wallpaper
-const path = await invoke('download_wallpaper', { workshopId: '12345' });
-```
-
-### Wallpaper Control
-
-```typescript
-// Start wallpaper
-await invoke('start_wallpaper', { wallpaperPath: '/path/to/wallpaper' });
-
-// Pause/Resume
-await invoke('pause_wallpaper');
-await invoke('resume_wallpaper');
-
-// Stop
-await invoke('stop_wallpaper');
-
-// Check status
-const isRunning = await invoke('is_wallpaper_running');
-```
-
-### Library Management
-
-```typescript
-// Add to library
-const id = await invoke('add_to_library', {
-  wallpaper: {
-    workshopId: '12345',
-    title: 'Cool Wallpaper',
-    description: 'Description',
-    author: 'Author',
-    filePath: '/path',
-    previewPath: '/preview.jpg',
-    tags: ['anime', 'girls']
-  }
-});
-
-// List library
-const wallpapers = await invoke('list_library', {
-  filter: {
-    query: 'anime',
-    favoriteOnly: false,
-    tags: [],
-    collectionId: null
-  }
-});
-
-// Toggle favorite
-await invoke('toggle_favorite', { id: 1 });
-```
-
-### Collections
-
-```typescript
-// Create collection
-const collectionId = await invoke('create_collection', { name: 'Favorites' });
-
-// Add to collection
-await invoke('add_to_collection', {
-  collectionId: 1,
-  wallpaperId: 5
-});
-
-// List collections
-const collections = await invoke('list_collections');
-```
-
-### System Service
-
-```typescript
-// Check status
-const status = await invoke('get_service_status');
-// Returns: { installed: boolean, enabled: boolean, running: boolean }
-
-// Enable auto-start
-await invoke('enable_service');
-await invoke('disable_service');
 ```
 
 ## 🛠️ Development
@@ -320,9 +215,6 @@ npm run tauri build
 # Rust tests
 cd src-tauri
 cargo test
-
-# Frontend tests
-npm test
 ```
 
 ## 🐛 Troubleshooting
@@ -333,9 +225,7 @@ npm test
 - **Cause**: Steam's search API requires authentication
 - **Solution**:
   1. Get API key from [https://steamcommunity.com/dev/apikey](https://steamcommunity.com/dev/apikey)
-  2. Create `.env` file: `cp .env.example .env`
-  3. Add your key: `STEAM_API_KEY=your_key_here`
-  4. Restart with: `./run-dev.sh`
+  2. Go to Settings > Steam API Key and enter it
 - **Workaround**: Use "Popular" view which works without API key
 
 ### "linux-wallpaperengine not found"
@@ -360,7 +250,7 @@ npm test
 
 - Verify linux-wallpaperengine works: `linux-wallpaperengine /path/to/wallpaper`
 - Check wallpaper files exist
-- Review logs: `journalctl --user -u wallpaper-engine-browser`
+- Review logs: `journalctl --user -u mural`
 
 ## 📄 License
 

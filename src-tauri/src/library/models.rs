@@ -47,6 +47,17 @@ pub struct NewWallpaper {
     pub tags: Vec<String>,
 }
 
+/// Sort order for library wallpapers
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySortBy {
+    #[default]
+    RecentlyAdded,
+    RecentlyUsed,
+    Title,
+    Author,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallpaperFilter {
     pub query: Option<String>,
@@ -55,6 +66,8 @@ pub struct WallpaperFilter {
     #[serde(default)]
     pub tags: Vec<String>,
     pub collection_id: Option<i64>,
+    #[serde(default)]
+    pub sort_by: LibrarySortBy,
 }
 
 impl Default for WallpaperFilter {
@@ -64,6 +77,7 @@ impl Default for WallpaperFilter {
             favorite_only: false,
             tags: Vec::new(),
             collection_id: None,
+            sort_by: LibrarySortBy::default(),
         }
     }
 }

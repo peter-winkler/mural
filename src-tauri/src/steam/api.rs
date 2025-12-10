@@ -1,10 +1,42 @@
 use anyhow::{Context, Result};
+use keyring::Entry;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
 const STEAM_API_BASE: &str = "https://api.steampowered.com";
+const KEYRING_SERVICE: &str = "mural";
+const KEYRING_API_KEY: &str = "steam-api-key";
+
+/// Store the Steam API key in the system keyring
+pub fn store_api_key(api_key: &str) -> Result<()> {
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY)?;
+    entry.set_password(api_key)?;
+    log::info!("Steam API key stored in keyring");
+    Ok(())
+}
+
+/// Retrieve the Steam API key from the system keyring
+pub fn get_api_key_from_keyring() -> Option<String> {
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY).ok()?;
+    entry.get_password().ok()
+}
+
+/// Delete the Steam API key from the system keyring
+pub fn delete_api_key() -> Result<()> {
+    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY)?;
+    entry.delete_password()?;
+    log::info!("Steam API key deleted from keyring");
+    Ok(())
+}
+
+/// Check if a Steam API key is stored
+pub fn has_api_key() -> bool {
+    get_api_key_from_keyring().is_some()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkshopItem {
@@ -57,6 +89,8 @@ pub struct SearchParams {
     pub per_page: u32,
     pub tags: Vec<String>,
     pub sort_by: SortType,
+    /// For trend queries: time period in days (1-7). Also affects "most subscribed" queries.
+    pub days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,21 +116,34 @@ impl Default for SearchParams {
             per_page: 50,
             tags: Vec::new(),
             sort_by: SortType::RankedByVote,
+            days: None,
         }
     }
 }
 
 pub struct WorkshopClient {
     client: Client,
-    api_key: Option<String>,
+    api_key: Arc<RwLock<Option<String>>>,
 }
 
 impl WorkshopClient {
     pub fn new(api_key: Option<String>) -> Self {
         Self {
             client: Client::new(),
-            api_key,
+            api_key: Arc::new(RwLock::new(api_key)),
         }
+    }
+
+    /// Update the API key at runtime
+    pub async fn set_api_key(&self, api_key: Option<String>) {
+        let mut key = self.api_key.write().await;
+        *key = api_key;
+        log::info!("Workshop client API key updated");
+    }
+
+    /// Get a clone of the current API key
+    async fn get_api_key(&self) -> Option<String> {
+        self.api_key.read().await.clone()
     }
 
     /// Search for workshop items
@@ -121,8 +168,16 @@ impl WorkshopClient {
             form_params.insert("search_text", query.clone());
         }
 
-        if let Some(ref key) = self.api_key {
-            form_params.insert("key", key.clone());
+        if let Some(key) = self.get_api_key().await {
+            form_params.insert("key", key);
+        }
+
+        // Add days parameter for trend/time-based queries
+        if let Some(days) = params.days {
+            // Clamp to valid range 1-7
+            let days_clamped = days.clamp(1, 7);
+            form_params.insert("days", days_clamped.to_string());
+            form_params.insert("include_recent_votes_only", "true".to_string());
         }
 
         // Build tag parameters separately to handle array notation
@@ -286,7 +341,7 @@ impl WorkshopClient {
         }
 
         // API key is required for GetPlayerSummaries
-        let api_key = self.api_key.as_ref()
+        let api_key = self.get_api_key().await
             .context("Steam API key required for GetPlayerSummaries")?;
 
         let url = format!(
@@ -331,7 +386,7 @@ impl WorkshopClient {
     /// Unsubscribe from a Steam Workshop item
     /// Requires Steam API key
     pub async fn unsubscribe_from_workshop(&self, workshop_id: &str) -> Result<()> {
-        let api_key = self.api_key.as_ref()
+        let api_key = self.get_api_key().await
             .context("Steam API key required to unsubscribe from Workshop items")?;
 
         let url = format!(

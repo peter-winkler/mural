@@ -15,6 +15,7 @@ import {
   Volume2,
   Mouse,
   KeyRound,
+  Key,
   Server,
   Save,
   Trash2,
@@ -24,6 +25,7 @@ import {
   XCircle,
   Loader2,
   AlertCircle,
+  ExternalLink,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -38,6 +40,11 @@ import {
   storeSteamCredentials,
   hasSteamCredentials,
   deleteSteamCredentials,
+  isUsingService,
+  hasSteamApiKey,
+  getSteamApiKeyMasked,
+  setSteamApiKey,
+  clearSteamApiKey,
   type WallpaperConfig,
   type ServiceStatus,
 } from "@/types/tauri";
@@ -68,6 +75,7 @@ export function SettingsView() {
     enabled: false,
     running: false,
   });
+  const [usingServiceMode, setUsingServiceMode] = useState(false);
 
   // UI state
   const [loading, setLoading] = useState(true);
@@ -80,6 +88,13 @@ export function SettingsView() {
   const [showPassword, setShowPassword] = useState(false);
   const [savingCredentials, setSavingCredentials] = useState(false);
 
+  // Steam API key state
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [hasApiKey, setHasApiKey] = useState(false);
+  const [maskedApiKey, setMaskedApiKey] = useState<string | null>(null);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [savingApiKey, setSavingApiKey] = useState(false);
+
   // Load all settings on mount
   useEffect(() => {
     loadAllSettings();
@@ -88,7 +103,7 @@ export function SettingsView() {
   const loadAllSettings = async () => {
     setLoading(true);
     try {
-      await Promise.all([loadConfig(), loadServiceStatus(), loadCredentialStatus()]);
+      await Promise.all([loadConfig(), loadServiceStatus(), loadCredentialStatus(), loadServiceMode(), loadApiKeyStatus()]);
     } finally {
       setLoading(false);
     }
@@ -113,12 +128,34 @@ export function SettingsView() {
     }
   };
 
+  const loadServiceMode = async () => {
+    try {
+      const usingService = await isUsingService();
+      setUsingServiceMode(usingService);
+    } catch (error) {
+      console.error("Failed to load service mode:", error);
+    }
+  };
+
   const loadCredentialStatus = async () => {
     try {
       const status = await hasSteamCredentials();
       setHasCredentials(status);
     } catch (error) {
       console.error("Failed to load credential status:", error);
+    }
+  };
+
+  const loadApiKeyStatus = async () => {
+    try {
+      const [hasKey, masked] = await Promise.all([
+        hasSteamApiKey(),
+        getSteamApiKeyMasked(),
+      ]);
+      setHasApiKey(hasKey);
+      setMaskedApiKey(masked);
+    } catch (error) {
+      console.error("Failed to load API key status:", error);
     }
   };
 
@@ -219,6 +256,38 @@ export function SettingsView() {
     } catch (error) {
       console.error("Failed to delete credentials:", error);
       toast.error(`Failed to delete credentials: ${error}`);
+    }
+  };
+
+  // API key handlers
+  const handleSaveApiKey = async () => {
+    if (!apiKeyInput.trim()) {
+      toast.error("Please enter an API key");
+      return;
+    }
+
+    setSavingApiKey(true);
+    try {
+      await setSteamApiKey(apiKeyInput.trim());
+      await loadApiKeyStatus();
+      toast.success("Steam API key saved. Workshop search is now available.");
+      setApiKeyInput("");
+    } catch (error) {
+      console.error("Failed to save API key:", error);
+      toast.error(`Failed to save API key: ${error}`);
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
+  const handleClearApiKey = async () => {
+    try {
+      await clearSteamApiKey();
+      await loadApiKeyStatus();
+      toast.success("Steam API key cleared");
+    } catch (error) {
+      console.error("Failed to clear API key:", error);
+      toast.error(`Failed to clear API key: ${error}`);
     }
   };
 
@@ -379,6 +448,108 @@ export function SettingsView() {
           </SettingsItem>
         </SettingsSection>
 
+        {/* Steam API Key Section */}
+        <SettingsSection
+          title="Steam API Key"
+          description="Required for Workshop search functionality"
+          icon={Key}
+        >
+          {/* Status */}
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-surface p-4">
+            {hasApiKey ? (
+              <>
+                <CheckCircle2 className="size-5 text-success" />
+                <span className="text-sm">API key configured</span>
+                {maskedApiKey && (
+                  <code className="ml-2 rounded bg-surface-elevated px-2 py-0.5 text-xs text-foreground-muted">
+                    {maskedApiKey}
+                  </code>
+                )}
+              </>
+            ) : (
+              <>
+                <XCircle className="size-5 text-error" />
+                <span className="text-sm">No API key configured - Workshop search is limited</span>
+              </>
+            )}
+          </div>
+
+          {/* API key input */}
+          <div className="space-y-3 rounded-lg border border-border bg-surface p-4">
+            <div className="space-y-2">
+              <label className="text-sm font-medium">Steam Web API Key</label>
+              <div className="relative">
+                <Input
+                  type={showApiKey ? "text" : "password"}
+                  placeholder="Enter your Steam Web API key"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  disabled={savingApiKey}
+                  className="pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                >
+                  {showApiKey ? (
+                    <EyeOff className="size-4" />
+                  ) : (
+                    <Eye className="size-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <Button
+                onClick={handleSaveApiKey}
+                disabled={savingApiKey || !apiKeyInput.trim()}
+                className="gap-2"
+              >
+                {savingApiKey ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                Save API Key
+              </Button>
+              {hasApiKey && (
+                <Button
+                  variant="outline"
+                  onClick={handleClearApiKey}
+                  className="gap-2 text-error hover:text-error"
+                >
+                  <Trash2 className="size-4" />
+                  Clear
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 text-xs text-foreground-muted">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <p>
+                Get your free API key from the{" "}
+                <a
+                  href="https://steamcommunity.com/dev/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                >
+                  Steam Web API Key page
+                  <ExternalLink className="size-3" />
+                </a>
+                . This key enables full Workshop search functionality.
+              </p>
+            </div>
+            <p className="ml-6">
+              Your API key is stored securely in your system keyring.
+            </p>
+          </div>
+        </SettingsSection>
+
         {/* Steam Credentials Section */}
         <SettingsSection
           title="Steam Credentials"
@@ -479,6 +650,28 @@ export function SettingsView() {
           description="Auto-start wallpaper on login"
           icon={Server}
         >
+          {/* Current Mode Indicator */}
+          <div className="rounded-lg border border-border bg-surface p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-foreground-muted">Wallpaper managed by:</span>
+                <span className={cn(
+                  "text-sm font-medium px-2 py-0.5 rounded",
+                  usingServiceMode
+                    ? "bg-accent/20 text-accent"
+                    : "bg-surface-elevated text-foreground-secondary"
+                )}>
+                  {usingServiceMode ? "systemd service" : "direct process"}
+                </span>
+              </div>
+              {serviceStatus.installed && !usingServiceMode && serviceStatus.running && (
+                <span className="text-xs text-foreground-muted">
+                  Service available but not currently in use
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* Service Status */}
           <div className="rounded-lg border border-border bg-surface p-4">
             <div className="grid grid-cols-3 gap-4 text-sm">

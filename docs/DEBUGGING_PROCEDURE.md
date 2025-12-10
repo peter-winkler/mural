@@ -150,7 +150,7 @@ console.log('Should use bridge:', typeof window.__TAURI__ === 'undefined' && imp
 ## Troubleshooting
 
 ### Backend Not Receiving Requests
-1. Check backend is running: `ps aux | grep wallpaper-engine-browser`
+1. Check backend is running: `ps aux | grep mural`
 2. Verify port 3030 is listening: `lsof -i :3030`
 3. Check CORS headers are set correctly
 4. Verify frontend is calling correct URL (http://127.0.0.1:3030/api)
@@ -267,7 +267,7 @@ performance.getEntriesByType('resource')
 ### Stop Backend
 ```bash
 # Find and kill backend process
-pkill -f "wallpaper-engine-browser"
+pkill -f "mural"
 ```
 
 ### Stop Frontend

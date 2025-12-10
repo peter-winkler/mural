@@ -15,7 +15,7 @@ The logging code has been added. Restart the app:
 
 ```bash
 # Stop any running instance
-pkill -f wallpaper-engine-browser
+pkill -f mural
 
 # Start with logging
 ./run-dev.sh > /tmp/workshop-test.log 2>&1 &
