@@ -1,5 +1,14 @@
 pub mod config;
 pub mod manager;
+pub mod manifest;
+pub mod mpv;
+pub mod native_runtime;
+pub mod pkg;
+pub mod scene_harness;
+pub mod shader_harness;
+pub mod tex;
+pub mod we;
 
-pub use config::WallpaperConfig;
-pub use manager::{WallpaperManager, WallpaperWarning};
+pub use config::{MonitorInfo, WallpaperConfig};
+pub use manager::{detect_wallpaper_kind, WallpaperKind, WallpaperManager, WallpaperWarning};
+pub use manifest::{is_mural_wallpaper, MuralManifest};

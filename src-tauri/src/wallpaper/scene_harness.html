@@ -1,0 +1,1686 @@
+<!DOCTYPE html>
+<html><head>
+  <meta charset="UTF-8">
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #400; }
+    canvas { display: block; }
+  </style>
+</head><body>
+{{MEDIA_ELEMENTS}}
+<canvas id="c"></canvas>
+<script>
+(function () {
+  "use strict";
+
+  // ── Generated layer data ─────────────────────────────────────────────────────
+  // LAYERS: array of {
+  //   id, type, visible, opacity, blend (int),
+  //   transform: { origin[2], scale[2], rotation, anchor[2] },
+  //   parallax,
+  //   elId?,          (video/image)
+  //   fitMode?,       (video/image: 0=cover 1=contain 2=stretch)
+  //   color?,         ([r,g,b] floats, color layers)
+  //   inputs?,        ({0..3: layerId} iChannel bindings, shader layers)
+  //   maskId?,        (layer ID whose luminance masks this layer's alpha)
+  //   spriteSheet?,   ({cols, rows, fps, frameCount} image layers only)
+  // }
+  var LAYERS = {{LAYER_CONFIG_JSON}};
+
+  // Shader GLSL sources keyed by layer ID
+  var SHADER_SOURCES = {{SHADER_SOURCES_JSON}};
+
+  // Custom vertex shader sources keyed by layer ID (overrides VERT_XFORM per layer)
+  var VERTEX_SOURCES = {{VERTEX_SOURCES_JSON}};
+
+  // Property metadata: "layerId.key" -> { name: "uName", type: "float"|"vec3"|"int", options?: [...] }
+  var PROP_META = {{PROPERTY_UNIFORM_MAP}};
+
+  // Default property values: "layerId.key" -> defaultValue
+  var PROP_VALS = {{PROPERTY_VALUES_JSON}};
+
+  // ── WebGL init ───────────────────────────────────────────────────────────────
+
+  var canvas = document.getElementById("c");
+  var gl = canvas.getContext("webgl2");
+  if (!gl) {
+    document.body.innerHTML = "<div style='color:#f66;font-family:monospace;padding:1em'>WebGL 2 not available</div>";
+    return;
+  }
+  // HTML elements (canvas, img, video) store rows with y=0 at the top, but WebGL
+  // textures have v=0 at the bottom.  Setting UNPACK_FLIP_Y_WEBGL flips rows during
+  // texImage2D so the content appears right-side-up.  This only affects texImage2D
+  // calls that take an HTML element — raw null / typed-array uploads (FBO init) are
+  // not affected.
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+  // ── Error overlay (visible in creator preview for GLSL debugging) ────────────
+  var _errDiv = document.createElement("div");
+  _errDiv.style.cssText = "position:fixed;top:0;left:0;right:0;background:rgba(200,0,0,0.85);" +
+    "color:#fff;font:11px/1.4 monospace;padding:6px 8px;max-height:40%;overflow-y:auto;" +
+    "white-space:pre-wrap;z-index:9999;display:none;pointer-events:none;";
+  document.body.appendChild(_errDiv);
+  function _showErr(msg) {
+    _errDiv.style.display = "block";
+    _errDiv.textContent += msg + "\n";
+  }
+
+  // ── GLSL sources ─────────────────────────────────────────────────────────────
+
+  // Base vertex shader (no transform) — used for composite and blit passes.
+  var VERT_BASE = [
+    "#version 300 es",
+    "in vec2 aPos;",
+    "out vec2 vUv;",
+    "void main(){vUv=aPos*0.5+0.5;gl_Position=vec4(aPos,0.0,1.0);}"
+  ].join("\n");
+
+  // Transform vertex shader — used for layer render passes.
+  // uTransform is a column-major mat3: T(origin+parallax) * R * S * T(-anchor)
+  // UVs are computed from the untransformed aPos so content fills the quad.
+  var VERT_XFORM = [
+    "#version 300 es",
+    "in vec2 aPos;",
+    "uniform mat3 uTransform;",
+    "out vec2 vUv;",
+    "void main(){",
+    "  vec3 p=uTransform*vec3(aPos,1.0);",
+    "  vUv=aPos*0.5+0.5;",
+    "  gl_Position=vec4(p.xy,0.0,1.0);",
+    "}"
+  ].join("\n");
+
+  // Composite shader: blend layerTex onto baseTex using blend mode + opacity.
+  // Blend ints: 0=normal 1=add 2=multiply 3=screen 4=overlay
+  //             5=soft_light 6=hard_light 7=difference 8=exclusion
+  //             9=color_dodge 10=color_burn 11=lighten 12=darken
+  //             13=subtract 14=vivid_light 15=linear_light 16=pin_light
+  //             17=hue 18=saturation 19=color 20=luminosity
+  var FRAG_COMP = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform sampler2D uBase;",
+    "uniform sampler2D uLayer;",
+    "uniform sampler2D uMask;",
+    "uniform float uOpacity;",
+    "uniform int uBlend;",
+    "uniform int uHasMask;",
+    "in vec2 vUv;",
+    "out vec4 fragColor;",
+    // Core blend modes (0-12)
+    "vec3 bAdd(vec3 b,vec3 l){return min(b+l,1.0);}",
+    "vec3 bMul(vec3 b,vec3 l){return b*l;}",
+    "vec3 bScr(vec3 b,vec3 l){return 1.0-(1.0-b)*(1.0-l);}",
+    "vec3 bOvl(vec3 b,vec3 l){return mix(2.0*b*l,1.0-2.0*(1.0-b)*(1.0-l),step(0.5,b));}",
+    "vec3 bSoftLight(vec3 b,vec3 l){return (1.0-2.0*l)*b*b+2.0*l*b;}",
+    "vec3 bHardLight(vec3 b,vec3 l){return mix(2.0*b*l,1.0-2.0*(1.0-b)*(1.0-l),step(0.5,l));}",
+    "vec3 bDiff(vec3 b,vec3 l){return abs(b-l);}",
+    "vec3 bExcl(vec3 b,vec3 l){return b+l-2.0*b*l;}",
+    "vec3 bDodge(vec3 b,vec3 l){return min(b/max(1.0-l,0.001),1.0);}",
+    "vec3 bBurn(vec3 b,vec3 l){return 1.0-min((1.0-b)/max(l,0.001),1.0);}",
+    "vec3 bLighten(vec3 b,vec3 l){return max(b,l);}",
+    "vec3 bDarken(vec3 b,vec3 l){return min(b,l);}",
+    // Extended blend modes (13-20)
+    "vec3 bSubtract(vec3 b,vec3 l){return max(b-l,0.0);}",
+    "float bVividLightC(float b,float l){return l<0.5?b/max(2.0*l,0.001):1.0-(1.0-b)/max(2.0*(1.0-l),0.001);}",
+    "vec3 bVividLight(vec3 b,vec3 l){return vec3(bVividLightC(b.r,l.r),bVividLightC(b.g,l.g),bVividLightC(b.b,l.b));}",
+    "float bLinearLightC(float b,float l){return clamp(b+2.0*l-1.0,0.0,1.0);}",
+    "vec3 bLinearLight(vec3 b,vec3 l){return vec3(bLinearLightC(b.r,l.r),bLinearLightC(b.g,l.g),bLinearLightC(b.b,l.b));}",
+    "float bPinLightC(float b,float l){return l<0.5?min(b,2.0*l):max(b,2.0*l-1.0);}",
+    "vec3 bPinLight(vec3 b,vec3 l){return vec3(bPinLightC(b.r,l.r),bPinLightC(b.g,l.g),bPinLightC(b.b,l.b));}",
+    // HSL blend helpers
+    "vec3 rgb2hsl(vec3 c){float mx=max(c.r,max(c.g,c.b));float mn=min(c.r,min(c.g,c.b));float l=(mx+mn)*0.5;if(mx==mn)return vec3(0.0,0.0,l);float d=mx-mn;float s=l>0.5?d/(2.0-mx-mn):d/(mx+mn);float h;if(mx==c.r)h=mod((c.g-c.b)/d,6.0)/6.0;else if(mx==c.g)h=((c.b-c.r)/d+2.0)/6.0;else h=((c.r-c.g)/d+4.0)/6.0;return vec3(h,s,l);}",
+    "float hue2rgb(float p,float q,float t){if(t<0.0)t+=1.0;if(t>1.0)t-=1.0;if(t<1.0/6.0)return p+(q-p)*6.0*t;if(t<0.5)return q;if(t<2.0/3.0)return p+(q-p)*(2.0/3.0-t)*6.0;return p;}",
+    "vec3 hsl2rgb(vec3 hsl){if(hsl.y==0.0)return vec3(hsl.z);float q=hsl.z<0.5?hsl.z*(1.0+hsl.y):hsl.z+hsl.y-hsl.z*hsl.y;float p=2.0*hsl.z-q;return vec3(hue2rgb(p,q,hsl.x+1.0/3.0),hue2rgb(p,q,hsl.x),hue2rgb(p,q,hsl.x-1.0/3.0));}",
+    "vec3 bHue(vec3 b,vec3 l){vec3 bh=rgb2hsl(b);vec3 lh=rgb2hsl(l);return hsl2rgb(vec3(lh.x,bh.y,bh.z));}",
+    "vec3 bSat(vec3 b,vec3 l){vec3 bh=rgb2hsl(b);vec3 lh=rgb2hsl(l);return hsl2rgb(vec3(bh.x,lh.y,bh.z));}",
+    "vec3 bColor(vec3 b,vec3 l){vec3 bh=rgb2hsl(b);vec3 lh=rgb2hsl(l);return hsl2rgb(vec3(lh.x,lh.y,bh.z));}",
+    "vec3 bLum(vec3 b,vec3 l){vec3 bh=rgb2hsl(b);vec3 lh=rgb2hsl(l);return hsl2rgb(vec3(bh.x,bh.y,lh.z));}",
+    "void main(){",
+    "  vec4 base=texture(uBase,vUv);",
+    "  vec4 lay=texture(uLayer,vUv);",
+    // Additive blend is special-cased: lay.rgb is already alpha-premultiplied from the
+    // per-layer FBO (particles use SRC_ALPHA/ONE_MINUS_SRC_ALPHA into transparent FBO),
+    // so we add lay.rgb * uOpacity directly without the extra lay.a factor that would
+    // otherwise double-count the alpha (causing faint outer rings to be nearly invisible).
+    "  if(uBlend==1){",
+    "    float addOp=uOpacity;",
+    "    if(uHasMask==1){vec3 m=texture(uMask,vUv).rgb;addOp*=dot(m,vec3(0.299,0.587,0.114));}",
+    "    fragColor=vec4(clamp(base.rgb+lay.rgb*addOp,0.0,1.0),max(base.a,addOp));",
+    "    return;",
+    "  }",
+    "  vec3 blend;",
+    "  if(uBlend==2)        blend=bMul(base.rgb,lay.rgb);",
+    "  else if(uBlend==3)  blend=bScr(base.rgb,lay.rgb);",
+    "  else if(uBlend==4)  blend=bOvl(base.rgb,lay.rgb);",
+    "  else if(uBlend==5)  blend=bSoftLight(base.rgb,lay.rgb);",
+    "  else if(uBlend==6)  blend=bHardLight(base.rgb,lay.rgb);",
+    "  else if(uBlend==7)  blend=bDiff(base.rgb,lay.rgb);",
+    "  else if(uBlend==8)  blend=bExcl(base.rgb,lay.rgb);",
+    "  else if(uBlend==9)  blend=bDodge(base.rgb,lay.rgb);",
+    "  else if(uBlend==10) blend=bBurn(base.rgb,lay.rgb);",
+    "  else if(uBlend==11) blend=bLighten(base.rgb,lay.rgb);",
+    "  else if(uBlend==12) blend=bDarken(base.rgb,lay.rgb);",
+    "  else if(uBlend==13) blend=bSubtract(base.rgb,lay.rgb);",
+    "  else if(uBlend==14) blend=bVividLight(base.rgb,lay.rgb);",
+    "  else if(uBlend==15) blend=bLinearLight(base.rgb,lay.rgb);",
+    "  else if(uBlend==16) blend=bPinLight(base.rgb,lay.rgb);",
+    "  else if(uBlend==17) blend=bHue(base.rgb,lay.rgb);",
+    "  else if(uBlend==18) blend=bSat(base.rgb,lay.rgb);",
+    "  else if(uBlend==19) blend=bColor(base.rgb,lay.rgb);",
+    "  else if(uBlend==20) blend=bLum(base.rgb,lay.rgb);",
+    "  else                blend=lay.rgb;",
+    "  float a=lay.a*uOpacity;",
+    "  if(uHasMask==1){vec3 m=texture(uMask,vUv).rgb;a*=dot(m,vec3(0.299,0.587,0.114));}",
+    "  fragColor=vec4(mix(base.rgb,blend,a),max(base.a,a));",
+    "}"
+  ].join("\n");
+
+  // Blit: draw texture to screen (force opaque output)
+  var FRAG_BLIT = [
+    "#version 300 es",
+    "precision mediump float;",
+    "uniform sampler2D uTex;",
+    "in vec2 vUv;",
+    "out vec4 fragColor;",
+    "void main(){vec4 c=texture(uTex,vUv);fragColor=vec4(c.rgb,1.0);}"
+  ].join("\n");
+
+  // Solid color layer
+  var FRAG_COLOR = [
+    "#version 300 es",
+    "precision mediump float;",
+    "uniform vec3 uColor;",
+    "in vec2 vUv;",
+    "out vec4 fragColor;",
+    "void main(){fragColor=vec4(uColor,1.0);}"
+  ].join("\n");
+
+  // Textured quad (video / image) with cover/contain/stretch fit + sprite sheet.
+  // uFitMode:  0=cover 1=contain 2=stretch
+  // uSrcAspect: source width/height (0 = unknown, fall back to stretch)
+  // uCanAspect: canvas width/height
+  // uSprCols/uSprRows/uSprFrame: sprite sheet (cols<=1 && rows<=1 = disabled)
+  var FRAG_TEX = [
+    "#version 300 es",
+    "precision mediump float;",
+    "uniform sampler2D uTex;",
+    "uniform float uSrcAspect;",
+    "uniform float uCanAspect;",
+    "uniform int uFitMode;",
+    "uniform int uSprCols;",
+    "uniform int uSprRows;",
+    "uniform int uSprFrame;",
+    "in vec2 vUv;",
+    "out vec4 fragColor;",
+    "void main(){",
+    "  vec2 uv=vUv;",
+    // 1. Fit mode first — operates on [0,1] quad coords, independent of frame position
+    "  if(uFitMode==0&&uSrcAspect>0.0){",      // cover
+    "    float r=uCanAspect/uSrcAspect;",
+    "    if(r>1.0){uv.y=(uv.y-0.5)/r+0.5;}",  // canvas wider: crop top/bottom
+    "    else     {uv.x=(uv.x-0.5)*r+0.5;}",  // canvas taller: crop left/right
+    "  }else if(uFitMode==1&&uSrcAspect>0.0){",  // contain
+    "    float r=uCanAspect/uSrcAspect;",
+    "    if(r>1.0){uv.x=(uv.x-0.5)*r+0.5;}",  // canvas wider: letterbox sides
+    "    else     {uv.y=(uv.y-0.5)/r+0.5;}",  // canvas taller: letterbox top/bottom
+    "    if(uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0){",
+    "      fragColor=vec4(0.0,0.0,0.0,1.0);return;",
+    "    }",
+    "  }",
+    // 2. Sprite sheet remap — maps post-fit [0,1] coords into the correct frame cell.
+    //    Uses float mod/floor to avoid integer-division precision issues on WebGL 1.0 drivers.
+    "  if(uSprCols>1||uSprRows>1){",
+    "    float fc=float(uSprCols);",
+    "    float fr=float(uSprRows);",
+    "    float ff=float(uSprFrame);",
+    "    float col=mod(ff,fc);",
+    "    float row=floor(ff/fc);",
+    "    float fw=1.0/fc;",
+    "    float fh=1.0/fr;",
+    "    uv.x=uv.x*fw+col*fw;",
+    "    uv.y=uv.y*fh+row*fh;",
+    "  }",
+    "  fragColor=texture(uTex,uv);",
+    "}"
+  ].join("\n");
+
+  // ── Particle program shaders ─────────────────────────────────────────────────
+  // Instanced billboards: each particle is a screen-aligned quad.
+  // Instance data layout (9 floats): x, y, size_1080p, alpha, r, g, b, frame, angle
+  var VERT_PARTICLE = [
+    "#version 300 es",
+    "in vec2 aPos;",           // quad corners [-0.5,-0.5]..[0.5,0.5]
+    "in vec2 aInstPos;",       // particle center in NDC
+    "in float aInstSize;",     // particle size in px at 1080p
+    "in float aInstAlpha;",    // per-particle alpha (age fade)
+    "in vec3 aInstColor;",     // rgb tint from gradient
+    "in float aInstFrame;",    // sprite sheet frame index
+    "in float aInstAngle;",    // rotation in radians
+    "uniform vec2 uViewport;", // canvas W, H
+    "out vec2 vUv;",
+    "out vec4 vColor;",
+    "out float vFrame;",
+    "void main(){",
+    "  float sz = aInstSize * 2.0 / 1080.0;",
+    "  float hw = uViewport.y > 0.0 ? sz * uViewport.y / uViewport.x : sz;",
+    "  float cosA = cos(aInstAngle), sinA = sin(aInstAngle);",
+    "  vec2 rotated = vec2(aPos.x * cosA - aPos.y * sinA, aPos.x * sinA + aPos.y * cosA);",
+    "  vec2 p = aInstPos + rotated * vec2(hw, sz) * 0.5;",
+    "  vUv = aPos * 0.5 + 0.5;",
+    "  vColor = vec4(aInstColor, aInstAlpha);",
+    "  vFrame = aInstFrame;",
+    "  gl_Position = vec4(p, 0.0, 1.0);",
+    "}"
+  ].join("\n");
+
+  var FRAG_PARTICLE = [
+    "#version 300 es",
+    "precision mediump float;",
+    "in vec2 vUv;",
+    "in vec4 vColor;",
+    "in float vFrame;",
+    "uniform sampler2D uSprite;",
+    "uniform int uHasSprite;",
+    "uniform int uSprCols;",
+    "uniform int uSprRows;",
+    "out vec4 fragColor;",
+    "void main(){",
+    "  vec2 uv=vUv;",
+    // Remap UV into the correct sprite sheet cell.
+    "  if(uSprCols>1||uSprRows>1){",
+    "    float fc=float(uSprCols);",
+    "    float fr=float(uSprRows);",
+    "    float ff=vFrame;",
+    "    float c=mod(ff,fc);",
+    "    float r=floor(ff/fc);",
+    "    uv.x=uv.x/fc+c/fc;",
+    "    uv.y=uv.y/fr+r/fr;",
+    "  }",
+    "  vec4 col;",
+    "  if(uHasSprite==1){",
+    "    col=texture(uSprite,uv)*vColor;",
+    "  }else{",
+    "    float d=length(vUv-0.5)*2.0;",
+    "    float a=1.0-smoothstep(0.7,1.0,d);",
+    "    col=vec4(vColor.rgb,vColor.a*a);",
+    "  }",
+    "  fragColor=col;",
+    "}"
+  ].join("\n");
+
+  // ── Compile helpers ──────────────────────────────────────────────────────────
+
+  function compile(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      var errMsg = "[mural/scene] compile error:\n" + gl.getShaderInfoLog(s);
+      console.error(errMsg + "\n---\n" + src);
+      _showErr(errMsg);
+      return null;
+    }
+    return s;
+  }
+
+  function linkWith(vertSrc, fragSrc) {
+    var vs = compile(gl.VERTEX_SHADER, vertSrc);
+    var fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) return null;
+    var p = gl.createProgram();
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error("[mural/scene] link error: " + gl.getProgramInfoLog(p));
+      return null;
+    }
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return p;
+  }
+
+  // Build a program with VERT_BASE + named uniforms (for composite / blit passes).
+  function makeFixed(fragSrc, names) {
+    var p = linkWith(VERT_BASE, fragSrc);
+    if (!p) return null;
+    var obj = { prog: p, aPos: gl.getAttribLocation(p, "aPos") };
+    for (var i = 0; i < names.length; i++) {
+      obj[names[i]] = gl.getUniformLocation(p, names[i]);
+    }
+    return obj;
+  }
+
+  // Build a program with VERT_XFORM + named uniforms (for layer render passes).
+  function makeLayer(fragSrc, names) {
+    var p = linkWith(VERT_XFORM, fragSrc);
+    if (!p) return null;
+    var obj = {
+      prog:       p,
+      aPos:       gl.getAttribLocation(p, "aPos"),
+      uTransform: gl.getUniformLocation(p, "uTransform"),
+    };
+    for (var i = 0; i < names.length; i++) {
+      obj[names[i]] = gl.getUniformLocation(p, names[i]);
+    }
+    return obj;
+  }
+
+  // ── Fixed programs ───────────────────────────────────────────────────────────
+
+  var compProg  = makeFixed(FRAG_COMP,  ["uBase","uLayer","uMask","uOpacity","uBlend","uHasMask"]);
+  var blitProg  = makeFixed(FRAG_BLIT,  ["uTex"]);
+  var colorProg = makeLayer(FRAG_COLOR, ["uColor"]);
+  var texProg   = makeLayer(FRAG_TEX,   ["uTex","uSrcAspect","uCanAspect","uFitMode","uSprCols","uSprRows","uSprFrame"]);
+
+  if (!compProg || !blitProg) {
+    console.error("[mural/scene] failed to build pipeline programs");
+    document.body.style.background = "#200";
+    return;
+  }
+
+  // Particle program (instanced billboard rendering).
+  var particleProg = (function () {
+    var vs = compile(gl.VERTEX_SHADER, VERT_PARTICLE);
+    var fs = compile(gl.FRAGMENT_SHADER, FRAG_PARTICLE);
+    if (!vs || !fs) return null;
+    var p = gl.createProgram();
+    gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error("[mural/scene] particle prog link error: " + gl.getProgramInfoLog(p));
+      return null;
+    }
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    return {
+      prog:       p,
+      aPos:       gl.getAttribLocation(p, "aPos"),
+      aInstPos:   gl.getAttribLocation(p, "aInstPos"),
+      aInstSize:  gl.getAttribLocation(p, "aInstSize"),
+      aInstAlpha: gl.getAttribLocation(p, "aInstAlpha"),
+      aInstColor: gl.getAttribLocation(p, "aInstColor"),
+      aInstFrame: gl.getAttribLocation(p, "aInstFrame"),
+      aInstAngle: gl.getAttribLocation(p, "aInstAngle"),
+      uViewport:  gl.getUniformLocation(p, "uViewport"),
+      uSprite:    gl.getUniformLocation(p, "uSprite"),
+      uHasSprite: gl.getUniformLocation(p, "uHasSprite"),
+      uSprCols:   gl.getUniformLocation(p, "uSprCols"),
+      uSprRows:   gl.getUniformLocation(p, "uSprRows"),
+    };
+  }());
+
+  // ── Shader layer programs ────────────────────────────────────────────────────
+
+  function propDeclsForLayer(lid) {
+    var out = [];
+    for (var key in PROP_META) {
+      if (key.slice(0, lid.length + 1) === lid + ".") {
+        var m = PROP_META[key];
+        out.push("uniform " + m.type + " " + m.name + ";");
+      }
+    }
+    return out.join("\n");
+  }
+
+  var shaderProgs = {}; // { layerId: { prog, aPos, uTransform, locs... } }
+
+  function buildShaderProg(layer) {
+    var src = SHADER_SOURCES[layer.id];
+    if (!src) return null;
+
+    var frag = [
+      "#version 300 es",
+      "precision highp float;",
+      // vUv is output by VERT_XFORM; declare it here so user shaders can use it.
+      "in vec2 vUv;",
+      "uniform float iTime;",
+      "uniform vec2  iResolution;",
+      "uniform vec2  iMouse;",
+      "uniform float iAudioBass;",
+      "uniform float iAudioMid;",
+      "uniform float iAudioHigh;",
+      "uniform float iAudioAmplitude;",
+      // Full 32-band audio spectrum + WE-compat alias.
+      "uniform float iAudioBands[32];",
+      "uniform float g_AudioSpectrum[32];",
+      // iChannel0-3: previously-rendered layer FBO textures (bound during render).
+      "uniform sampler2D iChannel0;",
+      "uniform sampler2D iChannel1;",
+      "uniform sampler2D iChannel2;",
+      "uniform sampler2D iChannel3;",
+      // Per-channel resolution (WE compat: g_TextureNResolution).
+      "uniform vec2 g_Texture0Resolution;",
+      "uniform vec2 g_Texture1Resolution;",
+      "uniform vec2 g_Texture2Resolution;",
+      "uniform vec2 g_Texture3Resolution;",
+      // WE global opacity / user alpha.
+      "uniform float g_Alpha;",
+      "uniform float g_UserAlpha;",
+      // Time-of-day: 0.0=midnight 0.5=noon 1.0=midnight (wraps).
+      "uniform float g_Daytime;",
+      propDeclsForLayer(layer.id),
+      src
+    ].join("\n");
+
+    // Use a custom vertex shader for this layer if one is available.
+    var customVert = VERTEX_SOURCES[layer.id] || null;
+    var vertSrc = customVert || VERT_XFORM;
+    var p = linkWith(vertSrc, frag);
+    if (!p) return null;
+
+    var info = {
+      prog:       p,
+      aPos:       gl.getAttribLocation(p, "aPos"),
+      uTransform: gl.getUniformLocation(p, "uTransform"),
+      uTime:      gl.getUniformLocation(p, "iTime"),
+      uRes:       gl.getUniformLocation(p, "iResolution"),
+      uMou:       gl.getUniformLocation(p, "iMouse"),
+      uBass:      gl.getUniformLocation(p, "iAudioBass"),
+      uMid:       gl.getUniformLocation(p, "iAudioMid"),
+      uHigh:      gl.getUniformLocation(p, "iAudioHigh"),
+      uAmp:       gl.getUniformLocation(p, "iAudioAmplitude"),
+      uBands:     gl.getUniformLocation(p, "iAudioBands"),
+      uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
+      uChannel: [
+        gl.getUniformLocation(p, "iChannel0"),
+        gl.getUniformLocation(p, "iChannel1"),
+        gl.getUniformLocation(p, "iChannel2"),
+        gl.getUniformLocation(p, "iChannel3"),
+      ],
+      uTexRes: [
+        gl.getUniformLocation(p, "g_Texture0Resolution"),
+        gl.getUniformLocation(p, "g_Texture1Resolution"),
+        gl.getUniformLocation(p, "g_Texture2Resolution"),
+        gl.getUniformLocation(p, "g_Texture3Resolution"),
+      ],
+      uAlpha:     gl.getUniformLocation(p, "g_Alpha"),
+      uUserAlpha: gl.getUniformLocation(p, "g_UserAlpha"),
+      uDaytime:   gl.getUniformLocation(p, "g_Daytime"),
+      propLocs:   {}
+    };
+
+    for (var key in PROP_META) {
+      if (key.slice(0, layer.id.length + 1) === layer.id + ".") {
+        info.propLocs[key] = gl.getUniformLocation(p, PROP_META[key].name);
+      }
+    }
+    return info;
+  }
+
+  for (var _i = 0; _i < LAYERS.length; _i++) {
+    var _l = LAYERS[_i];
+    // JS-driven particle layers (with particleConfig) are rendered by ParticleSystem,
+    // not GLSL.  Only compile a shader program for old-style GLSL particle layers.
+    if (_l.type === "shader" || (_l.type === "particle" && !_l.particleConfig)) {
+      var _info = buildShaderProg(_l);
+      if (_info) shaderProgs[_l.id] = _info;
+      else { var _em = "[mural/scene] shader '" + _l.id + "' failed to compile"; console.error(_em); _showErr(_em); }
+    }
+  }
+
+  // ── Multi-pass shader effect programs ────────────────────────────────────────
+  // Build shader program from an arbitrary SHADER_SOURCES key, using a given
+  // layer ID for property uniform namespace resolution.
+  function buildPassProg(srcKey, propsLayerId) {
+    var src = SHADER_SOURCES[srcKey];
+    if (!src) return null;
+    var frag = [
+      "#version 300 es",
+      "precision highp float;",
+      "in vec2 vUv;",
+      "uniform float iTime;",
+      "uniform vec2  iResolution;",
+      "uniform vec2  iMouse;",
+      "uniform float iAudioBass;",
+      "uniform float iAudioMid;",
+      "uniform float iAudioHigh;",
+      "uniform float iAudioAmplitude;",
+      "uniform float iAudioBands[32];",
+      "uniform float g_AudioSpectrum[32];",
+      "uniform sampler2D iChannel0;",
+      "uniform sampler2D iChannel1;",
+      "uniform sampler2D iChannel2;",
+      "uniform sampler2D iChannel3;",
+      "uniform vec2 g_Texture0Resolution;",
+      "uniform vec2 g_Texture1Resolution;",
+      "uniform vec2 g_Texture2Resolution;",
+      "uniform vec2 g_Texture3Resolution;",
+      "uniform float g_Alpha;",
+      "uniform float g_UserAlpha;",
+      "uniform float g_Daytime;",
+      propDeclsForLayer(propsLayerId),
+      // Pass-specific properties (keyed as "layerId:passN.prop" in PROP_META).
+      propDeclsForLayer(srcKey),
+      src
+    ].join("\n");
+    var p = linkWith(VERT_XFORM, frag);
+    if (!p) return null;
+    var info = {
+      prog:       p,
+      aPos:       gl.getAttribLocation(p, "aPos"),
+      uTransform: gl.getUniformLocation(p, "uTransform"),
+      uTime:      gl.getUniformLocation(p, "iTime"),
+      uRes:       gl.getUniformLocation(p, "iResolution"),
+      uMou:       gl.getUniformLocation(p, "iMouse"),
+      uBass:      gl.getUniformLocation(p, "iAudioBass"),
+      uMid:       gl.getUniformLocation(p, "iAudioMid"),
+      uHigh:      gl.getUniformLocation(p, "iAudioHigh"),
+      uAmp:       gl.getUniformLocation(p, "iAudioAmplitude"),
+      uBands:     gl.getUniformLocation(p, "iAudioBands"),
+      uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
+      uChannel: [
+        gl.getUniformLocation(p, "iChannel0"),
+        gl.getUniformLocation(p, "iChannel1"),
+        gl.getUniformLocation(p, "iChannel2"),
+        gl.getUniformLocation(p, "iChannel3"),
+      ],
+      uTexRes: [
+        gl.getUniformLocation(p, "g_Texture0Resolution"),
+        gl.getUniformLocation(p, "g_Texture1Resolution"),
+        gl.getUniformLocation(p, "g_Texture2Resolution"),
+        gl.getUniformLocation(p, "g_Texture3Resolution"),
+      ],
+      uAlpha:     gl.getUniformLocation(p, "g_Alpha"),
+      uUserAlpha: gl.getUniformLocation(p, "g_UserAlpha"),
+      uDaytime:   gl.getUniformLocation(p, "g_Daytime"),
+      propLocs:   {}
+    };
+    // Collect uniform locations for layer-level and pass-level properties.
+    var _layerPfx = propsLayerId + ".";
+    var _passPfx  = srcKey + ".";
+    for (var _key in PROP_META) {
+      if (_key.slice(0, _layerPfx.length) === _layerPfx ||
+          _key.slice(0, _passPfx.length) === _passPfx) {
+        info.propLocs[_key] = gl.getUniformLocation(p, PROP_META[_key].name);
+      }
+    }
+    return info;
+  }
+
+  var passProgs = {}; // { "layerId:passN": shaderInfo }
+
+  for (var _pi = 0; _pi < LAYERS.length; _pi++) {
+    var _pl = LAYERS[_pi];
+    if (_pl.type !== "shader" || !_pl.passes || !_pl.passes.length) continue;
+    for (var _pp = 0; _pp < _pl.passes.length; _pp++) {
+      var _pkey = _pl.passes[_pp].srcKey;
+      if (!_pkey) continue;
+      var _pinfo = buildPassProg(_pkey, _pl.id);
+      if (_pinfo) passProgs[_pkey] = _pinfo;
+      else { var _pem = "[mural/scene] pass '" + _pkey + "' failed to compile"; console.error(_pem); _showErr(_pem); }
+    }
+  }
+
+  // ── FBO helpers ──────────────────────────────────────────────────────────────
+
+  var W = 1, H = 1;
+
+  function createTex(w, h) {
+    var t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return t;
+  }
+
+  function makeFbo(tex) {
+    var fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return fbo;
+  }
+
+  // Enable RGBA16F FBOs for HDR compositing (requires EXT_color_buffer_float in WebGL2).
+  // Falls back to RGBA8 (UNSIGNED_BYTE) when the extension is unavailable.
+  var _extCBF = gl.getExtension("EXT_color_buffer_float");
+  var FBO_INTERNAL = _extCBF ? gl.RGBA16F : gl.RGBA;
+  var FBO_FORMAT   = gl.RGBA;
+  var FBO_TYPE     = _extCBF ? gl.FLOAT   : gl.UNSIGNED_BYTE;
+
+  function createFboTex(w, h) {
+    var t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, FBO_INTERNAL, w, h, 0, FBO_FORMAT, FBO_TYPE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return t;
+  }
+
+  // Ping-pong accumulators + per-layer FBOs (allocated for every entry in LAYERS)
+  var pingTex, pongTex, pingFbo, pongFbo;
+  var perLayerFbos = {}; // { layerId: { tex, fbo } }
+  // Scratch FBOs for multi-pass shader effect chaining (pass 0 → A → B → ... → layer FBO)
+  var passScratchA, passScratchB;
+
+  function initFbos(w, h) {
+    if (pingTex) {
+      gl.deleteTexture(pingTex); gl.deleteTexture(pongTex);
+      gl.deleteFramebuffer(pingFbo); gl.deleteFramebuffer(pongFbo);
+      for (var _id in perLayerFbos) {
+        gl.deleteTexture(perLayerFbos[_id].tex);
+        gl.deleteFramebuffer(perLayerFbos[_id].fbo);
+      }
+      if (passScratchA) {
+        gl.deleteTexture(passScratchA.tex); gl.deleteFramebuffer(passScratchA.fbo);
+        gl.deleteTexture(passScratchB.tex); gl.deleteFramebuffer(passScratchB.fbo);
+      }
+    }
+    pingTex = createFboTex(w, h); pingFbo = makeFbo(pingTex);
+    pongTex = createFboTex(w, h); pongFbo = makeFbo(pongTex);
+    perLayerFbos = {};
+    for (var _li = 0; _li < LAYERS.length; _li++) {
+      var _t = createFboTex(w, h);
+      perLayerFbos[LAYERS[_li].id] = { tex: _t, fbo: makeFbo(_t) };
+    }
+    var _pA = createFboTex(w, h); passScratchA = { tex: _pA, fbo: makeFbo(_pA) };
+    var _pB = createFboTex(w, h); passScratchB = { tex: _pB, fbo: makeFbo(_pB) };
+  }
+
+  // ── Media textures ───────────────────────────────────────────────────────────
+
+  var mediaTex = {}; // { layerId: WebGLTexture }
+
+  function makeMediaTex() {
+    var t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                  new Uint8Array([0, 0, 0, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return t;
+  }
+
+  for (var _i2 = 0; _i2 < LAYERS.length; _i2++) {
+    (function (layer) {
+      if (layer.type !== "video" && layer.type !== "image") return;
+      mediaTex[layer.id] = makeMediaTex();
+
+      if (layer.type === "image" && layer.elId) {
+        var img = document.getElementById(layer.elId);
+        if (!img) return;
+        function uploadImage() {
+          gl.bindTexture(gl.TEXTURE_2D, mediaTex[layer.id]);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+        if (img.complete && img.naturalWidth) uploadImage();
+        else img.addEventListener("load", uploadImage);
+      }
+    }(LAYERS[_i2]));
+  }
+
+  // ── Static channel textures (iChannel1-3 for shader effects) ────────────────
+  //
+  // Effect shaders reference auxiliary textures (normal maps, flow maps, masks)
+  // via iChannel1-3. These are static image files, loaded from <img> elements
+  // emitted by the harness generator (id="mural-chan-{layerId}-{ch}").
+
+  var chanStaticTex = {}; // { layerId: { ch: WebGLTexture } }
+
+  for (var _ics = 0; _ics < LAYERS.length; _ics++) {
+    (function (layer) {
+      if (!layer.channelSrcs) return;
+      chanStaticTex[layer.id] = {};
+      for (var _csch in layer.channelSrcs) {
+        (function (ch) {
+          var tex = makeMediaTex();
+          chanStaticTex[layer.id][ch] = tex;
+          var img = document.getElementById("mural-chan-" + layer.id + "-" + ch);
+          if (!img) return;
+          function uploadChanTex() {
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+          }
+          if (img.complete && img.naturalWidth) uploadChanTex();
+          else img.addEventListener("load", uploadChanTex);
+        }(_csch));
+      }
+    }(LAYERS[_ics]));
+  }
+
+  // ── Particle sprite textures ─────────────────────────────────────────────────
+  // Sprite images for particle layers are emitted as <img id="mural-sprite-{layerId}">
+
+  var particleSpriteTex = {}; // { layerId: WebGLTexture }
+
+  for (var _ips = 0; _ips < LAYERS.length; _ips++) {
+    (function (layer) {
+      if (layer.type !== "particle" || !layer.particleConfig || !layer.particleConfig.sprite) return;
+      var tex = makeMediaTex();
+      particleSpriteTex[layer.id] = tex;
+      var img = document.getElementById("mural-sprite-" + layer.id);
+      if (!img) return;
+      function uploadSprite() {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
+      if (img.complete && img.naturalWidth) uploadSprite();
+      else img.addEventListener("load", uploadSprite);
+    }(LAYERS[_ips]));
+  }
+
+  // ── Particle systems ─────────────────────────────────────────────────────────
+  // JS-driven particle simulation. Each particle layer with a particleConfig gets
+  // a ParticleSystem instance that owns physics state and WebGL instance buffers.
+  // Particle state: 11 floats per particle —
+  //   [0]x  [1]y  [2]vx  [3]vy  [4]age  [5]lifetime  [6]size  [7]sizeEnd  [8]frameSeed
+  //   [9]angle  [10]angVel
+
+  function ParticleSystem(layer) {
+    var pc = layer.particleConfig;
+    this.layer = layer;
+    // Normalise flat min/max fields into the array form the simulation expects.
+    if (!pc.speed)    pc.speed    = [pc.speedMin    || 0,   pc.speedMax    || 0.1];
+    if (!pc.lifetime) pc.lifetime = [pc.lifetimeMin || 2,   pc.lifetimeMax || 6];
+    if (!pc.size)     pc.size     = [pc.sizeStart   || 10,  pc.sizeEnd     != null ? pc.sizeEnd : pc.sizeStart || 10];
+    if (!pc.gravity)  pc.gravity  = [pc.gravityX    || 0,   pc.gravityY    || 0];
+    if (!pc.emitter_type) pc.emitter_type = pc.emitterType || "box";
+    if (!pc.gradient)       pc.gradient       = pc.colorGradient || [];
+    if (!pc.color_gradient) pc.color_gradient = pc.colorGradient || [];
+    pc.sprCols          = pc.sprCols          || 1;
+    pc.sprRows          = pc.sprRows          || 1;
+    pc.isSequence       = !!pc.isSequence;
+    pc.velDir           = pc.velDir           || null;
+    pc.emitterOrigin    = pc.emitterOrigin    || [0.5, 0.5];
+    // emitterRadius can be a [rx, ry] pair (ellipse) or a scalar (circle). Normalise to array.
+    if (pc.emitterRadius == null) {
+      pc.emitterRadius = [0.5, 0.5];
+    } else if (!Array.isArray(pc.emitterRadius)) {
+      pc.emitterRadius = [pc.emitterRadius, pc.emitterRadius];
+    }
+    pc.sizeMin          = (pc.sizeMin         != null) ? pc.sizeMin       : null;
+    pc.fadeIn           = (pc.fadeIn          != null) ? pc.fadeIn        : null;
+    pc.fadeOut          = (pc.fadeOut         != null) ? pc.fadeOut       : null;
+    pc.angularVelocity  = pc.angularVelocity  || null;
+    this.pc = pc;
+    this.count = pc.count || 100;
+    // 11 floats per particle: x, y, vx, vy, age, lifetime, size, sizeEnd, frameSeed, angle, angVel
+    this.state = new Float32Array(this.count * 11);
+    // 9 floats per instance: x, y, size_1080p, alpha, r, g, b, frame, angle
+    this.instanceData = new Float32Array(this.count * 9);
+    this.instanceBuf  = gl.createBuffer();
+    this._initAll();
+  }
+
+  // Positions are tracked in UV space [0,1]×[0,1]; rendered as NDC by converting in render().
+  ParticleSystem.prototype._spawnOne = function (idx) {
+    var pc = this.pc;
+    var base = idx * 11;
+    var s = this.state;
+    // Emitter centre in UV space
+    var cx = pc.emitterOrigin[0], cy = pc.emitterOrigin[1];
+    var x, y;
+    if (pc.emitter_type === "sphere") {
+      // Uniform ellipse distribution using rejection sampling on a unit circle then scaling.
+      var r = Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2.0;
+      x = cx + Math.cos(a) * r * pc.emitterRadius[0];
+      y = cy + Math.sin(a) * r * pc.emitterRadius[1];
+    } else {
+      // box: full-width strip just above the visible screen top
+      x = Math.random();
+      y = 1.0 + Math.random() * 0.05;
+    }
+    // Velocity: directional range (from WE velocityrandom) or random angle + speed
+    var vx, vy;
+    if (pc.velDir) {
+      var vd = pc.velDir;
+      vx = vd[0][0] + Math.random() * (vd[1][0] - vd[0][0]);
+      vy = vd[0][1] + Math.random() * (vd[1][1] - vd[0][1]);
+    } else {
+      var ang = Math.random() * Math.PI * 2.0;
+      var spd = pc.speed[0] + Math.random() * (pc.speed[1] - pc.speed[0]);
+      vx = Math.cos(ang) * spd;
+      vy = Math.sin(ang) * spd;
+    }
+    // Additional turbulent random-direction velocity (from WE turbulentvelocityrandom).
+    // Adds spread so directional particles fan out instead of all travelling in parallel.
+    if (pc.turbSpeed) {
+      var ta = Math.random() * Math.PI * 2.0;
+      var ts = pc.turbSpeed[0] + Math.random() * (pc.turbSpeed[1] - pc.turbSpeed[0]);
+      vx += Math.cos(ta) * ts;
+      vy += Math.sin(ta) * ts;
+    }
+    // Birth size: if sizeMin set, pick random in [sizeMin, size[0]] and keep constant.
+    // Otherwise interpolate from size[0] to size[1] over lifetime (legacy behaviour).
+    var birthSize;
+    if (pc.sizeMin != null) {
+      birthSize = pc.sizeMin + Math.random() * (pc.size[0] - pc.sizeMin);
+    } else {
+      birthSize = pc.size[0];
+    }
+    s[base + 0] = x;
+    s[base + 1] = y;
+    s[base + 2] = vx;
+    s[base + 3] = vy;
+    s[base + 4] = 0.0;   // age
+    s[base + 5] = pc.lifetime[0] + Math.random() * (pc.lifetime[1] - pc.lifetime[0]);
+    s[base + 6] = birthSize;
+    s[base + 7] = (pc.sizeMin != null) ? birthSize : pc.size[1]; // sizeEnd = birthSize if random
+    s[base + 8] = Math.random(); // frameSeed: fixed random frame per particle at birth
+    // Rotation: random initial angle [0, 2π], random angular velocity from range.
+    s[base + 9]  = Math.random() * Math.PI * 2.0;
+    s[base + 10] = pc.angularVelocity
+      ? pc.angularVelocity[0] + Math.random() * (pc.angularVelocity[1] - pc.angularVelocity[0])
+      : 0.0;
+  };
+
+  ParticleSystem.prototype._initAll = function () {
+    var pc = this.pc;
+    for (var i = 0; i < this.count; i++) {
+      this._spawnOne(i);
+      // Stagger initial birth times so particles don't all die at once.
+      // Also advance position by the staggered age so particles are spread
+      // along their travel paths from the first frame (not all clustered at the emitter).
+      var age = Math.random() * this.state[i * 11 + 5];
+      this.state[i * 11 + 4] = age;
+      var vx = this.state[i * 11 + 2], vy = this.state[i * 11 + 3];
+      var gx = pc.gravity[0], gy = pc.gravity[1];
+      this.state[i * 11 + 0] += vx * age + 0.5 * gx * age * age;
+      this.state[i * 11 + 1] += vy * age + 0.5 * gy * age * age;
+      this.state[i * 11 + 9] += this.state[i * 11 + 10] * age; // advance initial rotation
+    }
+  };
+
+  ParticleSystem.prototype._gradientColor = function (normAge) {
+    var grad = this.pc.color_gradient;
+    if (!grad || grad.length === 0) return [1, 1, 1, 1];
+    if (grad.length === 1) {
+      var c = hexToRgb(grad[0].color);
+      return [c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0];
+    }
+    var t = normAge;
+    if (t <= grad[0].t) {
+      var c = hexToRgb(grad[0].color);
+      return [c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0];
+    }
+    if (t >= grad[grad.length - 1].t) {
+      var c = hexToRgb(grad[grad.length - 1].color);
+      return [c[0], c[1], c[2], grad[grad.length - 1].alpha != null ? grad[grad.length - 1].alpha : 1.0];
+    }
+    for (var gi = 0; gi < grad.length - 1; gi++) {
+      if (t >= grad[gi].t && t <= grad[gi + 1].t) {
+        var f = (t - grad[gi].t) / (grad[gi + 1].t - grad[gi].t);
+        var c0 = hexToRgb(grad[gi].color);
+        var c1 = hexToRgb(grad[gi + 1].color);
+        var a0 = grad[gi].alpha != null ? grad[gi].alpha : 1.0;
+        var a1 = grad[gi + 1].alpha != null ? grad[gi + 1].alpha : 1.0;
+        return [c0[0] + f*(c1[0]-c0[0]), c0[1] + f*(c1[1]-c0[1]), c0[2] + f*(c1[2]-c0[2]), a0 + f*(a1-a0)];
+      }
+    }
+    return [1, 1, 1, 1];
+  };
+
+  ParticleSystem.prototype.update = function (dt) {
+    var s = this.state, pc = this.pc;
+    var gx = (pc.gravity[0] || 0) * dt;
+    var gy = (pc.gravity[1] || 0) * dt;
+    for (var i = 0; i < this.count; i++) {
+      var base = i * 11;
+      s[base + 4] += dt; // advance age
+      if (s[base + 4] >= s[base + 5]) {
+        this._spawnOne(i); // respawn
+      } else {
+        s[base + 2] += gx;
+        s[base + 3] += gy;
+        s[base + 0] += s[base + 2] * dt;
+        s[base + 1] += s[base + 3] * dt;
+        s[base + 9] += s[base + 10] * dt; // advance rotation angle
+      }
+    }
+  };
+
+  ParticleSystem.prototype.render = function () {
+    if (!particleProg) return;
+    var s = this.state, pc = this.pc;
+    var inst = this.instanceData;
+    var totalFrames = pc.sprCols * pc.sprRows;
+    var nAlive = 0;
+    for (var i = 0; i < this.count; i++) {
+      var base = i * 11;
+      var age = s[base + 4], lt = s[base + 5];
+      if (age < 0 || age >= lt) continue;
+      var normAge = age / lt;
+      // Alpha: use fade_in/fade_out if set, else use gradient alpha
+      var gradCol = this._gradientColor(normAge);
+      var alpha = gradCol[3];
+      if (pc.fadeIn != null && normAge < pc.fadeIn) {
+        alpha *= normAge / pc.fadeIn;
+      }
+      if (pc.fadeOut != null && normAge > pc.fadeOut) {
+        alpha *= (1.0 - normAge) / (1.0 - pc.fadeOut);
+      }
+      var sz = s[base + 6] + normAge * (s[base + 7] - s[base + 6]);
+      // Frame index: sequence = advances over lifetime; random = fixed at birth
+      var frame = (pc.isSequence && totalFrames > 1)
+        ? Math.floor(normAge * totalFrames) % totalFrames
+        : Math.floor(s[base + 8] * totalFrames);
+      var ib = nAlive * 9;
+      inst[ib + 0] = s[base + 0] * 2.0 - 1.0; // UV→NDC x (UV x+ right = NDC x+ right)
+      inst[ib + 1] = 1.0 - s[base + 1] * 2.0; // UV→NDC y (UV y+ down, NDC y+ up: flip)
+      inst[ib + 2] = sz;           // size in px at 1080p
+      inst[ib + 3] = alpha;        // alpha
+      inst[ib + 4] = gradCol[0];   // r
+      inst[ib + 5] = gradCol[1];   // g
+      inst[ib + 6] = gradCol[2];   // b
+      inst[ib + 7] = frame;        // sprite sheet frame index
+      inst[ib + 8] = s[base + 9];  // rotation angle (radians)
+      nAlive++;
+    }
+    if (nAlive === 0) return;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, nAlive * 9), gl.DYNAMIC_DRAW);
+
+    gl.useProgram(particleProg.prog);
+    gl.uniform2f(particleProg.uViewport, W, H);
+    gl.uniform1i(particleProg.uHasSprite, particleSpriteTex[this.layer.id] ? 1 : 0);
+    gl.uniform1i(particleProg.uSprCols, pc.sprCols);
+    gl.uniform1i(particleProg.uSprRows, pc.sprRows);
+
+    if (particleSpriteTex[this.layer.id]) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, particleSpriteTex[this.layer.id]);
+      gl.uniform1i(particleProg.uSprite, 0);
+    }
+
+    // aPos: per-vertex quad corners
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.enableVertexAttribArray(particleProg.aPos);
+    gl.vertexAttribPointer(particleProg.aPos, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(particleProg.aPos, 0);
+
+    // Instance attributes: stride = 9 floats [x, y, size, alpha, r, g, b, frame, angle]
+    var stride = 9 * 4;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
+    gl.enableVertexAttribArray(particleProg.aInstPos);
+    gl.vertexAttribPointer(particleProg.aInstPos,   2, gl.FLOAT, false, stride, 0 * 4);
+    gl.vertexAttribDivisor(particleProg.aInstPos, 1);
+    gl.enableVertexAttribArray(particleProg.aInstSize);
+    gl.vertexAttribPointer(particleProg.aInstSize,  1, gl.FLOAT, false, stride, 2 * 4);
+    gl.vertexAttribDivisor(particleProg.aInstSize, 1);
+    gl.enableVertexAttribArray(particleProg.aInstAlpha);
+    gl.vertexAttribPointer(particleProg.aInstAlpha, 1, gl.FLOAT, false, stride, 3 * 4);
+    gl.vertexAttribDivisor(particleProg.aInstAlpha, 1);
+    gl.enableVertexAttribArray(particleProg.aInstColor);
+    gl.vertexAttribPointer(particleProg.aInstColor, 3, gl.FLOAT, false, stride, 4 * 4);
+    gl.vertexAttribDivisor(particleProg.aInstColor, 1);
+    gl.enableVertexAttribArray(particleProg.aInstFrame);
+    gl.vertexAttribPointer(particleProg.aInstFrame, 1, gl.FLOAT, false, stride, 7 * 4);
+    gl.vertexAttribDivisor(particleProg.aInstFrame, 1);
+    if (particleProg.aInstAngle >= 0) {
+      gl.enableVertexAttribArray(particleProg.aInstAngle);
+      gl.vertexAttribPointer(particleProg.aInstAngle, 1, gl.FLOAT, false, stride, 8 * 4);
+      gl.vertexAttribDivisor(particleProg.aInstAngle, 1);
+    }
+
+    gl.enable(gl.BLEND);
+    // For additive particle layers (blend==1): use SRC_ALPHA/ONE so particles accumulate
+    // correctly within the FBO. The composite step will then add lay.rgb*opacity directly.
+    // For normal layers: standard alpha-over blending.
+    if (this.layer.blend === 1) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nAlive);
+    gl.disable(gl.BLEND);
+
+    // Reset instance divisors to avoid affecting subsequent draw calls
+    gl.vertexAttribDivisor(particleProg.aInstPos,   0);
+    gl.vertexAttribDivisor(particleProg.aInstSize,  0);
+    gl.vertexAttribDivisor(particleProg.aInstAlpha, 0);
+    gl.vertexAttribDivisor(particleProg.aInstColor, 0);
+    gl.vertexAttribDivisor(particleProg.aInstFrame, 0);
+    if (particleProg.aInstAngle >= 0) gl.vertexAttribDivisor(particleProg.aInstAngle, 0);
+  };
+
+  var particleSystems = {}; // { layerId: ParticleSystem }
+  for (var _ipsys = 0; _ipsys < LAYERS.length; _ipsys++) {
+    var _psl = LAYERS[_ipsys];
+    if (_psl.type === "particle" && _psl.particleConfig) {
+      particleSystems[_psl.id] = new ParticleSystem(_psl);
+    }
+  }
+
+  // ── Text layer canvases ──────────────────────────────────────────────────────
+  //
+  // Each text layer gets a hidden Canvas 2D element. Text is rendered via the
+  // Canvas 2D API and uploaded to a WebGL texture via texImage2D. Static layers
+  // render once (or when content changes); dynamic layers re-render every frame
+  // so that tokens like {time} stay current.
+
+  var textTex   = {}; // { layerId: WebGLTexture }
+  var textCvs   = {}; // { layerId: HTMLCanvasElement }
+  var textCtx2d = {}; // { layerId: CanvasRenderingContext2D }
+  var textDirty = {}; // { layerId: boolean }
+
+  for (var _it = 0; _it < LAYERS.length; _it++) {
+    (function (layer) {
+      if (layer.type !== "text") return;
+      textTex[layer.id]   = makeMediaTex();
+      var c = document.createElement("canvas");
+      c.width  = W;
+      c.height = H;
+      c.style.display = "none";
+      document.body.appendChild(c);
+      textCvs[layer.id]   = c;
+      textCtx2d[layer.id] = c.getContext("2d");
+      textDirty[layer.id] = true;
+    }(LAYERS[_it]));
+  }
+
+  function renderTextToCanvas(layer) {
+    var tc = layer.textConfig;
+    if (!tc) return;
+    var c   = textCvs[layer.id];
+    var ctx = textCtx2d[layer.id];
+    if (!c || !ctx) return;
+
+    // Resize canvas if viewport changed
+    if (c.width !== W || c.height !== H) {
+      c.width = W; c.height = H;
+    }
+
+    // Resolve dynamic tokens
+    var text = tc.content;
+    if (tc.dynamic) {
+      var now = new Date();
+      text = text
+        .replace(/\{time\}/g,    now.toLocaleTimeString())
+        .replace(/\{date\}/g,    now.toLocaleDateString())
+        .replace(/\{weekday\}/g, now.toLocaleDateString(undefined, { weekday: "long" }));
+    }
+
+    // Scale font size proportionally (base: 1080p)
+    var scaledSize = tc.fontSize * (H / 1080);
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.font         = scaledSize + "px " + tc.fontFamily;
+    ctx.fillStyle    = tc.color;
+    ctx.textAlign    = tc.align;
+    ctx.textBaseline = "middle";
+
+    var x = tc.align === "left"  ? scaledSize * 0.5 :
+             tc.align === "right" ? W - scaledSize * 0.5 : W / 2;
+
+    // Multi-line support: split on literal \n in content
+    var lines      = text.split("\\n");
+    var lineHeight = scaledSize * 1.3;
+    var startY     = H / 2 - (lines.length - 1) * lineHeight / 2;
+    for (var _l = 0; _l < lines.length; _l++) {
+      ctx.fillText(lines[_l], x, startY + _l * lineHeight);
+    }
+
+    // Upload to WebGL texture
+    gl.bindTexture(gl.TEXTURE_2D, textTex[layer.id]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  // ── Resize ───────────────────────────────────────────────────────────────────
+
+  function resize() {
+    W = window.innerWidth  || document.documentElement.clientWidth  || 1280;
+    H = window.innerHeight || document.documentElement.clientHeight || 720;
+    canvas.width  = W;
+    canvas.height = H;
+    initFbos(W, H);
+    // Mark all text layers dirty so they re-render at the new size
+    for (var _tid in textDirty) textDirty[_tid] = true;
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // ── Mouse ────────────────────────────────────────────────────────────────────
+
+  // px/py: pixel coordinates (for iMouse shader uniform)
+  // mcx/mcy: normalised [-1, 1] from canvas centre (for parallax)
+  var px = 0, py = 0, mcx = 0, mcy = 0;
+  window.addEventListener("mousemove", function (e) {
+    px  = e.clientX;
+    py  = e.clientY;
+    mcx = (e.clientX / W) * 2.0 - 1.0;
+    mcy = (e.clientY / H) * 2.0 - 1.0;
+  });
+
+  // ── Fullscreen quad ──────────────────────────────────────────────────────────
+
+  var quadBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+
+  function bindQuad(aPos) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  function drawQuad() { gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+
+  // ── Transform matrix ─────────────────────────────────────────────────────────
+
+  // Identity mat3 (column-major) — used for composite and blit programs that
+  // use VERT_XFORM but should render fullscreen.  In practice the composite
+  // and blit programs now use VERT_BASE and have no uTransform uniform, so
+  // this constant is only used when explicitly needed.
+  var IDENTITY_MAT3 = new Float32Array([1,0,0, 0,1,0, 0,0,1]);
+
+  // Build a column-major mat3 for: T(origin+parallax*mouse) * R * S * T(-anchor)
+  // All coordinates in clip space [-1, 1] (origin/anchor converted from [0,1]).
+  function buildTransformMatrix(layer) {
+    var t = layer.transform;
+    if (!t) return IDENTITY_MAT3;
+
+    var ox = (t.origin[0] * 2.0 - 1.0) + (layer.parallax || 0) * mcx;
+    var oy = (t.origin[1] * 2.0 - 1.0) + (layer.parallax || 0) * mcy;
+    var ax = t.anchor[0] * 2.0 - 1.0;
+    var ay = t.anchor[1] * 2.0 - 1.0;
+    var sx = t.scale[0];
+    var sy = t.scale[1];
+    var theta = (t.rotation || 0) * Math.PI / 180.0;
+    var cosT  = Math.cos(theta);
+    var sinT  = Math.sin(theta);
+
+    // Combined matrix (column-major):
+    // col0 = [cosT*sx, sinT*sx, 0]
+    // col1 = [-sinT*sy, cosT*sy, 0]
+    // col2 = [tx, ty, 1]
+    var tx = -(cosT * sx * ax) + (sinT * sy * ay) + ox;
+    var ty = -(sinT * sx * ax) - (cosT * sy * ay) + oy;
+
+    return new Float32Array([
+      cosT*sx,  sinT*sx,  0,
+     -sinT*sy,  cosT*sy,  0,
+      tx,       ty,       1
+    ]);
+  }
+
+  // ── Property helpers ─────────────────────────────────────────────────────────
+
+  function hexToRgb(hex) {
+    var s = hex.replace("#", "");
+    return [parseInt(s.slice(0,2),16)/255, parseInt(s.slice(2,4),16)/255, parseInt(s.slice(4,6),16)/255];
+  }
+
+  function applyProp(info, key, value) {
+    var loc = info.propLocs[key];
+    var meta = PROP_META[key];
+    if (!loc || !meta) return;
+    if (meta.type === "vec3") {
+      var c = hexToRgb(String(value));
+      gl.uniform3f(loc, c[0], c[1], c[2]);
+    } else if (meta.type === "int") {
+      var idx = meta.options ? meta.options.indexOf(String(value)) : +value;
+      gl.uniform1i(loc, idx >= 0 ? idx : 0);
+    } else {
+      gl.uniform1f(loc, typeof value === "boolean" ? (value ? 1.0 : 0.0) : +value);
+    }
+  }
+
+  function applyLayerProps(info, layerId) {
+    for (var key in PROP_VALS) {
+      if (key.slice(0, layerId.length + 1) === layerId + ".") {
+        applyProp(info, key, PROP_VALS[key]);
+      }
+    }
+  }
+
+  // ── window.MuralConfig / MuralAudio ──────────────────────────────────────────
+
+  var _listeners = {};
+
+  window.MuralConfig = {
+    properties: PROP_VALS,
+    onPropertyChange: function (name, cb) {
+      (_listeners[name] = _listeners[name] || []).push(cb);
+      return function () {
+        _listeners[name] = (_listeners[name] || []).filter(function (f) { return f !== cb; });
+      };
+    }
+  };
+
+  window.MuralAudio = {
+    enabled: false,
+    bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0,
+    bands: new Float32Array(32)
+  };
+
+  // Accept audio pushes from the creator preview (parent window postMessage).
+  window.addEventListener("message", function (e) {
+    var d = e.data;
+    if (!d || d.type !== "mural-audio") return;
+    window.MuralAudio.enabled   = true;
+    window.MuralAudio.bass      = d.bass      || 0;
+    window.MuralAudio.mid       = d.mid       || 0;
+    window.MuralAudio.high      = d.high      || 0;
+    window.MuralAudio.amplitude = d.amplitude || 0;
+    if (d.bands && d.bands.length) {
+      for (var i = 0; i < d.bands.length && i < 32; i++) {
+        window.MuralAudio.bands[i] = d.bands[i];
+      }
+    }
+  });
+
+  // Accept "layerId.propKey" (namespaced) or "propKey" (bare, matched by prefix)
+  window.__muralSetProperty = function (name, value) {
+    PROP_VALS[name] = value;
+    window.MuralConfig.properties[name] = value;
+    (_listeners[name] || []).forEach(function (f) { f(value); });
+  };
+
+  // ── Layer render helpers ──────────────────────────────────────────────────────
+
+  // Convert inputConfig wrap/filter strings to WebGL enum constants.
+  function _wrapEnum(s) {
+    if (s === "clamp_to_edge")    return gl.CLAMP_TO_EDGE;
+    if (s === "mirrored_repeat")  return gl.MIRRORED_REPEAT;
+    return gl.REPEAT;
+  }
+  function _filterEnum(s) {
+    return s === "nearest" ? gl.NEAREST : gl.LINEAR;
+  }
+
+  // Apply inputConfig (wrap/filter) to the currently-bound TEXTURE_2D.
+  function _applyInputConfig(layer, chStr) {
+    if (!layer.inputConfigs || !layer.inputConfigs[chStr]) return;
+    var cfg = layer.inputConfigs[chStr];
+    var wrap   = _wrapEnum(cfg.wrap);
+    var filter = _filterEnum(cfg.filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  }
+
+  function renderShader(layer, t, mat) {
+    var info = shaderProgs[layer.id];
+    if (!info) return;
+    _applyShaderUniforms(info, layer, t, mat);
+    _bindChannelInputs(info, layer, null);
+    applyLayerProps(info, layer.id);
+    drawQuad();
+  }
+
+  function renderVideo(layer, mat) {
+    var tex = mediaTex[layer.id];
+    if (!tex || !texProg) return;
+    var el = layer.elId ? document.getElementById(layer.elId) : null;
+    var srcAspect = 0;
+    if (el && el.readyState >= 2) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      if (el.videoWidth && el.videoHeight) srcAspect = el.videoWidth / el.videoHeight;
+    }
+    gl.useProgram(texProg.prog);
+    gl.uniformMatrix3fv(texProg.uTransform, false, mat);
+    bindQuad(texProg.aPos);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(texProg.uTex,       0);
+    gl.uniform1f(texProg.uSrcAspect, srcAspect);
+    gl.uniform1f(texProg.uCanAspect, W / H);
+    gl.uniform1i(texProg.uFitMode,   layer.fitMode != null ? layer.fitMode : 0);
+    drawQuad();
+  }
+
+  function renderImage(layer, t, mat) {
+    var tex = mediaTex[layer.id];
+    if (!tex || !texProg) return;
+    var el = layer.elId ? document.getElementById(layer.elId) : null;
+    var srcAspect = 0;
+    var sprCols = 0, sprRows = 0, sprFrame = 0;
+    if (el && el.naturalWidth && el.naturalHeight) {
+      srcAspect = el.naturalWidth / el.naturalHeight;
+      if (layer.spriteSheet && (layer.spriteSheet.cols > 1 || layer.spriteSheet.rows > 1)) {
+        sprCols = layer.spriteSheet.cols;
+        sprRows = layer.spriteSheet.rows;
+        var fps = layer.spriteSheet.fps || 12;
+        var frameCount = layer.spriteSheet.frameCount || (sprCols * sprRows);
+        sprFrame = Math.floor(t * fps) % frameCount;
+        // Use per-frame aspect ratio for fit calculations
+        srcAspect = srcAspect * sprRows / sprCols;
+      }
+    }
+    gl.useProgram(texProg.prog);
+    gl.uniformMatrix3fv(texProg.uTransform, false, mat);
+    bindQuad(texProg.aPos);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(texProg.uTex,       0);
+    gl.uniform1f(texProg.uSrcAspect, srcAspect);
+    gl.uniform1f(texProg.uCanAspect, W / H);
+    gl.uniform1i(texProg.uFitMode,   layer.fitMode != null ? layer.fitMode : 0);
+    gl.uniform1i(texProg.uSprCols,   sprCols);
+    gl.uniform1i(texProg.uSprRows,   sprRows);
+    gl.uniform1i(texProg.uSprFrame,  sprFrame);
+    drawQuad();
+  }
+
+  function renderColor(layer, mat) {
+    if (!colorProg) return;
+    gl.useProgram(colorProg.prog);
+    gl.uniformMatrix3fv(colorProg.uTransform, false, mat);
+    bindQuad(colorProg.aPos);
+    gl.uniform3fv(colorProg.uColor, layer.color);
+    drawQuad();
+  }
+
+  function renderText(layer, mat) {
+    var tex = textTex[layer.id];
+    if (!tex || !texProg) return;
+    var tc = layer.textConfig;
+    // Re-render canvas if dirty or dynamic (token substitution)
+    if (tc && (textDirty[layer.id] || tc.dynamic)) {
+      renderTextToCanvas(layer);
+      textDirty[layer.id] = false;
+    }
+    // Draw through the texture program in stretch mode (canvas is already viewport-sized)
+    gl.useProgram(texProg.prog);
+    gl.uniformMatrix3fv(texProg.uTransform, false, mat);
+    bindQuad(texProg.aPos);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(texProg.uTex,       0);
+    gl.uniform1f(texProg.uSrcAspect, 0);  // 0 → stretch (canvas matches viewport)
+    gl.uniform1f(texProg.uCanAspect, W / H);
+    gl.uniform1i(texProg.uFitMode,   2);  // stretch
+    gl.uniform1i(texProg.uSprCols,   0);
+    gl.uniform1i(texProg.uSprRows,   0);
+    gl.uniform1i(texProg.uSprFrame,  0);
+    drawQuad();
+  }
+
+  // Render a JS particle layer into the currently-bound FBO.
+  function renderParticle(layer) {
+    var ps = particleSystems[layer.id];
+    if (ps) ps.render();
+  }
+
+  // Set standard shader uniforms (time, res, audio, props) on a compiled shader info.
+  function _applyShaderUniforms(info, layer, t, mat) {
+    gl.useProgram(info.prog);
+    gl.uniformMatrix3fv(info.uTransform, false, mat);
+    bindQuad(info.aPos);
+    gl.uniform1f(info.uTime, t);
+    gl.uniform2f(info.uRes, W, H);
+    gl.uniform2f(info.uMou, px, py);
+    if (window.MuralAudio && window.MuralAudio.enabled) {
+      gl.uniform1f(info.uBass, sBass);
+      gl.uniform1f(info.uMid,  sMid);
+      gl.uniform1f(info.uHigh, sHigh);
+      gl.uniform1f(info.uAmp,  sAmp);
+      if (info.uBands    != null) gl.uniform1fv(info.uBands,    window.MuralAudio.bands);
+      if (info.uSpectrum != null) gl.uniform1fv(info.uSpectrum, window.MuralAudio.bands);
+    }
+    if (info.uAlpha     != null) gl.uniform1f(info.uAlpha,     layer.opacity);
+    if (info.uUserAlpha != null) gl.uniform1f(info.uUserAlpha, layer.opacity);
+    if (info.uDaytime   != null) {
+      var _n2 = new Date();
+      gl.uniform1f(info.uDaytime, (_n2.getHours()*3600+_n2.getMinutes()*60+_n2.getSeconds())/86400.0);
+    }
+  }
+
+  // Bind iChannel FBO and static file inputs for a shader/pass info object.
+  function _bindChannelInputs(info, layer, explicitInputs) {
+    var inp = explicitInputs || layer.inputs;
+    if (inp) {
+      for (var _ch2 = 0; _ch2 < 4; _ch2++) {
+        var _sid = inp[_ch2] || inp[String(_ch2)];
+        if (_sid && perLayerFbos[_sid] && info.uChannel[_ch2] != null) {
+          gl.activeTexture(gl.TEXTURE2 + _ch2);
+          gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_sid].tex);
+          _applyInputConfig(layer, String(_ch2));
+          if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], W, H);
+          gl.uniform1i(info.uChannel[_ch2], 2 + _ch2);
+        }
+      }
+    }
+    if (layer.channelSrcs && chanStaticTex[layer.id]) {
+      var _cst2 = chanStaticTex[layer.id];
+      for (var _cch in _cst2) {
+        var _ci = parseInt(_cch);
+        if (!isNaN(_ci) && _ci >= 0 && _ci < 4 && info.uChannel[_ci] != null) {
+          gl.activeTexture(gl.TEXTURE2 + _ci);
+          gl.bindTexture(gl.TEXTURE_2D, _cst2[_cch]);
+          _applyInputConfig(layer, String(_ci));
+          if (info.uTexRes[_ci] != null) gl.uniform2f(info.uTexRes[_ci], W, H);
+          gl.uniform1i(info.uChannel[_ci], 2 + _ci);
+        }
+      }
+    }
+  }
+
+  // Render a multi-pass shader layer. Pass 0 renders to passScratchA; each
+  // subsequent pass reads the previous scratch and writes to the next; the
+  // final pass writes to perLayerFbos[layer.id] so the compositor can read it.
+  function renderMultiPass(layer, t, mat) {
+    var passes = layer.passes;
+    if (!passes || !passes.length) return renderShader(layer, t, mat);
+
+    var info0 = shaderProgs[layer.id];
+    if (!info0) return;
+
+    // Pass 0 → scratch A
+    gl.bindFramebuffer(gl.FRAMEBUFFER, passScratchA.fbo);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    _applyShaderUniforms(info0, layer, t, mat);
+    _bindChannelInputs(info0, layer, null);
+    applyLayerProps(info0, layer.id);
+    drawQuad();
+
+    var srcFbo = passScratchA;
+    var dstFbo = passScratchB;
+
+    for (var _rpi = 0; _rpi < passes.length; _rpi++) {
+      var pass = passes[_rpi];
+      var pinfo = passProgs[pass.srcKey];
+      if (!pinfo) { srcFbo = dstFbo; continue; }
+
+      var isLast = (_rpi === passes.length - 1);
+      var targetFbo = isLast ? perLayerFbos[layer.id] : dstFbo;
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo.fbo);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+
+      _applyShaderUniforms(pinfo, layer, t, mat);
+
+      // Auto-wire previous pass output as iChannel0
+      if (pinfo.uChannel[0] != null) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, srcFbo.tex);
+        if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], W, H);
+        gl.uniform1i(pinfo.uChannel[0], 2);
+      }
+      // Additional explicit inputs (channels 1-3) from the pass config
+      if (pass.inputs) {
+        for (var _pch = 1; _pch < 4; _pch++) {
+          var _psid = pass.inputs[_pch] || pass.inputs[String(_pch)];
+          if (_psid && perLayerFbos[_psid] && pinfo.uChannel[_pch] != null) {
+            gl.activeTexture(gl.TEXTURE2 + _pch);
+            gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_psid].tex);
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);
+            gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
+          }
+        }
+      }
+      applyLayerProps(pinfo, layer.id);
+      // Apply pass-specific properties (e.g. g_Length for godrays pass 1).
+      applyLayerProps(pinfo, pass.srcKey);
+      drawQuad();
+
+      // Swap scratch FBOs (only needed for intermediate passes)
+      if (!isLast) {
+        var _tmp = srcFbo; srcFbo = dstFbo; dstFbo = _tmp;
+      }
+    }
+  }
+
+  function composite(baseTex, layTex, layer) {
+    gl.useProgram(compProg.prog);
+    bindQuad(compProg.aPos);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, baseTex);
+    gl.uniform1i(compProg.uBase, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, layTex);
+    gl.uniform1i(compProg.uLayer, 1);
+    // Optional luminance mask — layer alpha multiplied by mask's luminance.
+    if (layer.maskId && perLayerFbos[layer.maskId]) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[layer.maskId].tex);
+      gl.uniform1i(compProg.uMask, 2);
+      gl.uniform1i(compProg.uHasMask, 1);
+    } else {
+      gl.uniform1i(compProg.uHasMask, 0);
+    }
+    gl.uniform1f(compProg.uOpacity, layer.opacity);
+    gl.uniform1i(compProg.uBlend, layer.blend);
+    drawQuad();
+  }
+
+  // ── Consumed-layer index ─────────────────────────────────────────────────────
+  // Build a set of layer IDs that appear as iChannel inputs in other layers.
+  // These layers still render to their per-layer FBOs (so consumers can sample
+  // them) but are NOT composited into the scene accumulator — only "terminal"
+  // layers (not consumed by anyone) are composited.
+  var _consumedLayerIds = {};
+  (function () {
+    function _mark(inputs) {
+      if (!inputs) return;
+      for (var k in inputs) {
+        var v = inputs[k];
+        // Only mark values that look like layer IDs (appear in perLayerFbos).
+        if (v && perLayerFbos[v]) _consumedLayerIds[v] = true;
+      }
+    }
+    for (var _cIdx = 0; _cIdx < LAYERS.length; _cIdx++) {
+      var _cl = LAYERS[_cIdx];
+      _mark(_cl.inputs);
+      if (_cl.passes) {
+        for (var _cp = 0; _cp < _cl.passes.length; _cp++) {
+          _mark(_cl.passes[_cp].inputs);
+        }
+      }
+    }
+  })();
+  console.log("[mural/scene] consumed layer IDs:", Object.keys(_consumedLayerIds));
+  console.log("[mural/scene] canvas size:", W, "x", H);
+  console.log("[mural/scene] terminal layers:", LAYERS.filter(function(l){return !_consumedLayerIds[l.id];}).map(function(l){return l.id;}));
+
+  // ── Render loop ───────────────────────────────────────────────────────────────
+
+  var t0 = null, prevTs = null, _frameCount = 0;
+  // Smoothed audio values — asymmetric envelope: fast attack, slow decay.
+  var sBass = 0, sMid = 0, sHigh = 0, sAmp = 0;
+
+  function frame(ts) {
+    if (t0 === null) { t0 = ts; prevTs = ts; }
+    var t  = (ts - t0) / 1000.0;
+    var dt = Math.min((ts - prevTs) / 1000.0, 0.1); // cap at 100ms to avoid physics explosion
+    prevTs = ts;
+
+    // Asymmetric envelope: fast attack (30ms), slow decay (300ms).
+    if (window.MuralAudio && window.MuralAudio.enabled) {
+      var aAtk = 1.0 - Math.exp(-dt / 0.03);
+      var aRel = 1.0 - Math.exp(-dt / 0.30);
+      function _env(cur, tgt) { return cur + (tgt > cur ? aAtk : aRel) * (tgt - cur); }
+      sBass = _env(sBass, window.MuralAudio.bass);
+      sMid  = _env(sMid,  window.MuralAudio.mid);
+      sHigh = _env(sHigh, window.MuralAudio.high);
+      sAmp  = _env(sAmp,  window.MuralAudio.amplitude);
+    }
+
+    // Update all JS particle systems
+    for (var _psu in particleSystems) {
+      particleSystems[_psu].update(dt);
+    }
+
+    // Ping-pong: start with readTex = pingTex (cleared to black)
+    var readTex = pingTex, readFbo = pingFbo;
+    var writeTex = pongTex, writeFbo = pongFbo;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, readFbo);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    for (var i = 0; i < LAYERS.length; i++) {
+      var layer = LAYERS[i];
+
+      var layFbo = perLayerFbos[layer.id];
+      if (!layFbo) continue;
+
+      if (!layer.visible) continue;
+
+      // Build this layer's transform matrix (includes parallax offset).
+      var mat = buildTransformMatrix(layer);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layFbo.fbo);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      if (layer.type === "particle" && layer.particleConfig) {
+        // JS-driven particle system — physics updated above, just render
+        renderParticle(layer);
+      } else if (layer.type === "shader") {
+        if (layer.passes && layer.passes.length > 0) renderMultiPass(layer, t, mat);
+        else renderShader(layer, t, mat);
+      } else if (layer.type === "particle") {
+        // Backward compat: old-style GLSL particle layer (no particleConfig)
+        renderShader(layer, t, mat);
+      } else if (layer.type === "video")  renderVideo(layer, mat);
+      else if (layer.type === "image")  renderImage(layer, t, mat);
+      else if (layer.type === "color")  renderColor(layer, mat);
+      else if (layer.type === "text")   renderText(layer, mat);
+
+      var _isConsumed = _consumedLayerIds[layer.id];
+      if (_isConsumed) continue;
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, writeFbo);
+      gl.viewport(0, 0, W, H);
+      composite(readTex, layFbo.tex, layer);
+
+      // Swap ping-pong buffers
+      var tmpT = readTex; readTex = writeTex; writeTex = tmpT;
+      var tmpF = readFbo; readFbo = writeFbo; writeFbo = tmpF;
+    }
+
+    // Blit final accumulator to screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(blitProg.prog);
+    bindQuad(blitProg.aPos);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, readTex);
+    gl.uniform1i(blitProg.uTex, 0);
+    drawQuad();
+
+    _frameCount++;
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+}());
+</script>
+</body>
+</html>

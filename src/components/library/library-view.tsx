@@ -23,13 +23,21 @@ import {
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
   getServiceStatus,
+  listCreatorWallpapers,
+  deleteCreatorWallpaper,
+  convertWorkshopWallpaper,
+  refreshLibraryPreviews,
   type Wallpaper,
   type Collection,
   type LibraryStats,
   type WallpaperFilter,
   type NewWallpaper,
   type LibrarySortBy,
+  type CreatorWallpaper,
 } from "@/types/tauri";
+import { cn } from "@/lib/utils";
+import { Palette, Globe, FileCode, Film, Layers, Play, Eye, Trash2, RefreshCw } from "lucide-react";
+import { StoreView } from "@/components/workshop/store-view";
 import { toast } from "sonner";
 
 function libraryWallpaperToWallpaperData(
@@ -50,7 +58,12 @@ interface LibraryViewProps {
   isActive?: boolean;
 }
 
+type LibrarySource = "workshop" | "created" | "store";
+
 export function LibraryView({ isActive = true }: LibraryViewProps) {
+  // Source tab
+  const [source, setSource] = useState<LibrarySource>("workshop");
+
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -63,6 +76,8 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
+  const [creatorWallpapers, setCreatorWallpapers] = useState<CreatorWallpaper[]>([]);
+  const [creatorLoading, setCreatorLoading] = useState(false);
 
   // Sync state
   const [syncing, setSyncing] = useState(false);
@@ -132,6 +147,15 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
       loadLibrary();
       loadCollections();
       loadStats();
+
+      // Refresh any CDN preview URLs to local cached files (fire-and-forget)
+      refreshLibraryPreviews()
+        .then((count) => {
+          if (count > 0) {
+            loadLibrary();
+          }
+        })
+        .catch((err) => console.warn("Preview refresh failed:", err));
     };
 
     initialize();
@@ -149,6 +173,16 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
       loadStats();
     }
   }, [isActive]);
+
+  // Load creator wallpapers when switching to that tab
+  useEffect(() => {
+    if (source !== "created") return;
+    setCreatorLoading(true);
+    listCreatorWallpapers()
+      .then(setCreatorWallpapers)
+      .catch((err) => console.error("Failed to load creator wallpapers:", err))
+      .finally(() => setCreatorLoading(false));
+  }, [source]);
 
   // Handle sync subscriptions
   const handleSync = async () => {
@@ -253,8 +287,19 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
     }
   };
 
-  // Convert to WallpaperData
-  const wallpaperData: WallpaperData[] = wallpapers.map(libraryWallpaperToWallpaperData);
+  // Client-side pagination
+  const PAGE_SIZE = 48;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // Reset pagination when wallpapers list changes (filter/sort change)
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [wallpapers]);
+
+  const allWallpaperData: WallpaperData[] = wallpapers.map(libraryWallpaperToWallpaperData);
+  const wallpaperData = allWallpaperData.slice(0, visibleCount);
+  const hasMore = visibleCount < allWallpaperData.length;
+  const handleLoadMore = () => setVisibleCount((n) => n + PAGE_SIZE);
 
   // Convert collections for WallpaperCard
   const wallpaperCollections: WallpaperCollection[] = collections.map((c) => ({
@@ -262,38 +307,39 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
     name: c.name,
   }));
 
+  // Show compatibility warnings from lwe after a short delay for warnings to accumulate.
+  const showCompatibilityWarnings = () => {
+    setTimeout(async () => {
+      try {
+        const warnings = await getWallpaperWarnings();
+        if (warnings.length === 0) return;
+        const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
+        const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
+        const moreCount = uniqueWarnings.length - 3;
+        toast.warning(
+          <div className="space-y-1">
+            <div className="font-medium">Compatibility Issues</div>
+            <div className="text-sm opacity-90">
+              {warningMessages.map((msg, i) => (
+                <div key={i}>• {msg}</div>
+              ))}
+              {moreCount > 0 && <div>• ...and {moreCount} more</div>}
+            </div>
+          </div>,
+          { duration: 8000 }
+        );
+      } catch {
+        // Non-critical — swallow silently
+      }
+    }, 2000);
+  };
+
   // Actually apply the wallpaper (called after service check)
   const doApplyWallpaper = async (wallpaper: WallpaperData, path: string) => {
     try {
       await startWallpaper(path);
       toast.success(`Applied "${wallpaper.title}"`);
-
-      // Check for compatibility warnings after a short delay
-      setTimeout(async () => {
-        try {
-          const warnings = await getWallpaperWarnings();
-          if (warnings.length > 0) {
-            const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
-            const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
-            const moreCount = uniqueWarnings.length - 3;
-
-            toast.warning(
-              <div className="space-y-1">
-                <div className="font-medium">Compatibility Issues</div>
-                <div className="text-sm opacity-90">
-                  {warningMessages.map((msg, i) => (
-                    <div key={i}>• {msg}</div>
-                  ))}
-                  {moreCount > 0 && <div>• ...and {moreCount} more</div>}
-                </div>
-              </div>,
-              { duration: 8000 }
-            );
-          }
-        } catch (err) {
-          console.error("Failed to get wallpaper warnings:", err);
-        }
-      }, 2000);
+      showCompatibilityWarnings();
     } catch (err) {
       console.error("Failed to apply wallpaper:", err);
       toast.error(`Failed to apply: ${err}`);
@@ -371,34 +417,7 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
 
       await startPreview(path);
       toast.success(`Previewing "${wallpaper.title}"`);
-
-      // Check for compatibility warnings after a short delay
-      setTimeout(async () => {
-        try {
-          const warnings = await getWallpaperWarnings();
-          if (warnings.length > 0) {
-            // Deduplicate by message
-            const uniqueWarnings = [...new Map(warnings.map(w => [w.message, w])).values()];
-            const warningMessages = uniqueWarnings.slice(0, 3).map(w => w.message);
-            const moreCount = uniqueWarnings.length - 3;
-
-            toast.warning(
-              <div className="space-y-1">
-                <div className="font-medium">Compatibility Issues</div>
-                <div className="text-sm opacity-90">
-                  {warningMessages.map((msg, i) => (
-                    <div key={i}>• {msg}</div>
-                  ))}
-                  {moreCount > 0 && <div>• ...and {moreCount} more</div>}
-                </div>
-              </div>,
-              { duration: 8000 }
-            );
-          }
-        } catch (err) {
-          console.error("Failed to get wallpaper warnings:", err);
-        }
-      }, 2000); // Wait 2s for warnings to accumulate
+      showCompatibilityWarnings();
     } catch (err) {
       console.error("Failed to preview wallpaper:", err);
       toast.error(`Failed to preview: ${err}`);
@@ -504,8 +523,209 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
       });
   };
 
+  // Handle converting a WE wallpaper to Mural native format
+  const handleConvertToMural = async (wallpaper: WallpaperData) => {
+    const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
+    if (!libraryWallpaper) return;
+
+    let path = libraryWallpaper.file_path;
+    if (!path && libraryWallpaper.workshop_id) {
+      try {
+        path = await getWallpaperPath(libraryWallpaper.workshop_id);
+      } catch {
+        toast.error("Could not resolve wallpaper path for conversion");
+        return;
+      }
+    }
+
+    if (!path) {
+      toast.error("Wallpaper path not found");
+      return;
+    }
+
+    const toastId = toast.loading(`Converting "${wallpaper.title}"…`);
+    try {
+      const result = await convertWorkshopWallpaper(path);
+      toast.dismiss(toastId);
+
+      if (result.warnings.length > 0) {
+        const shown = result.warnings.slice(0, 3);
+        const moreCount = result.warnings.length - 3;
+        toast.success(
+          <div className="space-y-1">
+            <div className="font-medium">Converted "{wallpaper.title}"</div>
+            <div className="text-sm opacity-90">
+              {shown.map((msg, i) => (
+                <div key={i}>⚠ {msg}</div>
+              ))}
+              {moreCount > 0 && <div>…and {moreCount} more warning{moreCount !== 1 ? "s" : ""}</div>}
+            </div>
+          </div>,
+          { duration: 8000 }
+        );
+      } else {
+        toast.success(`Converted "${wallpaper.title}" — open in Creator to edit`);
+      }
+    } catch (err) {
+      toast.dismiss(toastId);
+      toast.error(`Conversion failed: ${err}`);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full">
+      {/* Source tabs */}
+      <div className="flex border-b border-border bg-surface shrink-0">
+        {([
+          { id: "workshop" as LibrarySource, label: "Workshop" },
+          { id: "created" as LibrarySource, label: "Created" },
+          { id: "store" as LibrarySource, label: "Store" },
+        ]).map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setSource(tab.id)}
+            className={cn(
+              "px-4 py-2 text-sm transition-colors border-b-2",
+              source === tab.id
+                ? "border-accent text-accent"
+                : "border-transparent text-foreground-muted hover:text-foreground"
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Created tab content */}
+      {source === "created" && (
+        <div className="flex-1 min-h-0 overflow-y-auto p-4">
+          {/* Toolbar */}
+          <div className="flex items-center justify-between mb-3">
+            <p className="text-xs text-foreground-muted">
+              {creatorWallpapers.length > 0 ? `${creatorWallpapers.length} wallpaper${creatorWallpapers.length !== 1 ? "s" : ""}` : ""}
+            </p>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 gap-1.5 text-xs"
+              disabled={creatorLoading}
+              onClick={() => {
+                setCreatorLoading(true);
+                listCreatorWallpapers()
+                  .then(setCreatorWallpapers)
+                  .catch((err) => console.error("Failed to reload:", err))
+                  .finally(() => setCreatorLoading(false));
+              }}
+            >
+              <RefreshCw className={cn("size-3", creatorLoading && "animate-spin")} />
+              Refresh
+            </Button>
+          </div>
+
+          {creatorLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <div className="size-8 animate-spin rounded-full border-2 border-border border-t-accent" />
+            </div>
+          ) : creatorWallpapers.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 py-12 text-center">
+              <Palette className="size-12 text-foreground-muted/30" />
+              <p className="text-sm text-foreground-muted">
+                No created wallpapers yet. Use the Creator to build one.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {creatorWallpapers.map((w) => {
+                const TypeIcon = w.manifest.type === "shader" ? FileCode
+                  : w.manifest.type === "video" ? Film
+                  : w.manifest.type === "scene" ? Layers
+                  : Globe;
+                return (
+                  <div
+                    key={w.path}
+                    className="group flex flex-col rounded-lg border border-border bg-surface overflow-hidden"
+                  >
+                    <div className="flex items-center gap-2 bg-accent/5 px-3 py-2">
+                      <TypeIcon className="size-4 shrink-0 text-accent" />
+                      <span className="flex-1 text-xs text-foreground-muted capitalize">{w.manifest.type}</span>
+                      <button
+                        className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded hover:text-error hover:bg-error/10"
+                        title="Delete wallpaper"
+                        onClick={async () => {
+                          if (!confirm(`Delete "${w.manifest.title}"?`)) return;
+                          try {
+                            await deleteCreatorWallpaper(w.path);
+                            setCreatorWallpapers((prev) => prev.filter((x) => x.path !== w.path));
+                            toast.success(`Deleted "${w.manifest.title}"`);
+                          } catch (err) {
+                            toast.error(`Failed to delete: ${err}`);
+                          }
+                        }}
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </div>
+                    <div className="flex flex-1 flex-col gap-1 p-3">
+                      <p className="text-sm font-medium truncate" title={w.manifest.title}>
+                        {w.manifest.title}
+                      </p>
+                      {w.manifest.description && (
+                        <p className="text-xs text-foreground-muted line-clamp-2">
+                          {w.manifest.description}
+                        </p>
+                      )}
+                    </div>
+                    <div className="border-t border-border grid grid-cols-2 divide-x divide-border opacity-0 group-hover:opacity-100 transition-opacity">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-none text-xs"
+                        onClick={async () => {
+                          try {
+                            await startPreview(w.path);
+                            toast.success(`Previewing "${w.manifest.title}"`);
+                          } catch (err) {
+                            toast.error(`Failed to preview: ${err}`);
+                          }
+                        }}
+                      >
+                        <Eye className="mr-1 size-3" />
+                        Preview
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 rounded-none text-xs"
+                        onClick={async () => {
+                          try {
+                            await startWallpaper(w.path);
+                            toast.success(`Applied "${w.manifest.title}"`);
+                          } catch (err) {
+                            toast.error(`Failed to apply: ${err}`);
+                          }
+                        }}
+                      >
+                        <Play className="mr-1 size-3" />
+                        Apply
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Store tab content */}
+      {source === "store" && (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <StoreView isActive={source === "store"} />
+        </div>
+      )}
+
+      {/* Workshop tab content */}
+      {source === "workshop" && <>
       {/* Toolbar */}
       <div className="shrink-0 p-4 border-b border-border space-y-3">
         <LibraryToolbar
@@ -551,6 +771,9 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
           onUnsubscribe={handleUnsubscribe}
           onAddToCollection={handleAddToCollection}
           onOpenInWorkshop={handleOpenInWorkshop}
+          onConvertToMural={handleConvertToMural}
+          hasMore={hasMore}
+          onLoadMore={handleLoadMore}
           emptyState={
             <div className="text-center py-12">
               <Download className="size-12 text-foreground-muted mx-auto mb-4" />
@@ -587,6 +810,7 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
         onOpenChange={setServiceDialogOpen}
         onComplete={handleServiceDialogComplete}
       />
+      </>}
     </div>
   );
 }

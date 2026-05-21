@@ -77,7 +77,7 @@ export function AppShell({
           />
 
           {/* Content */}
-          <main className="flex-1 overflow-hidden pl-4">
+          <main className="flex-1 overflow-hidden">
             {children}
           </main>
 

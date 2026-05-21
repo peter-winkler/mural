@@ -89,13 +89,27 @@ impl LibraryDatabase {
         .await?;
 
         // Create indexes
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_wallpapers_workshop_id ON wallpapers(workshop_id)")
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_wallpapers_workshop_id ON wallpapers(workshop_id)",
+        )
+        .execute(&self.pool)
+        .await?;
 
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_wallpapers_favorite ON wallpapers(favorite)")
             .execute(&self.pool)
             .await?;
+
+        // Add source column for distinguishing steam_workshop / mural_created / mural_store.
+        // Silently ignored if the column already exists (idempotent on re-run).
+        let _ = sqlx::query(
+            "ALTER TABLE wallpapers ADD COLUMN source TEXT NOT NULL DEFAULT 'steam_workshop'",
+        )
+        .execute(&self.pool)
+        .await;
+
+        let _ = sqlx::query("ALTER TABLE wallpapers ADD COLUMN mural_version TEXT")
+            .execute(&self.pool)
+            .await;
 
         Ok(())
     }
@@ -108,8 +122,8 @@ impl LibraryDatabase {
 
         let result = sqlx::query(
             r#"
-            INSERT INTO wallpapers (workshop_id, title, description, author, file_path, preview_path, downloaded_at, tags)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO wallpapers (workshop_id, title, description, author, file_path, preview_path, downloaded_at, tags, source, mural_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&wallpaper.workshop_id)
@@ -120,6 +134,8 @@ impl LibraryDatabase {
         .bind(&wallpaper.preview_path)
         .bind(&now)
         .bind(&tags_json)
+        .bind(&wallpaper.source)
+        .bind(&wallpaper.mural_version)
         .execute(&self.pool)
         .await?;
 
@@ -135,11 +151,15 @@ impl LibraryDatabase {
         Ok(wallpaper)
     }
 
-    pub async fn get_wallpaper_by_workshop_id(&self, workshop_id: &str) -> Result<Option<Wallpaper>> {
-        let wallpaper = sqlx::query_as::<_, Wallpaper>("SELECT * FROM wallpapers WHERE workshop_id = ?")
-            .bind(workshop_id)
-            .fetch_optional(&self.pool)
-            .await?;
+    pub async fn get_wallpaper_by_workshop_id(
+        &self,
+        workshop_id: &str,
+    ) -> Result<Option<Wallpaper>> {
+        let wallpaper =
+            sqlx::query_as::<_, Wallpaper>("SELECT * FROM wallpapers WHERE workshop_id = ?")
+                .bind(workshop_id)
+                .fetch_optional(&self.pool)
+                .await?;
 
         Ok(wallpaper)
     }
@@ -166,6 +186,11 @@ impl LibraryDatabase {
                 "id IN (SELECT wallpaper_id FROM collection_items WHERE collection_id = ?)"
                     .to_string(),
             );
+        }
+
+        if let Some(ref source) = filter.source {
+            conditions.push("source = ?".to_string());
+            bind_values.push(source.clone());
         }
 
         // Determine sort order
@@ -260,6 +285,30 @@ impl LibraryDatabase {
         Ok(ids)
     }
 
+    pub async fn update_preview_path(&self, workshop_id: &str, path: &str) -> Result<()> {
+        sqlx::query("UPDATE wallpapers SET preview_path = ? WHERE workshop_id = ?")
+            .bind(path)
+            .bind(workshop_id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Returns workshop_ids for all entries whose preview_path is an http(s) URL.
+    pub async fn get_cdn_preview_ids(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT workshop_id FROM wallpapers WHERE preview_path LIKE 'https://%' OR preview_path LIKE 'http://%'"
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| row.get::<String, _>("workshop_id"))
+            .collect())
+    }
+
     // Collection operations
 
     pub async fn create_collection(&self, name: &str) -> Result<i64> {
@@ -275,11 +324,10 @@ impl LibraryDatabase {
     }
 
     pub async fn list_collections(&self) -> Result<Vec<Collection>> {
-        let collections = sqlx::query_as::<_, Collection>(
-            "SELECT * FROM collections ORDER BY created_at DESC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let collections =
+            sqlx::query_as::<_, Collection>("SELECT * FROM collections ORDER BY created_at DESC")
+                .fetch_all(&self.pool)
+                .await?;
 
         Ok(collections)
     }
@@ -313,10 +361,11 @@ impl LibraryDatabase {
             .await?
             .get::<i64, _>("count");
 
-        let total_favorites = sqlx::query("SELECT COUNT(*) as count FROM wallpapers WHERE favorite = 1")
-            .fetch_one(&self.pool)
-            .await?
-            .get::<i64, _>("count");
+        let total_favorites =
+            sqlx::query("SELECT COUNT(*) as count FROM wallpapers WHERE favorite = 1")
+                .fetch_one(&self.pool)
+                .await?
+                .get::<i64, _>("count");
 
         let total_collections = sqlx::query("SELECT COUNT(*) as count FROM collections")
             .fetch_one(&self.pool)
@@ -342,24 +391,36 @@ pub struct LibraryStats {
 mod tests {
     use super::*;
 
+    async fn in_memory_db() -> LibraryDatabase {
+        let pool = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("Failed to open in-memory SQLite");
+        let db = LibraryDatabase { pool };
+        db.run_migrations().await.expect("migrations failed");
+        db
+    }
+
     #[tokio::test]
     async fn test_database_creation() {
-        let db = LibraryDatabase::new().await;
-        assert!(db.is_ok());
+        let db = in_memory_db().await;
+        let stats = db.get_stats().await;
+        assert!(stats.is_ok());
     }
 
     #[tokio::test]
     async fn test_add_wallpaper() {
-        let db = LibraryDatabase::new().await.unwrap();
+        let db = in_memory_db().await;
 
         let wallpaper = NewWallpaper {
-            workshop_id: "test123".to_string(),
+            workshop_id: "test_workshop_001".to_string(),
             title: "Test Wallpaper".to_string(),
             description: "A test wallpaper".to_string(),
             author: "Test Author".to_string(),
             file_path: "/path/to/wallpaper".to_string(),
             preview_path: Some("/path/to/preview.jpg".to_string()),
             tags: vec!["test".to_string(), "anime".to_string()],
+            source: "steam_workshop".to_string(),
+            mural_version: None,
         };
 
         let id = db.add_wallpaper(wallpaper).await;

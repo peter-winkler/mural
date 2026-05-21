@@ -1,0 +1,332 @@
+# Mural Native Wallpaper Format
+
+This document is the authoritative specification for the Mural native wallpaper format. All runtime implementations, creator tooling, and store infrastructure must conform to this spec.
+
+---
+
+## Overview
+
+A Mural native wallpaper is a **directory** containing a `mural.json` manifest and one or more content files. Three wallpaper types are defined:
+
+| Type | Entry file | Renderer |
+|---|---|---|
+| `web` | HTML file | WebView (webkit2gtk) |
+| `shader` | GLSL fragment shader | WebGL harness inside WebView |
+| `video` | MP4 / WebM / MKV | MPV |
+
+A `scene` type is reserved for future use and must be rejected by the current runtime with a clear error.
+
+---
+
+## Directory Structure
+
+```
+my-wallpaper/
+├── mural.json         required — manifest
+├── index.html         web type entry (or whatever "entry" specifies)
+├── main.glsl          shader type entry
+├── video.mp4          video type entry
+├── preview.jpg        preview thumbnail (recommended, auto-generated if absent)
+└── assets/            optional additional files
+```
+
+---
+
+## mural.json Schema
+
+### Common fields (all types)
+
+```json
+{
+  "version": "1",
+  "type": "web",
+  "title": "My Wallpaper",
+  "description": "A short description.",
+  "author": "username",
+  "tags": ["Scenic", "Animated"],
+  "entry": "index.html",
+  "preview": "preview.jpg",
+  "audio": false,
+  "properties": {}
+}
+```
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `version` | `"1"` | yes | — | Must be the string `"1"` |
+| `type` | string | yes | — | `"web"`, `"shader"`, or `"video"` |
+| `title` | string | yes | — | Display name, max 80 chars |
+| `description` | string | no | `""` | Long description |
+| `author` | string | no | `""` | Creator handle or name |
+| `tags` | string[] | no | `[]` | Categorisation tags |
+| `entry` | string | yes | — | Relative path to main content file |
+| `preview` | string | no | — | Relative path to preview image; generated on first run if absent |
+| `audio` | bool | no | `false` | Opt into audio reactivity injection |
+| `properties` | object | no | `{}` | User-configurable properties (see below) |
+
+### Type-specific fields
+
+**`type: "video"` only:**
+
+```json
+{
+  "loop": true,
+  "fit": "cover",
+  "muted": false
+}
+```
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `loop` | bool | `true` | Loop the video |
+| `fit` | string | `"cover"` | `"cover"`, `"contain"`, or `"stretch"` |
+| `muted` | bool | `false` | Mute audio track; overridden to `true` when `audio: false` |
+
+`web` and `shader` types have no additional top-level fields beyond the common set.
+
+---
+
+## Properties
+
+Properties define user-adjustable parameters exposed in the Mural UI. Each property is a key in the `properties` object.
+
+```json
+"properties": {
+  "scheme_color": {
+    "type": "color",
+    "label": "Color Scheme",
+    "default": "#c8aa6e"
+  },
+  "speed": {
+    "type": "slider",
+    "label": "Animation Speed",
+    "default": 1.0,
+    "min": 0.1,
+    "max": 5.0,
+    "step": 0.1
+  }
+}
+```
+
+### Property types
+
+**`color`**
+```json
+{
+  "type": "color",
+  "label": "Display Label",
+  "default": "#rrggbb"
+}
+```
+Rendered as a color picker. Hex string value.
+
+**`slider`**
+```json
+{
+  "type": "slider",
+  "label": "Display Label",
+  "default": 1.0,
+  "min": 0.0,
+  "max": 10.0,
+  "step": 0.1
+}
+```
+`step` is optional; defaults to `(max - min) / 100`. Rendered as a range slider.
+
+**`toggle`**
+```json
+{
+  "type": "toggle",
+  "label": "Display Label",
+  "default": true
+}
+```
+Boolean. Rendered as a switch.
+
+**`select`**
+```json
+{
+  "type": "select",
+  "label": "Display Label",
+  "default": "fast",
+  "options": [
+    { "value": "slow",   "label": "Slow" },
+    { "value": "normal", "label": "Normal" },
+    { "value": "fast",   "label": "Fast" }
+  ]
+}
+```
+Rendered as a dropdown.
+
+**`text`**
+```json
+{
+  "type": "text",
+  "label": "Display Label",
+  "default": "Hello"
+}
+```
+Rendered as a text input. Not available as a GLSL uniform (web type only).
+
+### Shader uniform mapping
+
+For `type: "shader"` wallpapers, each property is automatically compiled into a GLSL uniform. The uniform variable name is determined by:
+
+1. An explicit `"uniform"` field on the property, if present: `"uniform": "uMyVar"`
+2. Otherwise: the property key is camelCased and prefixed with `u` (e.g. `scheme_color` → `uSchemeColor`)
+
+GLSL type mapping per property type:
+
+| Property type | GLSL uniform type |
+|---|---|
+| `color` | `uniform vec3` (RGB, 0.0–1.0) |
+| `slider` | `uniform float` |
+| `toggle` | `uniform float` (0.0 = off, 1.0 = on — avoids GLSL ES 1.0 bool issues) |
+| `select` | `uniform int` (index into `options` array) |
+| `text` | not injected as uniform |
+
+---
+
+## Runtime Injected APIs
+
+### `window.MuralConfig`
+
+Injected into all `web` and `shader` wallpapers before the entry file loads.
+
+```typescript
+interface MuralConfig {
+  // Current property values keyed by property name
+  properties: Record<string, string | number | boolean>;
+
+  // Register a callback for live property updates from the app UI.
+  // Returns an unsubscribe function.
+  onPropertyChange(
+    name: string,
+    callback: (value: string | number | boolean) => void
+  ): () => void;
+}
+```
+
+Example usage in a web wallpaper:
+
+```javascript
+const color = window.MuralConfig.properties.scheme_color; // "#c8aa6e"
+const speed = window.MuralConfig.properties.speed;        // 1.0
+
+const unsub = window.MuralConfig.onPropertyChange('speed', (v) => {
+  animationSpeed = v;
+});
+```
+
+### `window.MuralAudio`
+
+Injected when `audio: true` in `mural.json`. Updated every animation frame (~16ms). Web wallpapers read these values directly in their animation loop — no subscription needed.
+
+```typescript
+interface MuralAudio {
+  enabled: boolean;       // true when audio capture is active
+  bass: number;           // 0.0–1.0  RMS energy 20–250 Hz
+  mid: number;            // 0.0–1.0  RMS energy 250–4000 Hz
+  high: number;           // 0.0–1.0  RMS energy 4000–20000 Hz
+  amplitude: number;      // 0.0–1.0  overall RMS amplitude
+  bands: Float32Array;    // 32-band FFT, each 0.0–1.0, index 0 = lowest freq
+}
+```
+
+---
+
+## GLSL Shader Contract
+
+The runtime prepends the following declarations to the user's shader source before compilation. The user must **not** redeclare these.
+
+```glsl
+#version 300 es
+precision highp float;
+
+// Time and viewport — always available
+uniform float iTime;           // seconds elapsed since wallpaper started
+uniform vec2  iResolution;     // viewport size in pixels
+uniform vec2  iMouse;          // mouse position in pixels (0,0 = bottom-left)
+
+// Audio — only bound when audio: true; otherwise zero
+uniform float iAudioBass;      // 0.0–1.0
+uniform float iAudioMid;       // 0.0–1.0
+uniform float iAudioHigh;      // 0.0–1.0
+uniform float iAudioAmplitude; // 0.0–1.0
+uniform float iAudioBands[32]; // full FFT, index 0 = lowest frequency
+
+// Property uniforms are appended here automatically from mural.json
+// e.g.:  uniform vec3  uSchemeColor;
+//        uniform float uSpeed;
+
+out vec4 fragColor;
+```
+
+The user provides only the `main()` function:
+
+```glsl
+void main() {
+    vec2 uv = gl_FragCoord.xy / iResolution;
+    fragColor = vec4(uv, sin(iTime * uSpeed) * 0.5 + 0.5, 1.0);
+}
+```
+
+---
+
+## mural-runtime IPC Protocol
+
+The `mural-runtime` process opens a Unix domain socket at:
+
+```
+$XDG_RUNTIME_DIR/mural-{pid}.sock
+```
+
+Messages are newline-delimited JSON. The app sends commands; the runtime sends status updates.
+
+**App → Runtime:**
+```json
+{ "type": "set_property", "name": "speed", "value": 2.0 }
+{ "type": "pause" }
+{ "type": "resume" }
+{ "type": "stop" }
+```
+
+**Runtime → App:**
+```json
+{ "type": "ready" }
+{ "type": "error", "message": "Shader compilation failed: ..." }
+```
+
+---
+
+## Preview Generation
+
+If `preview` is absent from `mural.json` or the referenced file does not exist, the runtime generates a preview automatically on first launch:
+
+1. Render the wallpaper in an offscreen WebView at 1280×720
+2. Capture a screenshot after a 2-second stabilisation delay
+3. Write the image to `preview.jpg` in the wallpaper directory (JPEG, quality 90)
+
+This happens once; subsequent launches use the cached file.
+
+---
+
+## Source Identification
+
+Wallpapers in the Mural library carry a `source` field:
+
+| Value | Meaning |
+|---|---|
+| `steam_workshop` | Downloaded from Steam Workshop via SteamCMD |
+| `mural_created` | Created in the Mural in-app editor |
+| `mural_store` | Downloaded from the Mural community store |
+
+The `workshop_id` field stores a Steam item ID for `steam_workshop` sources and a UUID v4 for all other sources.
+
+---
+
+## Compatibility Notes
+
+- The `project.json` format used by linux-wallpaperengine is **not** the Mural format. Mural can launch `project.json` wallpapers via linux-wallpaperengine but does not parse them as Mural native wallpapers.
+- A directory containing both `mural.json` and `project.json` is treated as a Mural native wallpaper. `project.json` is ignored.
+- A `scene` type in `mural.json` must produce a clear unsupported error in the current runtime.

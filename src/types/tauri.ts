@@ -85,6 +85,9 @@ export interface LibraryStats {
   total_downloads: number;
 }
 
+export type ScalingMode = 'Default' | 'Stretch' | 'Fit' | 'Fill';
+export type ClampingMode = 'Default' | 'Clamp' | 'Border' | 'Repeat';
+
 export interface WallpaperConfig {
   fps: number;
   quality_preset: 'Low' | 'Medium' | 'High';
@@ -93,6 +96,23 @@ export interface WallpaperConfig {
   mouse_input_enabled: boolean;
   auto_pause_on_battery: boolean;
   auto_pause_on_fullscreen: boolean;
+  monitor?: string | null;
+  // Visual settings
+  parallax_enabled: boolean;
+  scaling: ScalingMode;
+  clamping: ClampingMode;
+  // Audio settings
+  no_automute: boolean;
+  audio_processing_enabled: boolean;
+  // Behavior
+  no_fullscreen_pause: boolean;
+}
+
+export interface MonitorInfo {
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
 }
 
 export interface ServiceStatus {
@@ -213,12 +233,16 @@ export async function detectRunningWallpaper(): Promise<string | null> {
   return apiCall('detect_running_wallpaper');
 }
 
-export async function updateWallpaperConfig(config: WallpaperConfig): Promise<void> {
+export async function updateWallpaperConfig(config: WallpaperConfig): Promise<boolean> {
   return apiCall('update_wallpaper_config', { config });
 }
 
 export async function getWallpaperConfig(): Promise<WallpaperConfig> {
   return apiCall('get_wallpaper_config');
+}
+
+export async function getAvailableMonitors(): Promise<MonitorInfo[]> {
+  return apiCall('get_available_monitors');
 }
 
 // ============================================================================
@@ -235,6 +259,30 @@ export async function stopPreview(): Promise<void> {
 
 export async function isPreviewRunning(): Promise<boolean> {
   return apiCall('is_preview_running');
+}
+
+// ============================================================================
+// Native Mural Wallpaper (Phase 2 / mural-runtime)
+// ============================================================================
+
+/** Returns true when the current wallpaper is running via mural-runtime (not lwe). */
+export async function isUsingNativeRuntime(): Promise<boolean> {
+  return apiCall('is_using_native_runtime');
+}
+
+/** Push a live property update to the running mural-runtime wallpaper. No-op for lwe wallpapers. */
+export async function setWallpaperProperty(name: string, value: unknown): Promise<void> {
+  return apiCall('set_wallpaper_property', { name, value });
+}
+
+/** Read default property values from a Mural wallpaper's mural.json. */
+export async function getNativeWallpaperProperties(wallpaperPath: string): Promise<Record<string, unknown>> {
+  return apiCall('get_native_wallpaper_properties', { wallpaperPath });
+}
+
+/** Reload the WebView in the running mural-runtime wallpaper. No-op for lwe wallpapers. */
+export async function reloadWallpaper(): Promise<void> {
+  return apiCall('reload_wallpaper');
 }
 
 // ============================================================================
@@ -278,6 +326,25 @@ export async function isUsingService(): Promise<boolean> {
 
 export async function refreshLibraryAuthorNames(): Promise<number> {
   return apiCall('refresh_library_author_names');
+}
+
+export async function refreshLibraryPreviews(): Promise<number> {
+  return apiCall('refresh_library_previews');
+}
+
+// --- Preview file server ---
+
+let _previewServerPort: number | null = null;
+
+export async function initPreviewServerPort(): Promise<void> {
+  _previewServerPort = await apiCall<number>('get_preview_server_port');
+}
+
+/** Convert an absolute local file path to a URL served by the in-process
+ *  file server.  Falls back to an empty string if the port isn't ready yet. */
+export function localFileUrl(filePath: string): string {
+  if (_previewServerPort === null || _previewServerPort === 0) return '';
+  return `http://127.0.0.1:${_previewServerPort}/file?path=${encodeURIComponent(filePath)}`;
 }
 
 export async function addToLibrary(wallpaper: NewWallpaper): Promise<number> {
@@ -534,4 +601,304 @@ export async function setSteamApiKey(apiKey: string): Promise<void> {
  */
 export async function clearSteamApiKey(): Promise<void> {
   return apiCall('clear_steam_api_key');
+}
+
+// ============================================================================
+// Creator Commands
+// ============================================================================
+
+export type WallpaperTypeStr = 'shader' | 'web' | 'video' | 'scene';
+
+export type BlendMode =
+  | 'normal' | 'add' | 'multiply' | 'screen' | 'overlay'
+  | 'soft_light' | 'hard_light' | 'difference' | 'exclusion'
+  | 'color_dodge' | 'color_burn' | 'lighten' | 'darken'
+  | 'subtract' | 'vivid_light' | 'linear_light' | 'pin_light'
+  | 'hue' | 'saturation' | 'color' | 'luminosity';
+
+export type VideoFit = 'cover' | 'contain' | 'stretch';
+export type LayerType = 'shader' | 'video' | 'image' | 'color' | 'text' | 'particle';
+
+export type TextAlign = 'left' | 'center' | 'right';
+
+export interface TextConfig {
+  content: string;
+  font_family: string;
+  font_size: number;
+  color: string;
+  align: TextAlign;
+  dynamic: boolean;
+}
+
+export interface LayerTransform {
+  /** Screen-space centre [0,1]. Default [0.5, 0.5]. */
+  origin:   [number, number];
+  /** Scale relative to fullscreen. Default [1.0, 1.0]. */
+  scale:    [number, number];
+  /** Clockwise rotation in degrees. Default 0. */
+  rotation: number;
+  /** Pivot in layer-local [0,1]. Default [0.5, 0.5]. */
+  anchor:   [number, number];
+}
+
+export const DEFAULT_TRANSFORM: LayerTransform = {
+  origin:   [0.5, 0.5],
+  scale:    [1.0, 1.0],
+  rotation: 0,
+  anchor:   [0.5, 0.5],
+};
+
+export interface SpriteSheet {
+  cols: number;
+  rows: number;
+  fps: number;
+  frame_count?: number;
+}
+
+export type TextureWrap = 'repeat' | 'clamp_to_edge' | 'mirrored_repeat';
+export type TextureFilter = 'linear' | 'nearest';
+
+export interface InputConfig {
+  wrap?: TextureWrap;
+  filter?: TextureFilter;
+}
+
+export interface LayerDef {
+  id: string;
+  name: string;
+  type: LayerType;
+  src?: string;
+  visible: boolean;
+  opacity: number;
+  blend_mode: BlendMode;
+  properties?: Record<string, PropertyDef>;
+  loop_video?: boolean;
+  fit?: VideoFit;
+  muted?: boolean;
+  color?: string;
+  /** Spatial transform. Omitted = identity (fullscreen, no rotation). */
+  transform?: LayerTransform;
+  /** Mouse-parallax strength. 0 = static. */
+  parallax?: number;
+  /** iChannel inputs for shader layers: channel index (0-3) → source layer ID. */
+  inputs?: Record<number, string>;
+  /** Layer ID to use as an alpha mask (luminance → alpha multiplier). */
+  mask_id?: string;
+  /** Sprite sheet animation (image layers only). */
+  sprite_sheet?: SpriteSheet;
+  /** Text rendering config (text layers only). */
+  text_config?: TextConfig;
+  /** Per-channel texture sampling configuration (shader layers only). */
+  input_configs?: Record<number, InputConfig>;
+  /** Custom vertex shader filename relative to wallpaper dir (scene shader/particle layers only). */
+  vertex_src?: string;
+  /** Particle system configuration (particle layers only). */
+  particle_config?: ParticleConfig;
+  /** Additional shader passes (shader layers only). */
+  passes?: ShaderPass[];
+}
+
+export interface ShaderPass {
+  src: string;
+  blend_mode: BlendMode;
+  inputs?: Record<number, string>;
+  properties?: Record<string, PropertyDef>;
+}
+
+export interface LayerGroup {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+  layers: string[];
+}
+
+export interface ColorStop {
+  t: number;
+  color: string;
+  alpha: number;
+}
+
+export interface ParticleConfig {
+  count: number;
+  lifetime: [number, number];
+  sprite?: string;
+  gravity: [number, number];
+  speed: [number, number];
+  size: [number, number];
+  color_gradient: ColorStop[];
+  emitter_type: string;
+  rate: number;
+}
+
+export interface MuralManifest {
+  version: string;
+  type: WallpaperTypeStr;
+  title: string;
+  description: string;
+  author: string;
+  tags: string[];
+  entry: string;
+  preview?: string | null;
+  audio: boolean;
+  properties: Record<string, PropertyDef>;
+  // video fields
+  loop_video: boolean;
+  fit: VideoFit;
+  muted: boolean;
+  // scene fields
+  layers?: LayerDef[];
+  groups?: LayerGroup[];
+  property_groups?: { label: string; properties: string[] }[];
+}
+
+export type PropertyDef =
+  | { type: 'color'; label: string; default: string; uniform?: string }
+  | { type: 'slider'; label: string; default: number; min: number; max: number; step?: number; uniform?: string }
+  | { type: 'toggle'; label: string; default: boolean; uniform?: string }
+  | { type: 'select'; label: string; default: string; options: { value: string; label: string }[]; uniform?: string }
+  | { type: 'text'; label: string; default: string };
+
+export interface CreatorWallpaper {
+  path: string;
+  manifest: MuralManifest;
+}
+
+export async function createWallpaper(title: string, wallpaperType: WallpaperTypeStr): Promise<CreatorWallpaper> {
+  return apiCall('create_wallpaper', { title, wallpaperType });
+}
+
+export async function listCreatorWallpapers(): Promise<CreatorWallpaper[]> {
+  return apiCall('list_creator_wallpapers');
+}
+
+export async function getCreatorWallpaper(wallpaperPath: string): Promise<CreatorWallpaper> {
+  return apiCall('get_creator_wallpaper', { wallpaperPath });
+}
+
+export async function readCreatorFile(wallpaperPath: string, filename: string): Promise<string> {
+  return apiCall('read_creator_file', { wallpaperPath, filename });
+}
+
+export async function writeCreatorFile(wallpaperPath: string, filename: string, content: string): Promise<void> {
+  return apiCall('write_creator_file', { wallpaperPath, filename, content });
+}
+
+export async function saveCreatorManifest(wallpaperPath: string, manifest: MuralManifest): Promise<void> {
+  return apiCall('save_creator_manifest', { wallpaperPath, manifest });
+}
+
+export async function deleteCreatorWallpaper(wallpaperPath: string): Promise<void> {
+  return apiCall('delete_creator_wallpaper', { wallpaperPath });
+}
+
+export async function getCreatorWallpaperKind(wallpaperPath: string): Promise<string> {
+  return apiCall('get_creator_wallpaper_kind', { wallpaperPath });
+}
+
+export async function addSceneLayer(
+  wallpaperPath: string,
+  id: string,
+  name: string,
+  layerType: LayerType,
+  src?: string,
+): Promise<MuralManifest> {
+  return apiCall('add_scene_layer', { wallpaperPath, id, name, layerType, src });
+}
+
+export async function removeSceneLayer(wallpaperPath: string, layerId: string): Promise<MuralManifest> {
+  return apiCall('remove_scene_layer', { wallpaperPath, layerId });
+}
+
+export async function reorderSceneLayers(wallpaperPath: string, layerIds: string[]): Promise<MuralManifest> {
+  return apiCall('reorder_scene_layers', { wallpaperPath, layerIds });
+}
+
+/**
+ * Copy a file from anywhere on the filesystem into a wallpaper directory.
+ * Returns the basename of the copied file (suitable for `src` / `entry`).
+ */
+export async function importCreatorFile(wallpaperPath: string, sourcePath: string): Promise<string> {
+  return apiCall('import_creator_file', { wallpaperPath, sourcePath });
+}
+
+export type PreviewContent =
+  | { type: "srcdoc"; content: string }
+  | { type: "src";    url: string     };
+
+/** Generate the preview for a Mural wallpaper. Returns null if not previewable. */
+export async function generatePreviewHtml(wallpaperPath: string): Promise<PreviewContent | null> {
+  return apiCall('generate_preview_html', { wallpaperPath });
+}
+
+// ============================================================================
+// Community Store Commands
+// ============================================================================
+
+export interface StoreWallpaper {
+  id: string;
+  title: string;
+  description: string;
+  author_name: string;
+  author_id: string;
+  type: WallpaperTypeStr;
+  entry: string;
+  tags: string[];
+  downloads: number;
+  preview_url: string | null;
+  created_at: string;
+}
+
+export interface StoreListParams {
+  q?: string;
+  wallpaper_type?: WallpaperTypeStr;
+  sort?: 'newest' | 'popular';
+  limit?: number;
+  offset?: number;
+}
+
+export async function listStoreWallpapers(params: StoreListParams = {}): Promise<StoreWallpaper[]> {
+  return apiCall('list_store_wallpapers', { params });
+}
+
+export async function getStoreWallpaper(id: string): Promise<StoreWallpaper> {
+  return apiCall('get_store_wallpaper', { id });
+}
+
+/** Download and install a store wallpaper. Returns the local path. */
+export async function installStoreWallpaper(id: string): Promise<string> {
+  return apiCall('install_store_wallpaper', { id });
+}
+
+export async function isStoreWallpaperInstalled(id: string): Promise<boolean> {
+  return apiCall('is_store_wallpaper_installed', { id });
+}
+
+/** Publish a locally-created wallpaper to the community store. Returns the store ID. */
+export async function publishToStore(
+  wallpaperPath: string,
+  authorName: string,
+  authorId: string,
+): Promise<string> {
+  return apiCall('publish_to_store', { wallpaperPath, authorName, authorId });
+}
+
+// ============================================================================
+// Wallpaper Engine Conversion
+// ============================================================================
+
+export interface ConversionResult {
+  /** Absolute path to the new Mural wallpaper directory. */
+  path: string;
+  /** Non-fatal warnings about skipped assets or unsupported features. */
+  warnings: string[];
+}
+
+/**
+ * Convert a downloaded Wallpaper Engine workshop directory to a Mural native
+ * wallpaper.  Supports video, web, and scene types.
+ *
+ * @param wallpaperPath - Absolute path to the WE wallpaper directory containing project.json
+ */
+export async function convertWorkshopWallpaper(wallpaperPath: string): Promise<ConversionResult> {
+  return apiCall('convert_workshop_wallpaper', { wallpaperPath });
 }

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use directories::BaseDirs;
 
-pub use steamcmd_rs::{SteamCmd, Backend, PodmanConfig};
+pub use steamcmd_rs::SteamCmd;
 
 const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
 
@@ -141,7 +141,7 @@ impl SteamSession {
         log::info!("Initializing SteamCMD session (podman: {})...", self.use_podman);
 
         // Create SteamCMD instance with appropriate backend
-        let mut steam = if self.use_podman {
+        let steam = if self.use_podman {
             log::info!("Using Podman backend for SteamCMD");
             match SteamCmd::with_podman(None).await {
                 Ok(steam) => steam,
@@ -458,22 +458,6 @@ impl SteamSession {
                 .join(&app_id)
                 .join(workshop_id),
         ]
-    }
-
-    /// Get the workshop content path for a given workshop ID (SteamCMD location)
-    fn get_workshop_path(&self, workshop_id: &str) -> PathBuf {
-        // SteamCMD downloads to ~/.steam/steamcmd/steamapps/workshop/content/<app_id>/<workshop_id>
-        let base = BaseDirs::new()
-            .map(|d| d.home_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("/home"));
-
-        base.join(".steam")
-            .join("steamcmd")
-            .join("steamapps")
-            .join("workshop")
-            .join("content")
-            .join(WALLPAPER_ENGINE_APP_ID.to_string())
-            .join(workshop_id)
     }
 
     /// List all downloaded workshop items

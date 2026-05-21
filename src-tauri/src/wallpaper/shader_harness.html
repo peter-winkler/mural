@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html><head>
+  <meta charset="UTF-8">
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+(function () {
+  "use strict";
+
+  var canvas = document.getElementById("c");
+  var gl = canvas.getContext("webgl2");
+  if (!gl) {
+    // Fallback to WebGL1 for older environments
+    gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+    if (!gl) {
+      document.body.innerHTML = "<div style=\"color:#f66;font-family:monospace;padding:1em\">WebGL not available</div>";
+      return;
+    }
+  }
+  var isWebGL2 = (typeof WebGL2RenderingContext !== "undefined") && (gl instanceof WebGL2RenderingContext);
+
+  // ── Shaders ──────────────────────────────────────────────────────────────────
+
+  var VERT = isWebGL2 ? [
+    "#version 300 es",
+    "in vec2 aPos;",
+    "void main() { gl_Position = vec4(aPos, 0.0, 1.0); }"
+  ].join("\n") : [
+    "attribute vec2 aPos;",
+    "void main() { gl_Position = vec4(aPos, 0.0, 1.0); }"
+  ].join("\n");
+
+  var FRAG_PREFIX = isWebGL2 ? [
+    "#version 300 es",
+    "precision highp float;",
+    "precision highp int;",
+    "out vec4 fragColor;",
+    "#define gl_FragColor fragColor",
+    "#define texture2D texture",
+    "#define textureCube texture",
+    "#define texture2DLod textureLod",
+    "#define textureCubeLod textureLod",
+    "#define gl_FragDepthEXT gl_FragDepth",
+    ""
+  ].join("\n") : [
+    "precision highp float;",
+    ""
+  ].join("\n");
+
+  var FRAG = [
+    FRAG_PREFIX,
+    "// Standard Mural uniforms",
+    "uniform float iTime;",
+    "uniform vec2  iResolution;",
+    "uniform vec2  iMouse;",
+    "",
+    "// Audio uniforms (zero until audio reactivity is enabled)",
+    "uniform float iAudioBass;",
+    "uniform float iAudioMid;",
+    "uniform float iAudioHigh;",
+    "uniform float iAudioAmplitude;",
+    "uniform float iAudioBands[32];",
+    "",
+    "// Property uniforms (generated from mural.json)",
+    "{{UNIFORM_DECLARATIONS}}",
+    "",
+    "// ── User shader ──────────────────────────────────────────────────────────",
+    "{{SHADER_SOURCE}}"
+  ].join("\n");
+
+  // ── Compile & link ───────────────────────────────────────────────────────────
+
+  function compile(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error("[mural] shader compile error:\n" + gl.getShaderInfoLog(s));
+      console.error("[mural] shader source:\n" + src);
+      return null;
+    }
+    return s;
+  }
+
+  var vs = compile(gl.VERTEX_SHADER, VERT);
+  var fs = compile(gl.FRAGMENT_SHADER, FRAG);
+  if (!vs || !fs) { document.body.style.background = "#200"; return; }
+
+  var prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    console.error("[mural] link error: " + gl.getProgramInfoLog(prog));
+    document.body.style.background = "#020";
+    return;
+  }
+  gl.useProgram(prog);
+
+  // ── Fullscreen quad ───────────────────────────────────────────────────────────
+
+  // VAO is required in WebGL2 core; optional in WebGL1 (via extension)
+  var vao = isWebGL2 ? gl.createVertexArray() : null;
+  if (vao) gl.bindVertexArray(vao);
+  var buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  var aPos = gl.getAttribLocation(prog, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+  if (vao) gl.bindVertexArray(null);
+
+  // ── Standard uniform locations ─────────────────────────────────────────────────
+
+  var uTime = gl.getUniformLocation(prog, "iTime");
+  var uRes  = gl.getUniformLocation(prog, "iResolution");
+  var uMou  = gl.getUniformLocation(prog, "iMouse");
+  var uBass = gl.getUniformLocation(prog, "iAudioBass");
+  var uMid  = gl.getUniformLocation(prog, "iAudioMid");
+  var uHigh = gl.getUniformLocation(prog, "iAudioHigh");
+  var uAmp  = gl.getUniformLocation(prog, "iAudioAmplitude");
+
+  // ── Property uniform descriptors (generated) ──────────────────────────────────
+
+  var _propUniforms = {{PROPERTY_UNIFORM_MAP}};
+
+  // ── Resize ────────────────────────────────────────────────────────────────────
+
+  function resize() {
+    var w = canvas.clientWidth  || window.innerWidth  || document.documentElement.clientWidth  || 1280;
+    var h = canvas.clientHeight || window.innerHeight || document.documentElement.clientHeight || 720;
+    canvas.width  = w;
+    canvas.height = h;
+    gl.viewport(0, 0, w, h);
+    gl.uniform2f(uRes, w, h);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // ── Mouse ─────────────────────────────────────────────────────────────────────
+
+  var mx = 0, my = 0;       // raw target (updated on every mousemove event)
+  var smx = 0, smy = 0;     // smoothed position sent to the shader each frame
+  window.addEventListener("mousemove", function (e) { mx = e.clientX; my = e.clientY; });
+
+  // ── window.MuralConfig ────────────────────────────────────────────────────────
+
+  var _propVals = {{PROPERTY_VALUES_JSON}};
+  var _listeners = {};
+
+  window.MuralConfig = {
+    properties: _propVals,
+    onPropertyChange: function (name, cb) {
+      (_listeners[name] = _listeners[name] || []).push(cb);
+      return function () {
+        _listeners[name] = (_listeners[name] || []).filter(function (f) { return f !== cb; });
+      };
+    }
+  };
+
+  // ── window.MuralAudio ─────────────────────────────────────────────────────────
+
+  window.MuralAudio = {
+    enabled: false,
+    bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0,
+    bands: new Float32Array(32)
+  };
+
+  // Accept audio pushes from the creator preview (parent window postMessage).
+  window.addEventListener("message", function (e) {
+    var d = e.data;
+    if (!d || d.type !== "mural-audio") return;
+    window.MuralAudio.enabled   = true;
+    window.MuralAudio.bass      = d.bass      || 0;
+    window.MuralAudio.mid       = d.mid       || 0;
+    window.MuralAudio.high      = d.high      || 0;
+    window.MuralAudio.amplitude = d.amplitude || 0;
+    if (d.bands && d.bands.length) {
+      for (var i = 0; i < d.bands.length && i < 32; i++) {
+        window.MuralAudio.bands[i] = d.bands[i];
+      }
+    }
+  });
+
+  // ── Property uniform helpers ───────────────────────────────────────────────────
+
+  function hexToRgb(hex) {
+    var s = hex.replace("#", "");
+    return [parseInt(s.slice(0,2),16)/255, parseInt(s.slice(2,4),16)/255, parseInt(s.slice(4,6),16)/255];
+  }
+
+  function applyPropUniform(name, value) {
+    var info = _propUniforms[name];
+    if (!info || !info.loc) return;
+    if (info.type === "vec3") {
+      var c = hexToRgb(String(value));
+      gl.uniform3f(info.loc, c[0], c[1], c[2]);
+    } else if (info.type === "float") {
+      gl.uniform1f(info.loc, typeof value === "boolean" ? (value ? 1.0 : 0.0) : +value);
+    } else if (info.type === "int") {
+      var idx = info.options ? info.options.indexOf(String(value)) : +value;
+      gl.uniform1i(info.loc, idx >= 0 ? idx : 0);
+    }
+  }
+
+  for (var k in _propVals) applyPropUniform(k, _propVals[k]);
+
+  // Called by mural-runtime over IPC to update a property live.
+  window.__muralSetProperty = function (name, value) {
+    _propVals[name] = value;
+    window.MuralConfig.properties[name] = value;
+    applyPropUniform(name, value);
+    (_listeners[name] || []).forEach(function (f) { f(value); });
+  };
+
+  // ── Render loop ───────────────────────────────────────────────────────────────
+
+  var t0 = null, tPrev = null;
+  // Smoothed audio values — interpolated each frame to bridge the ~30 Hz IPC update rate.
+  var sBass = 0, sMid = 0, sHigh = 0, sAmp = 0;
+
+  function frame() {
+    var now = performance.now();
+    if (t0 === null) { t0 = now; smx = mx; smy = my; }
+    var t  = (now - t0) / 1000.0;
+    var dt = tPrev !== null ? (now - tPrev) / 1000.0 : 0.016;
+    tPrev = now;
+    gl.uniform1f(uTime, t);
+    // Re-read canvas dimensions each frame — srcdoc iframes may have zero
+    // dimensions when resize() first runs, before layout is complete.
+    gl.uniform2f(uRes, canvas.width || window.innerWidth, canvas.height || window.innerHeight);
+    // Exponential smoothing: ~80ms time-constant gives smooth, responsive follow
+    var alpha = 1.0 - Math.exp(-dt / 0.08);
+    smx += (mx - smx) * alpha;
+    smy += (my - smy) * alpha;
+    gl.uniform2f(uMou, smx, smy);
+    if (window.MuralAudio.enabled) {
+      // Asymmetric envelope: fast attack (30ms), slow decay (300ms).
+      // Beats punch through immediately; lines drift back smoothly between hits.
+      var aAtk = 1.0 - Math.exp(-dt / 0.03);  // 30ms attack
+      var aRel = 1.0 - Math.exp(-dt / 0.30);  // 300ms release
+      function envFollow(cur, tgt) {
+        return cur + (tgt > cur ? aAtk : aRel) * (tgt - cur);
+      }
+      sBass = envFollow(sBass, window.MuralAudio.bass);
+      sMid  = envFollow(sMid,  window.MuralAudio.mid);
+      sHigh = envFollow(sHigh, window.MuralAudio.high);
+      sAmp  = envFollow(sAmp,  window.MuralAudio.amplitude);
+      gl.uniform1f(uBass, sBass);
+      gl.uniform1f(uMid,  sMid);
+      gl.uniform1f(uHigh, sHigh);
+      gl.uniform1f(uAmp,  sAmp);
+    }
+    if (vao) gl.bindVertexArray(vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (vao) gl.bindVertexArray(null);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}());
+</script>
+</body>
+</html>

@@ -19,12 +19,14 @@ import {
   toggleFavorite,
   listLibrary,
   getWallpaperPath,
+  initPreviewServerPort,
   type AuthStatus,
 } from "./types/tauri";
 
 // Views
 import { WorkshopView } from "@/components/workshop";
 import { LibraryView } from "@/components/library";
+import { CreatorView } from "@/components/creator";
 import { SettingsView } from "@/components/settings";
 import { DevLogsView } from "@/components/dev-logs";
 
@@ -73,6 +75,10 @@ function App() {
   }, []);
 
   // Check system status on mount
+  useEffect(() => {
+    initPreviewServerPort().catch(() => {});
+  }, []);
+
   useEffect(() => {
     const checkStatus = async () => {
       try {
@@ -345,21 +351,8 @@ function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [toggleSidebar, currentWallpaper, isPlaying, handlePause, handlePlay, handleRandom]);
 
-  // Render current view
-  const renderView = () => {
-    switch (currentView) {
-      case "workshop":
-        return <WorkshopView />;
-      case "library":
-        return <LibraryView isActive={currentView === "library"} />;
-      case "settings":
-        return <SettingsView />;
-      case "dev-logs":
-        return <DevLogsView />;
-      default:
-        return <WorkshopView />;
-    }
-  };
+  // All views are rendered simultaneously and toggled via display
+  // to preserve state (scroll position, filters, etc.) across navigation
 
   // Loading state
   if (!statusChecked) {
@@ -407,9 +400,40 @@ function App() {
           </div>
         )}
 
-        {/* Main Content */}
-        <div className="h-full overflow-y-auto">
-          {renderView()}
+        {/* Main Content - all views stay mounted to preserve state */}
+        <div style={{ display: currentView === "workshop" ? "contents" : "none" }}>
+          <div className="h-full overflow-y-auto">
+            <WorkshopView />
+          </div>
+        </div>
+        <div style={{ display: currentView === "library" ? "contents" : "none" }}>
+          <div className="h-full overflow-y-auto">
+            <LibraryView isActive={currentView === "library"} />
+          </div>
+        </div>
+        <div style={{ display: currentView === "creator" ? "contents" : "none" }}>
+          <div className="h-full overflow-hidden">
+            <CreatorView
+              isActive={currentView === "creator"}
+              onPlayWallpaper={async (path) => {
+                try {
+                  await startWallpaper(path);
+                } catch (err) {
+                  console.error("Failed to start creator wallpaper:", err);
+                }
+              }}
+            />
+          </div>
+        </div>
+        <div style={{ display: currentView === "settings" ? "contents" : "none" }}>
+          <div className="h-full overflow-y-auto">
+            <SettingsView />
+          </div>
+        </div>
+        <div style={{ display: currentView === "dev-logs" ? "contents" : "none" }}>
+          <div className="h-full overflow-y-auto">
+            <DevLogsView />
+          </div>
         </div>
       </AppShell>
 

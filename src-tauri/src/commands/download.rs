@@ -68,11 +68,6 @@ fn parse_project_json(wallpaper_path: &Path) -> Option<WallpaperInfo> {
     })
 }
 
-/// Parse project.json to get dependency workshop ID if present
-fn get_wallpaper_dependency(wallpaper_path: &Path) -> Option<String> {
-    parse_project_json(wallpaper_path).and_then(|info| info.dependency)
-}
-
 #[tauri::command]
 pub async fn download_wallpaper(
     workshop_id: String,
@@ -185,6 +180,8 @@ pub async fn download_wallpaper(
                         .as_ref()
                         .map(|i| i.tags.clone())
                         .unwrap_or_default(),
+                    source: "steam_workshop".to_string(),
+                    mural_version: None,
                 };
 
                 match state.db.add_wallpaper(new_wallpaper).await {

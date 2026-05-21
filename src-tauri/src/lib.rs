@@ -1,17 +1,29 @@
+mod audio;
 mod commands;
 mod library;
 mod logging;
+mod preview_server;
 mod steam;
 mod system;
-mod wallpaper;
+pub mod wallpaper;
 
 #[cfg(feature = "http-bridge")]
 mod http_bridge;
 
+use audio::AudioManager;
 use library::LibraryDatabase;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Port of the in-process video preview HTTP server. Set once at startup.
+pub static PREVIEW_SERVER_PORT: once_cell::sync::OnceCell<u16> = once_cell::sync::OnceCell::new();
+
+/// Return the port the preview file server is listening on.
+#[tauri::command]
+fn get_preview_server_port() -> u16 {
+    PREVIEW_SERVER_PORT.get().copied().unwrap_or(0)
+}
 use steam::api::get_api_key_from_keyring;
 use steam::{SteamSession, WorkshopClient};
 use system::TrayManager;
@@ -46,6 +58,7 @@ pub struct AppState {
     pub wallpaper_manager: Arc<WallpaperManager>,
     pub db: Arc<LibraryDatabase>,
     pub download_progress: Arc<RwLock<HashMap<String, DownloadProgress>>>,
+    pub audio_manager: Arc<AudioManager>,
 }
 
 impl AppState {
@@ -109,6 +122,7 @@ fn run_http_bridge_only() {
         wallpaper_manager,
         db: Arc::new(db),
         download_progress: Arc::new(RwLock::new(HashMap::new())),
+        audio_manager: Arc::new(AudioManager::new()),
     });
 
     rt.block_on(async {
@@ -131,6 +145,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // Setup system tray
             TrayManager::setup_tray(&app.handle())?;
@@ -176,9 +191,50 @@ pub fn run() {
                 wallpaper_manager,
                 db: Arc::new(db),
                 download_progress: Arc::new(RwLock::new(HashMap::new())),
+                audio_manager: Arc::new(AudioManager::new()),
             };
 
             app.manage(state.clone());
+
+            // Auto-resume audio capture if it was running when the app last closed.
+            {
+                let cfg = state.wallpaper_manager.get_config();
+                if cfg.capture_audio {
+                    if let Err(e) = state.audio_manager.start(cfg.capture_device) {
+                        log::warn!("Failed to auto-start audio capture: {}", e);
+                    }
+                }
+            }
+
+            // Start in-process video preview HTTP server (used by creator preview panel).
+            // Also serves the embedded frontend at / — this sidesteps webkit2gtk's
+            // broken tauri:// custom URI scheme handler under some desktop launchers.
+            let port = tauri::async_runtime::block_on(preview_server::start());
+            let _ = PREVIEW_SERVER_PORT.set(port);
+
+            // Navigate the main window to the HTTP frontend instead of tauri://localhost.
+            if let Some(window) = app.get_webview_window("main") {
+                let url = format!("http://127.0.0.1:{port}/");
+                if let Ok(parsed) = url.parse::<tauri::Url>() {
+                    let _ = window.navigate(parsed);
+                }
+            }
+
+            // Spawn background task: keep the detected mural-runtime socket up to date
+            // for property updates and reload commands. Runs at 2-second intervals.
+            {
+                let wm = Arc::clone(&state.wallpaper_manager);
+                tauri::async_runtime::spawn(async move {
+                    let interval = tokio::time::Duration::from_secs(2);
+                    loop {
+                        tokio::time::sleep(interval).await;
+                        // Only re-detect when we don't already own a runtime.
+                        if !wm.is_using_native_runtime() {
+                            let _ = wm.detect_running_wallpaper();
+                        }
+                    }
+                });
+            }
 
             // Start HTTP bridge server in development mode
             #[cfg(all(debug_assertions, feature = "http-bridge"))]
@@ -232,6 +288,7 @@ pub fn run() {
             commands::detect_running_wallpaper,
             commands::update_wallpaper_config,
             commands::get_wallpaper_config,
+            commands::get_available_monitors,
             // Preview
             commands::start_preview,
             commands::stop_preview,
@@ -241,8 +298,16 @@ pub fn run() {
             commands::clear_wallpaper_warnings,
             // Service mode check
             commands::is_using_service,
+            // Native Mural wallpapers
+            commands::get_wallpaper_kind,
+            commands::get_native_wallpaper_manifest,
+            commands::get_native_wallpaper_properties,
+            commands::set_wallpaper_property,
+            commands::reload_wallpaper,
+            commands::is_using_native_runtime,
             // Library
             commands::refresh_library_author_names,
+            commands::refresh_library_previews,
             commands::add_to_library,
             commands::get_library_wallpaper,
             commands::get_library_wallpaper_by_workshop_id,
@@ -277,30 +342,42 @@ pub fn run() {
             commands::get_logs_since,
             commands::clear_logs,
             commands::get_log_count,
+            // Audio Reactivity
+            commands::start_audio_capture,
+            commands::stop_audio_capture,
+            commands::is_audio_capturing,
+            commands::get_audio_state,
+            commands::list_audio_devices,
+            // Creator
+            commands::create_wallpaper,
+            commands::list_creator_wallpapers,
+            commands::get_creator_wallpaper,
+            commands::read_creator_file,
+            commands::write_creator_file,
+            commands::save_creator_manifest,
+            commands::delete_creator_wallpaper,
+            commands::get_creator_wallpaper_kind,
+            commands::add_scene_layer,
+            commands::remove_scene_layer,
+            commands::reorder_scene_layers,
+            commands::import_creator_file,
+            commands::generate_preview_html,
+            commands::convert_workshop_wallpaper,
+            get_preview_server_port,
+            // Community Store
+            commands::list_store_wallpapers,
+            commands::get_store_wallpaper,
+            commands::install_store_wallpaper,
+            commands::is_store_wallpaper_installed,
+            commands::publish_to_store,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let app_handle = window.app_handle();
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    let steam_session = state.steam_session.clone();
-                    log::info!("Window closing requested...");
-
-                    // For podman backend, keep the container running for faster startup next time.
-                    // For native backend, we still need to close properly to save credentials.
-                    if steam_session.is_podman() {
-                        // Just exit immediately - container stays running for reuse
-                        log::info!("Podman backend: keeping container running for reuse");
-                        std::process::exit(0);
-                    }
-
-                    // Native backend: need to close gracefully
-                    api.prevent_close();
-                    tauri::async_runtime::spawn(async move {
-                        steam_session.close().await;
-                        log::info!("Steam session closed successfully");
-                        std::process::exit(0);
-                    });
-                }
+                // Hide to tray instead of exiting — keeps audio capture, the audio push
+                // loop, and any running wallpaper alive while the UI is not visible.
+                // The user can quit via the tray "Quit" item when they actually want to exit.
+                api.prevent_close();
+                let _ = window.hide();
             }
         })
         .run(tauri::generate_context!())

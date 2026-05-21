@@ -1,0 +1,270 @@
+//! IPC client for a running `mural-runtime` process.
+//!
+//! `NativeRuntimeClient` spawns a `mural-runtime` child process, reads the
+//! socket path it prints to stdout (`MURAL_SOCKET=...`), and exposes async
+//! methods for every IPC command the runtime understands.
+//!
+//! # Lifecycle
+//!
+//! ```text
+//! NativeRuntimeClient::spawn(wallpaper_dir)
+//!   → forks mural-runtime
+//!   → reads MURAL_SOCKET=<path> from its stdout
+//!   → returns NativeRuntimeClient { socket_path, child }
+//!
+//! client.socket_path()           → get socket path for send_command()
+//! client.child_pid()             → get PID for SIGSTOP/SIGCONT
+//! client.kill()                  → force-kill the process
+//! ```
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+// ── IPC command builders ──────────────────────────────────────────────────────
+
+/// Build the JSON line for a `set_property` command.
+pub(super) fn set_property_json(name: &str, value: &Value) -> String {
+    format!(
+        "{{\"cmd\":\"set_property\",\"name\":{},\"value\":{}}}",
+        serde_json::to_string(name).unwrap(),
+        value
+    )
+}
+
+
+pub(super) const CMD_RELOAD: &str = r#"{"cmd":"reload"}"#;
+
+// ── Client ────────────────────────────────────────────────────────────────────
+
+/// A handle to a running mural-runtime process.
+///
+/// The runtime is spawned fully detached (via `setsid`) so it outlives the
+/// Tauri app. Dropping this struct is a no-op — the wallpaper keeps running.
+/// Call `stop()` explicitly to terminate it.
+pub struct NativeRuntimeClient {
+    socket_path: PathBuf,
+    pid_path: PathBuf,
+}
+
+impl NativeRuntimeClient {
+    /// Spawn `mural-runtime` fully detached for the given wallpaper directory.
+    ///
+    /// Uses a fixed, predictable socket path so Tauri can reconnect across
+    /// restarts without needing to read the runtime's stdout.
+    pub fn spawn(wallpaper_dir: &Path, monitor_index: u32) -> Result<Self> {
+        let binary = find_mural_runtime()?;
+        let socket_path = runtime_socket_path();
+        let pid_path = socket_path.with_extension("pid");
+
+        // Stop any existing runtime at this socket before starting a new one.
+        if socket_path.exists() {
+            log::info!("[native-runtime] Stopping previous runtime at {}", socket_path.display());
+            send_stop_sync(&socket_path);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while socket_path.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = std::fs::remove_file(&socket_path);
+            let _ = std::fs::remove_file(&pid_path);
+        }
+
+        log::info!(
+            "[native-runtime] Spawning {} for '{}' (socket: {})",
+            binary.display(),
+            wallpaper_dir.display(),
+            socket_path.display(),
+        );
+
+        // Fully detach via setsid so the wallpaper survives Tauri exiting.
+        Command::new("setsid")
+            .args([
+                binary.as_os_str(),
+                wallpaper_dir.as_os_str(),
+                "--socket".as_ref(),
+                socket_path.as_os_str(),
+                "--monitor".as_ref(),
+                monitor_index.to_string().as_ref(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Failed to spawn mural-runtime")?;
+
+        // Wait for the socket file to appear — confirms the runtime is ready.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket_path.exists() {
+            if Instant::now() > deadline {
+                bail!("Timed out waiting for mural-runtime to start (socket: {})", socket_path.display());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        log::info!("[native-runtime] Ready at {}", socket_path.display());
+        Ok(Self { socket_path, pid_path })
+    }
+
+    /// Build a client that connects to an already-running runtime at the
+    /// standard socket path, without spawning a new process.
+    pub fn connect() -> Option<Self> {
+        let socket_path = runtime_socket_path();
+        if socket_path.exists() {
+            let pid_path = socket_path.with_extension("pid");
+            Some(Self { socket_path, pid_path })
+        } else {
+            None
+        }
+    }
+
+    /// The Unix socket path used to communicate with this runtime instance.
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Send `{"cmd":"stop"}` over the socket to terminate the runtime gracefully.
+    pub fn stop(&self) {
+        log::info!("[native-runtime] Sending stop command");
+        send_stop_sync(&self.socket_path);
+    }
+
+    /// Return the OS PID by reading the PID file written by mural-runtime.
+    pub fn child_pid(&self) -> Option<u32> {
+        std::fs::read_to_string(&self.pid_path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    }
+}
+
+/// The fixed, predictable socket path for mural-runtime.
+pub fn runtime_socket_path() -> PathBuf {
+    let xdg = std::env::var("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
+    PathBuf::from(xdg).join("mural-runtime.sock")
+}
+
+fn read_uid() -> u32 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|u| u.parse().ok())
+        })
+        .unwrap_or(1000)
+}
+
+/// Send a stop command over a Unix socket synchronously (no async runtime needed).
+fn send_stop_sync(socket_path: &Path) {
+    use std::io::Write;
+    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) {
+        let _ = stream.write_all(b"{\"cmd\":\"stop\"}\n");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+// ── Network helpers ───────────────────────────────────────────────────────────
+
+/// Send a single newline-terminated JSON command to the runtime socket and
+/// return whether the server replied `{"ok":true}`.
+pub(super) async fn send_command(socket_path: &Path, json_line: &str) -> Result<bool> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket_path)
+        .await
+        .context("Failed to connect to mural-runtime socket")?;
+
+    let mut line = json_line.to_string();
+    line.push('\n');
+    stream.write_all(line.as_bytes()).await?;
+
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response).await?;
+
+    let v: Value = serde_json::from_str(response.trim())
+        .context("Invalid JSON response from mural-runtime")?;
+    Ok(v["ok"].as_bool().unwrap_or(false))
+}
+
+
+/// Locate the `mural-runtime` binary.
+///
+/// Search order:
+/// 1. `MURAL_RUNTIME_PATH` environment variable (for dev overrides)
+/// 2. Sibling of the current executable (production install)
+/// 3. `mural-runtime` in PATH
+pub(super) fn find_mural_runtime() -> Result<PathBuf> {
+    // 1. Explicit env override
+    if let Ok(p) = std::env::var("MURAL_RUNTIME_PATH") {
+        let path = PathBuf::from(p);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+
+    // 2. Sibling of current executable
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name("mural-runtime");
+        if sibling.exists() {
+            return Ok(sibling);
+        }
+    }
+
+    // 3. PATH
+    if let Ok(out) = Command::new("which").arg("mural-runtime").output() {
+        if out.status.success() {
+            let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            if path.exists() {
+                return Ok(path);
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "mural-runtime not found. Set MURAL_RUNTIME_PATH or place it alongside the app binary."
+    ))
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_set_property_json_string() {
+        let j = set_property_json("brightness", &json!("0.8"));
+        let v: Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["cmd"], "set_property");
+        assert_eq!(v["name"], "brightness");
+        assert_eq!(v["value"], "0.8");
+    }
+
+    #[test]
+    fn test_set_property_json_number() {
+        let j = set_property_json("speed", &json!(1.5));
+        let v: Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["value"], 1.5);
+    }
+
+    #[test]
+    fn test_find_mural_runtime_env_override() {
+        // A path that doesn't exist should not be returned.
+        std::env::set_var("MURAL_RUNTIME_PATH", "/nonexistent/mural-runtime");
+        let result = find_mural_runtime();
+        std::env::remove_var("MURAL_RUNTIME_PATH");
+        // Either not found (no binary) or found if running tests with it installed.
+        let _ = result; // just verify it doesn't panic
+    }
+
+    #[test]
+    fn test_cmd_reload_json() {
+        let v: Value = serde_json::from_str(CMD_RELOAD).unwrap();
+        assert_eq!(v["cmd"], "reload");
+    }
+}

@@ -1,0 +1,72 @@
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MoreVertical, Trash2, Play } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { type CreatorWallpaper } from "@/types/tauri";
+import { wallpaperTypeIcon } from "./utils";
+
+interface WallpaperListItemProps {
+  wallpaper: CreatorWallpaper;
+  isSelected: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+  onPlay: () => void;
+}
+
+export function WallpaperListItem({
+  wallpaper,
+  isSelected,
+  onSelect,
+  onDelete,
+  onPlay,
+}: WallpaperListItemProps) {
+  return (
+    <div
+      className={cn(
+        "group flex items-center gap-2 rounded-md px-2 py-1.5 cursor-pointer transition-colors",
+        isSelected
+          ? "bg-accent/15 text-accent"
+          : "hover:bg-surface-hover text-foreground-secondary hover:text-foreground"
+      )}
+      onClick={onSelect}
+    >
+      {wallpaperTypeIcon(wallpaper.manifest.type)}
+      <span className="flex-1 truncate text-sm">{wallpaper.manifest.title}</span>
+      <div
+        className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-6"
+          title="Set as wallpaper"
+          onClick={onPlay}
+        >
+          <Play className="size-3" />
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" className="size-6">
+              <MoreVertical className="size-3" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              className="text-destructive focus:text-destructive"
+              onClick={onDelete}
+            >
+              <Trash2 className="mr-2 size-4" />
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </div>
+  );
+}

@@ -17,6 +17,7 @@ interface HeaderProps {
 const viewTitles: Record<View, string> = {
   workshop: "Workshop",
   library: "Library",
+  creator: "Creator",
   settings: "Settings",
   "dev-logs": "Dev Logs",
 };

@@ -59,6 +59,34 @@ impl SystemService {
         Ok(app_config_dir.join("settings.json"))
     }
 
+    /// Locate the mural-runtime binary for embedding in the service wrapper.
+    fn find_mural_runtime() -> Option<PathBuf> {
+        // 1. Explicit env override (dev)
+        if let Ok(p) = std::env::var("MURAL_RUNTIME_PATH") {
+            let path = PathBuf::from(p);
+            if path.exists() {
+                return Some(path);
+            }
+        }
+        // 2. Sibling of current executable (production install)
+        if let Ok(exe) = std::env::current_exe() {
+            let sibling = exe.with_file_name("mural-runtime");
+            if sibling.exists() {
+                return Some(sibling);
+            }
+        }
+        // 3. PATH
+        if let Ok(out) = Command::new("which").arg("mural-runtime").output() {
+            if out.status.success() {
+                let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                if path.exists() {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
     /// Create the systemd service file for linux-wallpaperengine
     pub fn install_service(linux_wallpaperengine_path: &str) -> Result<()> {
         let service_path = Self::get_service_path()?;
@@ -70,16 +98,21 @@ impl SystemService {
             fs::create_dir_all(parent)?;
         }
 
+        let mural_runtime_path = Self::find_mural_runtime()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "mural-runtime".to_string()); // fallback: PATH lookup at runtime
+
         // Create a wrapper script that reads the wallpaper and settings from config
         let wrapper_script_path = config_path.parent().unwrap().join("start-wallpaper.sh");
         let wrapper_content = format!(
             r#"#!/bin/bash
-# Wallpaper Engine Browser - Wrapper Script
+# Mural - Wallpaper Wrapper Script
 # This script is managed by the app - do not edit manually
 
 WALLPAPER_CONFIG="{config_file}"
 SETTINGS_FILE="{settings_file}"
 LWE_PATH="{lwe_path}"
+MURAL_RUNTIME_PATH="{mural_runtime_path}"
 
 # Read wallpaper path
 if [ ! -f "$WALLPAPER_CONFIG" ]; then
@@ -93,23 +126,52 @@ if [ -z "$WALLPAPER" ]; then
     exit 1
 fi
 
+# ── Mural native wallpaper (mural-runtime) ────────────────────────────────────
+if [ -f "$WALLPAPER/mural.json" ]; then
+    if [ ! -x "$MURAL_RUNTIME_PATH" ]; then
+        echo "mural-runtime not found at $MURAL_RUNTIME_PATH" >&2
+        exit 1
+    fi
+
+    # Derive monitor index (0-based) from the monitor name stored in settings
+    MONITOR_INDEX=0
+    if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
+        MONITOR_NAME=$(jq -r '.monitor // empty' "$SETTINGS_FILE" 2>/dev/null)
+        if [ -n "$MONITOR_NAME" ] && [ "$MONITOR_NAME" != "null" ]; then
+            IDX=$(xrandr --listmonitors 2>/dev/null | grep -E '^\s*[0-9]+:' | \
+                awk -v name="$MONITOR_NAME" '{{if ($NF == name) print NR-1}}')
+            MONITOR_INDEX=${{IDX:-0}}
+        fi
+    fi
+
+    echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER --monitor $MONITOR_INDEX"
+    exec "$MURAL_RUNTIME_PATH" "$WALLPAPER" --monitor "$MONITOR_INDEX"
+fi
+
+# ── linux-wallpaperengine (lwe) ───────────────────────────────────────────────
 # Read settings from JSON (using jq if available, otherwise use defaults)
 FPS=30
 VOLUME=50
 AUDIO_ENABLED=true
 MOUSE_ENABLED=true
+MONITOR=""
 
 if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
     FPS=$(jq -r '.fps // 30' "$SETTINGS_FILE" 2>/dev/null || echo 30)
     VOLUME=$(jq -r '.volume // 50' "$SETTINGS_FILE" 2>/dev/null || echo 50)
     AUDIO_ENABLED=$(jq -r '.audio_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
     MOUSE_ENABLED=$(jq -r '.mouse_input_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
+    MONITOR=$(jq -r '.monitor // empty' "$SETTINGS_FILE" 2>/dev/null)
 fi
 
-# Detect primary monitor
-MONITOR=$(xrandr --listmonitors 2>/dev/null | grep -E '^\s*[0-9]+:' | head -1 | awk '{{print $NF}}')
+# If no monitor configured or null, detect primary monitor
+if [ -z "$MONITOR" ] || [ "$MONITOR" = "null" ]; then
+    MONITOR=$(xrandr --listmonitors 2>/dev/null | grep -E '^\s*[0-9]+:' | head -1 | awk '{{print $NF}}')
+fi
+
+# Final fallback
 if [ -z "$MONITOR" ]; then
-    MONITOR="DP-2"  # Fallback
+    MONITOR="DP-2"
 fi
 
 # Build command arguments
@@ -130,7 +192,8 @@ exec $LWE_PATH $ARGS
 "#,
             config_file = config_path.display(),
             settings_file = settings_path.display(),
-            lwe_path = linux_wallpaperengine_path
+            lwe_path = linux_wallpaperengine_path,
+            mural_runtime_path = mural_runtime_path,
         );
 
         fs::write(&wrapper_script_path, wrapper_content)?;
@@ -144,8 +207,10 @@ exec $LWE_PATH $ARGS
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
             .unwrap_or_else(|_| String::from("/run/user/1000"));
 
-        // Get Hyprland signature if available
-        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
+        // NOTE: HYPRLAND_INSTANCE_SIGNATURE is intentionally NOT baked in - it's
+        // per-session and changes on every login, so a captured value would be
+        // stale across reboots. The systemd user environment should already have
+        // it (Hyprland's exec-once should call `systemctl --user import-environment`).
 
         let service_content = format!(
             r#"[Unit]
@@ -155,8 +220,13 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecStart={wrapper_script}
-# Don't auto-restart - app controls lifecycle to avoid race conditions
-Restart=no
+# Retry until the compositor's Wayland socket is available. The service starts
+# at login but Hyprland may not have published WAYLAND_DISPLAY yet, causing GTK
+# init to fail on the first attempt(s). Retry every 2s with no rate limit -
+# once the compositor is up, the next attempt succeeds.
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=0
 # Clean shutdown
 ExecStop=/bin/kill -TERM $MAINPID
 TimeoutStopSec=5
@@ -164,14 +234,12 @@ Environment=DISPLAY=:0
 Environment=XDG_SESSION_TYPE=wayland
 Environment=WAYLAND_DISPLAY=wayland-1
 Environment=XDG_RUNTIME_DIR={runtime_dir}
-Environment=HYPRLAND_INSTANCE_SIGNATURE={hyprland_sig}
 
 [Install]
 WantedBy=default.target
 "#,
             wrapper_script = wrapper_script_path.display(),
             runtime_dir = runtime_dir,
-            hyprland_sig = hyprland_sig
         );
 
         fs::write(&service_path, service_content)

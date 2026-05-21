@@ -12,9 +12,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Terminal,
+  Palette,
 } from "lucide-react";
 
-export type View = "workshop" | "library" | "settings" | "dev-logs";
+export type View = "workshop" | "library" | "creator" | "settings" | "dev-logs";
 
 interface SidebarProps {
   activeView: View;
@@ -32,6 +33,7 @@ interface NavItem {
 const navItems: NavItem[] = [
   { id: "workshop", label: "Workshop", icon: <Package className="size-5" /> },
   { id: "library", label: "Library", icon: <Library className="size-5" /> },
+  { id: "creator", label: "Creator", icon: <Palette className="size-5" /> },
   { id: "settings", label: "Settings", icon: <Settings className="size-5" /> },
   { id: "dev-logs", label: "Dev Logs", icon: <Terminal className="size-5" /> },
 ];

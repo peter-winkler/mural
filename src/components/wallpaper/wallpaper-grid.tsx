@@ -20,6 +20,7 @@ interface WallpaperGridProps {
   onUnsubscribe?: (wallpaper: WallpaperData) => void;
   onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
   onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
+  onConvertToMural?: (wallpaper: WallpaperData) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
   emptyState?: React.ReactNode;
@@ -39,6 +40,7 @@ export function WallpaperGrid({
   onUnsubscribe,
   onAddToCollection,
   onOpenInWorkshop,
+  onConvertToMural,
   onLoadMore,
   hasMore = false,
   emptyState,
@@ -96,13 +98,7 @@ export function WallpaperGrid({
         }}
       >
         {wallpapers.map((wallpaper) => (
-          <div
-            key={wallpaper.id}
-            style={{
-              contentVisibility: "auto",
-              containIntrinsicSize: "0 260px", // Approximate card height for off-screen cards
-            }}
-          >
+          <div key={wallpaper.id}>
             <WallpaperCard
               wallpaper={wallpaper}
               collections={collections}
@@ -115,6 +111,7 @@ export function WallpaperGrid({
               onUnsubscribe={onUnsubscribe}
               onAddToCollection={onAddToCollection}
               onOpenInWorkshop={onOpenInWorkshop}
+              onConvertToMural={onConvertToMural}
             />
           </div>
         ))}

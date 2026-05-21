@@ -2,9 +2,15 @@
 
 use crate::library::{Collection, LibraryStats, NewWallpaper, Wallpaper, WallpaperFilter};
 use crate::AppState;
+use directories::BaseDirs;
+use std::path::PathBuf;
 use tauri::State;
 
 use super::CommandResultExt;
+
+fn preview_cache_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|b| b.data_dir().join("mural").join("previews"))
+}
 
 #[tauri::command]
 pub async fn refresh_library_author_names(state: State<'_, AppState>) -> Result<u32, String> {
@@ -186,4 +192,104 @@ pub async fn get_library_stats(state: State<'_, AppState>) -> Result<LibraryStat
         .get_stats()
         .await
         .map_cmd_err("Failed to get stats")
+}
+
+/// Fetch fresh preview images from Steam for all library entries that still
+/// have a CDN URL instead of a local file path, and cache them locally.
+/// Returns the number of entries updated.
+#[tauri::command]
+pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32, String> {
+    log::info!("refresh_library_previews called");
+
+    let cdn_ids = state
+        .db
+        .get_cdn_preview_ids()
+        .await
+        .map_cmd_err("Failed to get CDN preview IDs")?;
+
+    if cdn_ids.is_empty() {
+        log::info!("No CDN previews to refresh");
+        return Ok(0);
+    }
+
+    log::info!("Refreshing previews for {} entries", cdn_ids.len());
+
+    let cache_dir = preview_cache_dir().ok_or("Failed to determine preview cache dir")?;
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_cmd_err("Failed to create preview cache dir")?;
+
+    let mut updated: u32 = 0;
+
+    for chunk in cdn_ids.chunks(50) {
+        let details = match state.workshop_client.get_item_details(chunk).await {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Failed to fetch workshop details for chunk: {}", e);
+                continue;
+            }
+        };
+
+        for item in details {
+            if item.preview_url.is_empty() {
+                continue;
+            }
+
+            let bytes = match state
+                .workshop_client
+                .download_preview_image(&item.preview_url)
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    log::warn!(
+                        "Failed to download preview for {}: {}",
+                        item.publishedfileid,
+                        e
+                    );
+                    continue;
+                }
+            };
+
+            let ext = if item.preview_url.to_lowercase().contains(".gif") {
+                "gif"
+            } else {
+                "jpg"
+            };
+            let local_path = cache_dir.join(format!("{}.{}", item.publishedfileid, ext));
+
+            if let Err(e) = tokio::fs::write(&local_path, &bytes).await {
+                log::warn!(
+                    "Failed to write preview for {}: {}",
+                    item.publishedfileid,
+                    e
+                );
+                continue;
+            }
+
+            match state
+                .db
+                .update_preview_path(
+                    &item.publishedfileid,
+                    &local_path.to_string_lossy(),
+                )
+                .await
+            {
+                Ok(_) => {
+                    updated += 1;
+                    log::debug!("Updated preview for {}", item.publishedfileid);
+                }
+                Err(e) => {
+                    log::warn!(
+                        "Failed to update preview path for {}: {}",
+                        item.publishedfileid,
+                        e
+                    );
+                }
+            }
+        }
+    }
+
+    log::info!("Successfully refreshed {} previews", updated);
+    Ok(updated)
 }

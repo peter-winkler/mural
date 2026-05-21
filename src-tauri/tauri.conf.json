@@ -23,9 +23,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "/home/**/.steam/**",
-          "/home/**/.local/share/Steam/**",
-          "**/.steam/**",
+          "/home/**",
+          "/tmp/**",
           "**"
         ]
       }

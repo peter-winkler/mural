@@ -1,56 +1,73 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <!-- Gradient for the monitor frame -->
+    <!-- Background gradient - deep purple to blue -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#8839ef"/>
+      <stop offset="100%" style="stop-color:#1e66f5"/>
+    </linearGradient>
+    <!-- Frame gradient - subtle metallic -->
     <linearGradient id="frameGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#51576d"/>
-      <stop offset="100%" style="stop-color:#414559"/>
+      <stop offset="0%" style="stop-color:#dce0e8"/>
+      <stop offset="50%" style="stop-color:#bcc0cc"/>
+      <stop offset="100%" style="stop-color:#9ca0b0"/>
     </linearGradient>
-    <!-- Gradient for the screen -->
-    <linearGradient id="screenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#303446"/>
-      <stop offset="100%" style="stop-color:#292c3c"/>
-    </linearGradient>
-    <!-- Accent gradient (mauve) -->
+    <!-- Accent color - warm coral/orange -->
     <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#ca9ee6"/>
-      <stop offset="100%" style="stop-color:#babbf1"/>
+      <stop offset="0%" style="stop-color:#fe640b"/>
+      <stop offset="100%" style="stop-color:#df8e1d"/>
     </linearGradient>
-    <!-- Landscape gradient for wallpaper preview -->
-    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" style="stop-color:#8caaee"/>
-      <stop offset="60%" style="stop-color:#e5c890"/>
-      <stop offset="100%" style="stop-color:#ef9f76"/>
+    <!-- Mountain gradient -->
+    <linearGradient id="mountainGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#7287fd"/>
+      <stop offset="100%" style="stop-color:#5c5f77"/>
     </linearGradient>
   </defs>
 
-  <!-- Monitor outer frame -->
-  <rect x="56" y="48" width="400" height="320" rx="20" ry="20" fill="url(#frameGrad)"/>
+  <!-- Rounded square background -->
+  <rect x="32" y="32" width="448" height="448" rx="64" ry="64" fill="url(#bgGrad)"/>
 
-  <!-- Monitor inner bezel -->
-  <rect x="72" y="64" width="368" height="288" rx="12" ry="12" fill="url(#screenGrad)"/>
+  <!-- Picture frame - outer -->
+  <rect x="72" y="88" width="368" height="296" rx="12" ry="12" fill="url(#frameGrad)"/>
 
-  <!-- Screen/wallpaper area -->
-  <rect x="88" y="80" width="336" height="256" rx="4" ry="4" fill="url(#skyGrad)"/>
+  <!-- Picture frame - inner shadow/depth -->
+  <rect x="88" y="104" width="336" height="264" rx="8" ry="8" fill="#4c4f69"/>
 
-  <!-- Stylized mountains/landscape on screen -->
-  <path d="M88 336 L88 280 L160 220 L220 260 L300 180 L380 240 L424 200 L424 336 Z" fill="#626880" opacity="0.8"/>
-  <path d="M88 336 L88 300 L140 260 L200 290 L280 220 L360 280 L424 240 L424 336 Z" fill="#51576d" opacity="0.9"/>
+  <!-- Canvas/artwork area -->
+  <rect x="96" y="112" width="320" height="248" rx="4" ry="4" fill="#cdd6f4"/>
 
-  <!-- Sun/moon accent -->
-  <circle cx="360" cy="140" r="32" fill="url(#accentGrad)" opacity="0.9"/>
+  <!-- Stylized landscape - sky gradient -->
+  <rect x="96" y="112" width="320" height="160" rx="4" ry="4" fill="#89b4fa"/>
 
-  <!-- Monitor stand neck -->
-  <rect x="216" y="368" width="80" height="48" fill="url(#frameGrad)"/>
+  <!-- Sun -->
+  <circle cx="340" cy="172" r="36" fill="url(#accentGrad)"/>
 
-  <!-- Monitor stand base -->
-  <ellipse cx="256" cy="440" rx="100" ry="24" fill="url(#frameGrad)"/>
+  <!-- Mountains - back layer -->
+  <path d="M96 272 L96 240 L180 180 L240 220 L320 160 L400 200 L416 180 L416 272 Z" fill="url(#mountainGrad)" opacity="0.7"/>
 
-  <!-- Play button overlay (indicates live wallpaper) -->
-  <circle cx="256" cy="208" r="48" fill="#303446" opacity="0.7"/>
-  <path d="M240 184 L240 232 L280 208 Z" fill="url(#accentGrad)"/>
+  <!-- Mountains - front layer -->
+  <path d="M96 360 L96 260 L160 200 L220 250 L300 190 L380 240 L416 210 L416 360 Z" fill="#5c5f77"/>
 
-  <!-- Small animated indicator dots -->
-  <circle cx="380" cy="100" r="6" fill="#a6d189"/>
-  <circle cx="396" cy="100" r="6" fill="#e5c890"/>
-  <circle cx="412" cy="100" r="6" fill="#e78284"/>
+  <!-- Ground/grass hint -->
+  <rect x="96" y="320" width="320" height="40" rx="0" ry="0" fill="#a6e3a1" opacity="0.3"/>
+
+  <!-- Paintbrush - handle -->
+  <rect x="340" y="360" width="120" height="24" rx="4" ry="4" fill="#dc8a78" transform="rotate(-35, 400, 372)"/>
+
+  <!-- Paintbrush - ferrule (metal part) -->
+  <rect x="320" y="360" width="28" height="24" rx="2" ry="2" fill="#9ca0b0" transform="rotate(-35, 400, 372)"/>
+
+  <!-- Paintbrush - bristles -->
+  <path d="M290 385 Q270 395 265 420 Q280 415 295 400 Q310 385 290 385" fill="url(#accentGrad)" transform="rotate(-35, 400, 372)"/>
+
+  <!-- Paint splatter accent 1 -->
+  <circle cx="130" cy="420" r="18" fill="#fe640b" opacity="0.8"/>
+  <circle cx="148" cy="435" r="10" fill="#fe640b" opacity="0.6"/>
+
+  <!-- Paint splatter accent 2 -->
+  <circle cx="200" cy="440" r="14" fill="#8839ef" opacity="0.7"/>
+  <circle cx="218" cy="428" r="8" fill="#8839ef" opacity="0.5"/>
+
+  <!-- Live indicator - pulsing dot -->
+  <circle cx="380" cy="136" r="12" fill="#a6e3a1"/>
+  <circle cx="380" cy="136" r="8" fill="#40a02b"/>
 </svg>

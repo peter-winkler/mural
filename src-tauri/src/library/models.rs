@@ -27,6 +27,15 @@ pub struct Wallpaper {
     #[serde(rename = "tags", serialize_with = "serialize_tags")]
     #[sqlx(rename = "tags")]
     pub tags: String, // JSON array in DB, but serialized as Vec<String> to frontend
+    /// Origin of this wallpaper: "steam_workshop", "mural_created", or "mural_store".
+    #[serde(default = "default_source")]
+    pub source: String,
+    /// Mural format version for native wallpapers; None for Steam Workshop entries.
+    pub mural_version: Option<String>,
+}
+
+fn default_source() -> String {
+    "steam_workshop".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -45,6 +54,10 @@ pub struct NewWallpaper {
     pub file_path: String,
     pub preview_path: Option<String>,
     pub tags: Vec<String>,
+    /// "steam_workshop" | "mural_created" | "mural_store"
+    #[serde(default = "default_source")]
+    pub source: String,
+    pub mural_version: Option<String>,
 }
 
 /// Sort order for library wallpapers
@@ -68,6 +81,9 @@ pub struct WallpaperFilter {
     pub collection_id: Option<i64>,
     #[serde(default)]
     pub sort_by: LibrarySortBy,
+    /// If set, only return wallpapers from this source.
+    /// Values: "steam_workshop", "mural_created", "mural_store"
+    pub source: Option<String>,
 }
 
 impl Default for WallpaperFilter {
@@ -78,6 +94,7 @@ impl Default for WallpaperFilter {
             tags: Vec::new(),
             collection_id: None,
             sort_by: LibrarySortBy::default(),
+            source: None,
         }
     }
 }

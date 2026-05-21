@@ -135,41 +135,10 @@ fn find_theme_css_path(theme_name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Extract a hex color from a CSS property value
-fn extract_color(css: &str, pattern: &str) -> Option<String> {
-    // Try to find the pattern followed by a hex color
-    let re = Regex::new(&format!(r"{}[^#]*#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{3}})", regex::escape(pattern))).ok()?;
-
-    if let Some(caps) = re.captures(css) {
-        if let Some(color) = caps.get(1) {
-            let hex = color.as_str();
-            return Some(format!("#{}", hex));
-        }
-    }
-    None
-}
-
 /// Extract color from a class definition like .accent { color: #xxx; }
 fn extract_class_color(css: &str, class_name: &str) -> Option<String> {
     // Pattern like: .accent {\n  color: #ca9ee6;\n}
     let pattern = format!(r"\.{}\s*\{{\s*color:\s*#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{3}})", regex::escape(class_name));
-    let re = Regex::new(&pattern).ok()?;
-
-    if let Some(caps) = re.captures(css) {
-        if let Some(color) = caps.get(1) {
-            return Some(format!("#{}", color.as_str()));
-        }
-    }
-    None
-}
-
-/// Extract background-color from a selector
-fn extract_background_color(css: &str, selector: &str) -> Option<String> {
-    // Pattern for selector followed by background-color
-    let pattern = format!(
-        r"{}\s*\{{\s*[^}}]*?background-color:\s*#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{3}})",
-        regex::escape(selector)
-    );
     let re = Regex::new(&pattern).ok()?;
 
     if let Some(caps) = re.captures(css) {
@@ -211,9 +180,9 @@ fn darken_color(hex: &str, percent: f32) -> String {
     let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
 
     let factor = 1.0 - percent;
-    let r = (r as f32 * factor) as u8;
-    let g = (g as f32 * factor) as u8;
-    let b = (b as f32 * factor) as u8;
+    let r = (r as f32 * factor).round() as u8;
+    let g = (g as f32 * factor).round() as u8;
+    let b = (b as f32 * factor).round() as u8;
 
     format!("#{:02x}{:02x}{:02x}", r, g, b)
 }
@@ -225,9 +194,9 @@ fn lighten_color(hex: &str, percent: f32) -> String {
     let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
     let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0);
 
-    let r = ((255 - r) as f32 * percent + r as f32) as u8;
-    let g = ((255 - g) as f32 * percent + g as f32) as u8;
-    let b = ((255 - b) as f32 * percent + b as f32) as u8;
+    let r = ((255 - r) as f32 * percent + r as f32).round() as u8;
+    let g = ((255 - g) as f32 * percent + g as f32).round() as u8;
+    let b = ((255 - b) as f32 * percent + b as f32).round() as u8;
 
     format!("#{:02x}{:02x}{:02x}", r, g, b)
 }

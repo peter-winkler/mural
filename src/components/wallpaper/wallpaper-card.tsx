@@ -1,5 +1,5 @@
-import { useState, useCallback, useMemo } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { useState, useCallback, useMemo, useEffect } from "react";
+import { localFileUrl } from "@/types/tauri";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +31,7 @@ import {
   Eye,
   Loader2,
   UserMinus,
+  ArrowRightLeft,
 } from "lucide-react";
 
 export interface WallpaperData {
@@ -65,6 +66,7 @@ interface WallpaperCardProps {
   onUnsubscribe?: (wallpaper: WallpaperData) => void;
   onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
   onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
+  onConvertToMural?: (wallpaper: WallpaperData) => void;
 }
 
 export function WallpaperCard({
@@ -79,6 +81,7 @@ export function WallpaperCard({
   onUnsubscribe,
   onAddToCollection,
   onOpenInWorkshop,
+  onConvertToMural,
 }: WallpaperCardProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -91,12 +94,18 @@ export function WallpaperCard({
     if (wallpaper.previewUrl.startsWith("http://") || wallpaper.previewUrl.startsWith("https://")) {
       return wallpaper.previewUrl;
     }
-    // If it's a local file path, convert to asset URL
+    // If it's a local file path, serve via the in-process file server
     if (wallpaper.previewUrl.startsWith("/")) {
-      return convertFileSrc(wallpaper.previewUrl);
+      return localFileUrl(wallpaper.previewUrl);
     }
     return wallpaper.previewUrl;
   }, [wallpaper.previewUrl]);
+
+  // Reset error/loaded state when the preview URL changes
+  useEffect(() => {
+    setImageError(false);
+    setImageLoaded(false);
+  }, [previewSrc]);
 
   // Download in progress: either spinner mode (-1) or progress (0-100)
   const isDownloading = wallpaper.downloadProgress !== undefined &&
@@ -359,6 +368,16 @@ export function WallpaperCard({
             >
               <Trash2 className="mr-2 size-4" />
               Unsubscribe & Delete
+            </ContextMenuItem>
+          </>
+        )}
+
+        {onConvertToMural && wallpaper.isDownloaded && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => onConvertToMural(wallpaper)}>
+              <ArrowRightLeft className="mr-2 size-4" />
+              Convert to Mural
             </ContextMenuItem>
           </>
         )}

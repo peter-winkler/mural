@@ -9,19 +9,25 @@
 //! - `system`: System service and theme commands
 //! - `logs`: Development logging commands
 
+mod audio;
 mod auth;
+mod creator;
 mod download;
 mod library;
 mod logs;
+mod store;
 mod system;
 mod wallpaper;
 mod workshop;
 
 // Re-export all commands for use in the invoke_handler
+pub use audio::*;
 pub use auth::*;
+pub use creator::*;
 pub use download::*;
 pub use library::*;
 pub use logs::*;
+pub use store::*;
 pub use system::*;
 pub use wallpaper::*;
 pub use workshop::*;

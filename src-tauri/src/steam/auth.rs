@@ -43,11 +43,13 @@ impl SteamAuth {
     }
 
     /// Get the Steam installation path
+    #[allow(dead_code)]
     pub fn get_steam_path(&self) -> Option<&PathBuf> {
         self.steam_path.as_ref()
     }
 
     /// Get the workshop content directory
+    #[allow(dead_code)]
     pub fn get_workshop_path(&self) -> Result<PathBuf> {
         let steam_path = self
             .steam_path

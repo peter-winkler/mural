@@ -1,0 +1,242 @@
+//! Shader harness generator for Mural native shader and web wallpapers.
+//!
+//! For `type: "shader"` wallpapers: generates a self-contained HTML file that
+//! wraps the GLSL fragment shader in a WebGL context with the full Mural
+//! runtime API (window.MuralConfig, window.MuralAudio, standard uniforms).
+//!
+//! For `type: "web"` wallpapers: writes a minimal lwe-compatible `project.json`.
+//!
+//! Both outputs are written into the wallpaper directory so that
+//! linux-wallpaperengine can open them directly.
+
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+use super::manifest::{MuralManifest, PropertyDef};
+
+const HARNESS_TEMPLATE: &str = include_str!("shader_harness.html");
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/// Generate the full harness HTML for a Mural shader wallpaper.
+///
+/// Reads the GLSL source from `manifest.entry` inside `wallpaper_dir` and
+/// inlines it, together with generated uniform declarations and property
+/// bindings, into the WebGL harness template.
+pub fn generate_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
+    let shader_path = manifest.entry_path(wallpaper_dir);
+    let shader_source = std::fs::read_to_string(&shader_path)
+        .with_context(|| format!("Failed to read shader '{}'", shader_path.display()))?;
+
+    // Both substitutions go inside JS double-quoted string literals, so newlines
+    // and backslashes must be escaped or the generated JS has a SyntaxError.
+    let html = HARNESS_TEMPLATE
+        .replace("{{UNIFORM_DECLARATIONS}}", &js_string_escape(&manifest.glsl_uniform_declarations()))
+        .replace("{{SHADER_SOURCE}}", &js_string_escape(&shader_source))
+        .replace("{{PROPERTY_UNIFORM_MAP}}", &build_property_uniform_map(manifest))
+        .replace(
+            "{{PROPERTY_VALUES_JSON}}",
+            &serde_json::to_string(&manifest.default_property_values())
+                .unwrap_or_else(|_| "{}".to_string()),
+        );
+
+    Ok(html)
+}
+
+/// Escape a string for safe embedding inside a JavaScript double-quoted string literal.
+fn js_string_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+     .replace('"', "\\\"")
+     .replace('\r', "\\r")
+     .replace('\n', "\\n")
+}
+
+/// Prepare a Mural shader wallpaper directory for playback via linux-wallpaperengine.
+///
+/// Writes two files into `wallpaper_dir`:
+/// - `__mural_harness.html` — generated WebGL harness with inlined shader
+/// - `project.json`         — lwe-compatible manifest pointing at the harness
+///
+/// Returns the wallpaper directory path, which can be passed to lwe unchanged.
+pub fn prepare_shader_wallpaper(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<PathBuf> {
+    let html = generate_harness(manifest, wallpaper_dir)?;
+
+    std::fs::write(wallpaper_dir.join("__mural_harness.html"), &html)
+        .context("Failed to write __mural_harness.html")?;
+
+    let project_json = lwe_project_json(&manifest.title, "__mural_harness.html");
+    std::fs::write(wallpaper_dir.join("project.json"), &project_json)
+        .context("Failed to write project.json for shader wallpaper")?;
+
+    log::debug!("Shader harness written to '{}'", wallpaper_dir.display());
+    Ok(wallpaper_dir.to_path_buf())
+}
+
+/// Prepare a Mural web wallpaper directory for playback via linux-wallpaperengine.
+///
+/// Writes a `project.json` into `wallpaper_dir` pointing at `manifest.entry`.
+/// Returns the wallpaper directory path.
+pub fn prepare_web_wallpaper(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<PathBuf> {
+    let project_json = lwe_project_json(&manifest.title, &manifest.entry);
+    std::fs::write(wallpaper_dir.join("project.json"), &project_json)
+        .context("Failed to write project.json for web wallpaper")?;
+
+    log::debug!("Web project.json written to '{}'", wallpaper_dir.display());
+    Ok(wallpaper_dir.to_path_buf())
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Build a minimal lwe-compatible `project.json` string.
+fn lwe_project_json(title: &str, entry_file: &str) -> String {
+    serde_json::json!({
+        "title": title,
+        "type": "web",
+        "file": entry_file,
+    })
+    .to_string()
+}
+
+/// Build the JS property uniform descriptor object literal used in the harness.
+///
+/// Produces:
+/// ```js
+/// {
+///   "speed": { loc: gl.getUniformLocation(prog, "uSpeed"), type: "float" },
+///   "tint":  { loc: gl.getUniformLocation(prog, "uTint"),  type: "vec3"  },
+/// }
+/// ```
+fn build_property_uniform_map(manifest: &MuralManifest) -> String {
+    let entries: Vec<String> = manifest
+        .properties
+        .iter()
+        .filter_map(|(key, prop)| {
+            let glsl_type = prop.glsl_type()?;
+            let uniform_name = prop.uniform_name(key)?;
+
+            let key_json = serde_json::to_string(key).unwrap();
+            let name_json = serde_json::to_string(&uniform_name).unwrap();
+            let type_json = serde_json::to_string(glsl_type).unwrap();
+
+            let options_field = if let PropertyDef::Select { options, .. } = prop {
+                let vals: Vec<String> = options
+                    .iter()
+                    .map(|o| serde_json::to_string(&o.value).unwrap())
+                    .collect();
+                format!(", options: [{}]", vals.join(", "))
+            } else {
+                String::new()
+            };
+
+            Some(format!(
+                "  {}: {{ loc: gl.getUniformLocation(prog, {}), type: {}{} }}",
+                key_json, name_json, type_json, options_field
+            ))
+        })
+        .collect();
+
+    format!("{{\n{}\n}}", entries.join(",\n"))
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wallpaper::manifest::{SelectOption, VideoFit, WallpaperType};
+    use std::collections::HashMap;
+
+    fn shader_manifest() -> MuralManifest {
+        MuralManifest {
+            version: "1".to_string(),
+            wallpaper_type: WallpaperType::Shader,
+            title: "Test Shader".to_string(),
+            description: String::new(),
+            author: String::new(),
+            tags: vec![],
+            entry: "main.glsl".to_string(),
+            preview: None,
+            audio: false,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            layers: vec![],
+            groups: vec![],
+            property_groups: vec![],
+        }
+    }
+
+    #[test]
+    fn test_lwe_project_json() {
+        let json = lwe_project_json("My Shader", "__mural_harness.html");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["type"], "web");
+        assert_eq!(v["file"], "__mural_harness.html");
+        assert_eq!(v["title"], "My Shader");
+    }
+
+    #[test]
+    fn test_property_uniform_map_empty() {
+        let map = build_property_uniform_map(&shader_manifest());
+        assert_eq!(map, "{\n\n}");
+    }
+
+    #[test]
+    fn test_property_uniform_map_slider() {
+        let mut m = shader_manifest();
+        m.properties.insert(
+            "speed".to_string(),
+            PropertyDef::Slider {
+                label: "Speed".to_string(),
+                default: 1.0,
+                min: 0.0,
+                max: 5.0,
+                step: None,
+                uniform: None,
+            },
+        );
+        let map = build_property_uniform_map(&m);
+        assert!(map.contains(r#""speed""#));
+        assert!(map.contains(r#"gl.getUniformLocation(prog, "uSpeed")"#));
+        assert!(map.contains(r#""float""#));
+    }
+
+    #[test]
+    fn test_property_uniform_map_select() {
+        let mut m = shader_manifest();
+        m.properties.insert(
+            "mode".to_string(),
+            PropertyDef::Select {
+                label: "Mode".to_string(),
+                default: "fast".to_string(),
+                options: vec![
+                    SelectOption { value: "fast".to_string(), label: "Fast".to_string() },
+                    SelectOption { value: "slow".to_string(), label: "Slow".to_string() },
+                ],
+                uniform: None,
+            },
+        );
+        let map = build_property_uniform_map(&m);
+        assert!(map.contains("options: [\"fast\", \"slow\"]"));
+        assert!(map.contains(r#""int""#));
+    }
+
+    #[test]
+    fn test_generate_harness_inlines_shader() {
+        let dir = std::env::temp_dir().join("mural_harness_test");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let glsl = "void main() { gl_FragColor = vec4(1.0); }";
+        std::fs::write(dir.join("main.glsl"), glsl).unwrap();
+
+        let html = generate_harness(&shader_manifest(), &dir).unwrap();
+
+        assert!(html.contains(glsl), "shader source not inlined");
+        assert!(html.contains("iTime"), "iTime uniform missing");
+        assert!(html.contains("iResolution"), "iResolution uniform missing");
+        assert!(!html.contains("{{SHADER_SOURCE}}"), "placeholder not replaced");
+        assert!(!html.contains("{{PROPERTY_UNIFORM_MAP}}"), "placeholder not replaced");
+        assert!(!html.contains("{{PROPERTY_VALUES_JSON}}"), "placeholder not replaced");
+    }
+}

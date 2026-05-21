@@ -131,11 +131,8 @@ export function WorkshopView() {
   // Load items
   const loadItems = useCallback(
     async (page: number, isInitialLoad: boolean = false) => {
-      console.log("[WorkshopView] loadItems called:", { page, isInitialLoad, isLoadingRef: isLoadingRef.current });
-
       // Prevent concurrent initial loads (React StrictMode double-render issue)
       if (isInitialLoad && isLoadingRef.current) {
-        console.log("[WorkshopView] Already loading, skipping duplicate call");
         return;
       }
 
@@ -164,16 +161,12 @@ export function WorkshopView() {
         const results = await searchWorkshop(query, page, itemsPerPage, tags, sortBy, timePeriod);
 
         // Filter out duplicates
-        console.log("[WorkshopView] Results received:", results.length, "items");
-        console.log("[WorkshopView] loadedIdsRef size before filter:", loadedIdsRef.current.size);
         const newItems = results.filter(
           (item) => !loadedIdsRef.current.has(item.publishedfileid)
         );
-        console.log("[WorkshopView] After filtering duplicates:", newItems.length, "items");
 
         // Track loaded IDs
         newItems.forEach((item) => loadedIdsRef.current.add(item.publishedfileid));
-        console.log("[WorkshopView] loadedIdsRef size after adding:", loadedIdsRef.current.size);
 
         // Check download status for new items
         const downloadStatusPromises = newItems.map(async (item) => {
@@ -198,18 +191,15 @@ export function WorkshopView() {
 
         // Update items state
         if (isInitialLoad) {
-          console.log("[WorkshopView] Setting items (initial load):", newItems.length, "items");
           setItems(newItems);
         } else {
-          console.log("[WorkshopView] Appending items:", newItems.length, "new items");
           setItems((prev) => [...prev, ...newItems]);
         }
 
         // Check if there are more items to load
         setHasMore(results.length === itemsPerPage);
-        console.log("[WorkshopView] loadItems complete, hasMore:", results.length === itemsPerPage);
       } catch (err) {
-        console.error("[WorkshopView] Failed to load items:", err);
+        console.error("Failed to load workshop items:", err);
         const errorMsg = String(err);
         if (errorMsg.includes("Forbidden") || errorMsg.includes("key=")) {
           setError(
@@ -245,14 +235,12 @@ export function WorkshopView() {
     // On first run (initialization), load items
     if (!hasInitializedRef.current) {
       hasInitializedRef.current = true;
-      console.log("[WorkshopView] Initial load");
       loadItems(1, true);
       return;
     }
 
     // Skip if filters haven't actually changed (just a re-render)
     if (!filtersActuallyChanged) {
-      console.log("[WorkshopView] Filters unchanged, skipping reload");
       return;
     }
 
@@ -265,13 +253,6 @@ export function WorkshopView() {
       safeMode,
     };
 
-    console.log("[WorkshopView] Filter change detected, reloading items:", {
-      sortBy,
-      timePeriod,
-      selectedCategories,
-      selectedResolutions,
-      safeMode,
-    });
     setItems([]);
     setCurrentPage(1);
     setHasMore(true);
@@ -283,7 +264,6 @@ export function WorkshopView() {
 
   // Handle search
   const handleSearch = () => {
-    console.log("[WorkshopView] Search triggered");
     setItems([]);
     setCurrentPage(1);
     setHasMore(true);

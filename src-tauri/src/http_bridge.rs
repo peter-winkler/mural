@@ -489,9 +489,12 @@ async fn handle_detect_running_wallpaper(
 async fn handle_update_wallpaper_config(
     AxumState(state): AxumState<Arc<AppState>>,
     Json(config): Json<crate::wallpaper::WallpaperConfig>,
-) -> Result<Json<()>, ErrorResponse> {
-    state.wallpaper_manager.update_config(config);
-    Ok(Json(()))
+) -> Result<Json<bool>, ErrorResponse> {
+    state.wallpaper_manager.update_config(config)
+        .map(Json)
+        .map_err(|e| ErrorResponse {
+            error: format!("Failed to update config: {}", e),
+        })
 }
 
 #[cfg(feature = "http-bridge")]

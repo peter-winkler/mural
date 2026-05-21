@@ -462,6 +462,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires live Steam API (set STEAM_API_KEY to run)"]
     async fn test_get_recent_items() {
         let client = WorkshopClient::new(None);
         let items = client.get_recent_items(10).await;
