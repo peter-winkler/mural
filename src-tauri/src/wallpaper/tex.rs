@@ -1,0 +1,658 @@
+//! TEXV texture decoder for Wallpaper Engine `.tex` files.
+//!
+//! ## TEXV format (TEXB0003)
+//!
+//! ```text
+//! "TEXV0005\0"   — magic
+//! "TEXI0001\0"   — header tag
+//! u32 format     — TextureFormat (0=ARGB8888, 1=RGB888, 4=DXT5, 7=DXT1, 9=R8 …)
+//! u32 flags      — TextureFlags
+//! u32 rounded_w, u32 rounded_h   — next-power-of-2 dimensions
+//! u32 actual_w,  u32 actual_h    — true pixel dimensions
+//! u32 ignored    — background fill colour (RGBA)
+//! "TEXB0003\0"   — container tag
+//! u32 imageCount
+//! u32 freeImageFormat  — FIF: 0xFFFFFFFF=raw, 2=JPEG, 13=PNG …
+//! u32 mipmapCount      — for imageCount[0]
+//!   [per mipmap]
+//!   u32 mip_w, u32 mip_h
+//!   u32 compression    — 0=none, 1=LZ4
+//!   u32 uncompressed   — decompressed size (0 when compression=0)
+//!   u32 data_size      — bytes that follow
+//!   [data_size bytes]
+//! ```
+//!
+//! ## Supported cases
+//!
+//! | TextureFormat | FIF         | Compression | Handling        |
+//! |---------------|-------------|-------------|-----------------|
+//! | ARGB8888 (0)  | raw (-1)    | 0 or 1 (LZ4)| BGRA→RGBA PNG  |
+//! | ARGB8888 (0)  | JPEG (2)    | 0           | JPEG passthrough|
+//! | ARGB8888 (0)  | PNG  (13)   | 0           | PNG passthrough |
+//! | R8 (9)        | raw (-1)    | 0 or 1 (LZ4)| grayscale PNG   |
+//! | RG88 (8)      | raw (-1)    | 0 or 1 (LZ4)| RG→RGBA PNG    |
+//! | RGB888 (1)    | raw (-1)    | 0 or 1 (LZ4)| BGR→RGB PNG     |
+//! | other formats |             |             | warning, skip   |
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+// ── FreeImageFormat constants ─────────────────────────────────────────────────
+
+const FIF_UNKNOWN: u32 = 0xFFFF_FFFF; // stored as -1i32 cast to u32
+const FIF_JPEG: u32 = 2;
+const FIF_PNG: u32 = 13;
+
+// ── TextureFormat constants ───────────────────────────────────────────────────
+
+const FMT_ARGB8888: u32 = 0;
+const FMT_RGB888: u32 = 1;
+const FMT_RG88: u32 = 8;
+const FMT_R8: u32 = 9;
+
+// ── Parsed header ─────────────────────────────────────────────────────────────
+
+struct TexvHeader {
+    format: u32,
+    fif: u32,
+    w: u32,
+    h: u32,
+    compression: u32,
+    uncompressed: u32,
+    data_size: u32,
+    data_off: usize,
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/// Extract a TEXV `.tex` blob to a standard image file in `dest_dir`.
+///
+/// Returns the output `PathBuf`, or `Ok(None)` when the format is unsupported.
+pub fn extract_tex(
+    tex_data: &[u8],
+    dest_dir: &Path,
+    basename: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
+    let hdr = parse_texv_header(tex_data)?;
+
+    if hdr.data_off > tex_data.len() {
+        bail!("TEXV data offset {} past EOF ({} bytes)", hdr.data_off, tex_data.len());
+    }
+    let payload = &tex_data[hdr.data_off..];
+    let data_len = (hdr.data_size as usize).min(payload.len());
+    let stored = &payload[..data_len];
+
+    // ── JPEG / PNG passthrough ────────────────────────────────────────────────
+    if hdr.fif == FIF_JPEG {
+        if stored.len() < 2 || stored[0] != 0xff || stored[1] != 0xd8 {
+            bail!("TEXV: FIF=JPEG but data magic is {:02x}{:02x}",
+                stored.first().copied().unwrap_or(0),
+                stored.get(1).copied().unwrap_or(0));
+        }
+        let out = dest_dir.join(format!("{}.jpg", basename));
+        std::fs::write(&out, stored)
+            .with_context(|| format!("Failed to write JPEG {}", out.display()))?;
+        return Ok(Some(out));
+    }
+
+    if hdr.fif == FIF_PNG {
+        if stored.len() < 4 || &stored[..4] != b"\x89PNG" {
+            bail!("TEXV: FIF=PNG but data is not PNG");
+        }
+        let out = dest_dir.join(format!("{}.png", basename));
+        std::fs::write(&out, stored)
+            .with_context(|| format!("Failed to write PNG {}", out.display()))?;
+        return Ok(Some(out));
+    }
+
+    if hdr.fif != FIF_UNKNOWN {
+        warnings.push(format!(
+            "Texture '{}': unsupported FIF={} — skipped", basename, hdr.fif
+        ));
+        return Ok(None);
+    }
+
+    // ── Raw pixel data (possibly LZ4-compressed) ─────────────────────────────
+    let raw: Vec<u8> = if hdr.compression == 1 {
+        let uncomp = hdr.uncompressed as usize;
+        lz4_flex::decompress(stored, uncomp)
+            .with_context(|| format!("Texture '{}': LZ4 decompress failed", basename))?
+    } else {
+        stored.to_vec()
+    };
+
+    // ── Convert pixel format → PNG ────────────────────────────────────────────
+    let out = dest_dir.join(format!("{}.png", basename));
+
+    match hdr.format {
+        FMT_ARGB8888 => {
+            // WE stores pixels as little-endian u32 ARGB: in memory bytes are B,G,R,A.
+            // Convert to standard R,G,B,A for PNG output.
+            let expected = (hdr.w as usize) * (hdr.h as usize) * 4;
+            if raw.len() < expected {
+                bail!("Texture '{}': ARGB8888 needs {} bytes, got {}", basename, expected, raw.len());
+            }
+            let mut rgba = Vec::with_capacity(expected);
+            for chunk in raw[..expected].chunks_exact(4) {
+                // memory layout: [B, G, R, A]
+                rgba.push(chunk[2]); // R
+                rgba.push(chunk[1]); // G
+                rgba.push(chunk[0]); // B
+                rgba.push(chunk[3]); // A
+            }
+            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
+                .context("ARGB8888: RgbaImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        FMT_RGB888 => {
+            let expected = (hdr.w as usize) * (hdr.h as usize) * 3;
+            if raw.len() < expected {
+                bail!("Texture '{}': RGB888 needs {} bytes, got {}", basename, expected, raw.len());
+            }
+            // WE's RGB888 stores as B,G,R → reorder to R,G,B
+            let mut rgb = Vec::with_capacity(expected);
+            for chunk in raw[..expected].chunks_exact(3) {
+                rgb.push(chunk[2]); // R
+                rgb.push(chunk[1]); // G
+                rgb.push(chunk[0]); // B
+            }
+            let img = image::RgbImage::from_raw(hdr.w, hdr.h, rgb)
+                .context("RGB888: RgbImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        FMT_RG88 => {
+            // Two channels — expand to RGBA with B=0, A=255
+            let expected = (hdr.w as usize) * (hdr.h as usize) * 2;
+            if raw.len() < expected {
+                bail!("Texture '{}': RG88 needs {} bytes, got {}", basename, expected, raw.len());
+            }
+            let mut rgba = Vec::with_capacity((hdr.w as usize) * (hdr.h as usize) * 4);
+            for chunk in raw[..expected].chunks_exact(2) {
+                rgba.push(chunk[0]); // R
+                rgba.push(chunk[1]); // G
+                rgba.push(0);        // B
+                rgba.push(255);      // A
+            }
+            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
+                .context("RG88: RgbaImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        FMT_R8 => {
+            let expected = (hdr.w as usize) * (hdr.h as usize);
+            if raw.len() < expected {
+                bail!("Texture '{}': R8 needs {} bytes, got {}", basename, expected, raw.len());
+            }
+            let img = image::GrayImage::from_raw(hdr.w, hdr.h, raw[..expected].to_vec())
+                .context("R8: GrayImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        // ── DXT block-compressed formats ────────────────────────────────────
+        // WE format codes: 4=DXT5 (BC3), 6=DXT3, 7=DXT1 (BC1)
+        // All decompress to 4×4 pixel blocks; we output RGBA PNG.
+
+        7 /* DXT1/BC1 */ => {
+            let rgba = decompress_dxt1(hdr.w, hdr.h, &raw)?;
+            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
+                .context("DXT1: RgbaImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        6 /* DXT3/BC2 */ => {
+            let rgba = decompress_dxt3(hdr.w, hdr.h, &raw)?;
+            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
+                .context("DXT3: RgbaImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        4 /* DXT5/BC3 */ => {
+            let rgba = decompress_dxt5(hdr.w, hdr.h, &raw)?;
+            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
+                .context("DXT5: RgbaImage creation failed")?;
+            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+        }
+
+        other => {
+            warnings.push(format!(
+                "Texture '{}': unsupported pixel format {} (BC7/RGBf/etc) — skipped",
+                basename, other
+            ));
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(out))
+}
+
+// ── DXT block decompression ───────────────────────────────────────────────────
+
+/// Expand a pair of RGB565 endpoint values to three interpolated colours
+/// (and optionally a fourth).  Returns `[R,G,B]` for each of 4 entries.
+fn expand_dxt1_colours(c0_raw: u16, c1_raw: u16, opaque_mode: bool) -> [[u8; 3]; 4] {
+    let expand5 = |v: u8| -> u8 { (v << 3) | (v >> 2) };
+    let expand6 = |v: u8| -> u8 { (v << 2) | (v >> 4) };
+    let r0 = expand5(((c0_raw >> 11) & 0x1f) as u8);
+    let g0 = expand6(((c0_raw >>  5) & 0x3f) as u8);
+    let b0 = expand5((c0_raw         & 0x1f) as u8);
+    let r1 = expand5(((c1_raw >> 11) & 0x1f) as u8);
+    let g1 = expand6(((c1_raw >>  5) & 0x3f) as u8);
+    let b1 = expand5((c1_raw         & 0x1f) as u8);
+    let lerp3 = |a: u8, b: u8, n: u32, d: u32| -> u8 {
+        ((a as u32 * (d - n) + b as u32 * n) / d) as u8
+    };
+    if opaque_mode || c0_raw > c1_raw {
+        // 4-colour mode: c0, c1, 1/3 mix, 2/3 mix — all opaque
+        [[r0,g0,b0], [r1,g1,b1],
+         [lerp3(r0,r1,1,3), lerp3(g0,g1,1,3), lerp3(b0,b1,1,3)],
+         [lerp3(r0,r1,2,3), lerp3(g0,g1,2,3), lerp3(b0,b1,2,3)]]
+    } else {
+        // 3-colour mode: c0, c1, 50% mix, transparent
+        [[r0,g0,b0], [r1,g1,b1],
+         [lerp3(r0,r1,1,2), lerp3(g0,g1,1,2), lerp3(b0,b1,1,2)],
+         [0, 0, 0]]
+    }
+}
+
+/// Decode one DXT1 (BC1) block (8 bytes) into 16 RGBA pixels.
+fn decode_dxt1_block(block: &[u8]) -> [[u8; 4]; 16] {
+    let c0 = u16::from_le_bytes([block[0], block[1]]);
+    let c1 = u16::from_le_bytes([block[2], block[3]]);
+    let cols = expand_dxt1_colours(c0, c1, false);
+    let transparent = c0 <= c1; // 3-colour mode uses index 3 as transparent
+    let mut out = [[0u8; 4]; 16];
+    let idx_bits = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+    for i in 0..16 {
+        let idx = ((idx_bits >> (i * 2)) & 3) as usize;
+        let [r, g, b] = cols[idx];
+        let a = if transparent && idx == 3 { 0 } else { 255 };
+        out[i] = [r, g, b, a];
+    }
+    out
+}
+
+/// Decode one DXT3 (BC2) alpha block (8 bytes) into 16 alpha values.
+fn decode_dxt3_alpha(block: &[u8]) -> [u8; 16] {
+    let mut alphas = [0u8; 16];
+    for i in 0..8 {
+        let byte = block[i];
+        alphas[i * 2]     = ((byte & 0x0f) << 4) | (byte & 0x0f); // expand 4→8 bit
+        alphas[i * 2 + 1] = (byte & 0xf0) | (byte >> 4);
+    }
+    alphas
+}
+
+/// Decode one DXT5 (BC3) alpha block (8 bytes) into 16 alpha values.
+fn decode_dxt5_alpha(block: &[u8]) -> [u8; 16] {
+    let a0 = block[0];
+    let a1 = block[1];
+    // 6 bytes of 3-bit indices (48 bits for 16 pixels)
+    let bits: u64 = (block[2] as u64)
+        | ((block[3] as u64) << 8)
+        | ((block[4] as u64) << 16)
+        | ((block[5] as u64) << 24)
+        | ((block[6] as u64) << 32)
+        | ((block[7] as u64) << 40);
+    let lerp7 = |a: u8, b: u8, n: u64| -> u8 {
+        ((a as u64 * (7 - n) + b as u64 * n) / 7) as u8
+    };
+    let lerp5 = |a: u8, b: u8, n: u64| -> u8 {
+        ((a as u64 * (5 - n) + b as u64 * n) / 5) as u8
+    };
+    let table: [u8; 8] = if a0 > a1 {
+        [a0, a1,
+         lerp7(a0, a1, 1), lerp7(a0, a1, 2), lerp7(a0, a1, 3),
+         lerp7(a0, a1, 4), lerp7(a0, a1, 5), lerp7(a0, a1, 6)]
+    } else {
+        [a0, a1,
+         lerp5(a0, a1, 1), lerp5(a0, a1, 2), lerp5(a0, a1, 3),
+         lerp5(a0, a1, 4), 0, 255]
+    };
+    let mut alphas = [0u8; 16];
+    for i in 0..16 {
+        let idx = ((bits >> (i * 3)) & 7) as usize;
+        alphas[i] = table[idx];
+    }
+    alphas
+}
+
+fn decompress_dxt1(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
+    let bw = ((w + 3) / 4) as usize;
+    let bh = ((h + 3) / 4) as usize;
+    let expected = bw * bh * 8;
+    if data.len() < expected {
+        bail!("DXT1: data too short ({} < {})", data.len(), expected);
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let block = &data[(by * bw + bx) * 8..][..8];
+            let pixels = decode_dxt1_block(block);
+            for py in 0..4 {
+                for px in 0..4 {
+                    let dx = bx * 4 + px;
+                    let dy = by * 4 + py;
+                    if dx < w as usize && dy < h as usize {
+                        let o = (dy * w as usize + dx) * 4;
+                        out[o..o+4].copy_from_slice(&pixels[py * 4 + px]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decompress_dxt3(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
+    let bw = ((w + 3) / 4) as usize;
+    let bh = ((h + 3) / 4) as usize;
+    let expected = bw * bh * 16;
+    if data.len() < expected {
+        bail!("DXT3: data too short ({} < {})", data.len(), expected);
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let block = &data[(by * bw + bx) * 16..][..16];
+            let alphas = decode_dxt3_alpha(&block[..8]);
+            // DXT3 color block uses 4-colour mode (opaque)
+            let c0 = u16::from_le_bytes([block[8], block[9]]);
+            let c1 = u16::from_le_bytes([block[10], block[11]]);
+            let cols = expand_dxt1_colours(c0, c1, true);
+            let idx_bits = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
+            for py in 0..4 {
+                for px in 0..4 {
+                    let i = py * 4 + px;
+                    let idx = ((idx_bits >> (i * 2)) & 3) as usize;
+                    let [r, g, b] = cols[idx];
+                    let dx = bx * 4 + px;
+                    let dy = by * 4 + py;
+                    if dx < w as usize && dy < h as usize {
+                        let o = (dy * w as usize + dx) * 4;
+                        out[o..o+4].copy_from_slice(&[r, g, b, alphas[i]]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decompress_dxt5(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
+    let bw = ((w + 3) / 4) as usize;
+    let bh = ((h + 3) / 4) as usize;
+    let expected = bw * bh * 16;
+    if data.len() < expected {
+        bail!("DXT5: data too short ({} < {})", data.len(), expected);
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let block = &data[(by * bw + bx) * 16..][..16];
+            let alphas = decode_dxt5_alpha(&block[..8]);
+            let c0 = u16::from_le_bytes([block[8], block[9]]);
+            let c1 = u16::from_le_bytes([block[10], block[11]]);
+            let cols = expand_dxt1_colours(c0, c1, true);
+            let idx_bits = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
+            for py in 0..4 {
+                for px in 0..4 {
+                    let i = py * 4 + px;
+                    let idx = ((idx_bits >> (i * 2)) & 3) as usize;
+                    let [r, g, b] = cols[idx];
+                    let dx = bx * 4 + px;
+                    let dy = by * 4 + py;
+                    if dx < w as usize && dy < h as usize {
+                        let o = (dy * w as usize + dx) * 4;
+                        out[o..o+4].copy_from_slice(&[r, g, b, alphas[i]]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ── Header parser ─────────────────────────────────────────────────────────────
+
+fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
+    let mut pos = 0;
+
+    // TEXV magic
+    let texv = read_ntstr(data, &mut pos).context("TEXV: reading magic")?;
+    if !texv.starts_with("TEXV") {
+        bail!("Not a TEXV texture (got {:?})", texv);
+    }
+
+    // TEXI section
+    let texi = read_ntstr(data, &mut pos).context("TEXV: reading TEXI")?;
+    if !texi.starts_with("TEXI") {
+        bail!("TEXV missing TEXI section (got {:?})", texi);
+    }
+    let format  = read_u32le(data, &mut pos)?; // TextureFormat
+    let _flags  = read_u32le(data, &mut pos)?;
+    let _rw     = read_u32le(data, &mut pos)?;
+    let _rh     = read_u32le(data, &mut pos)?;
+    let w       = read_u32le(data, &mut pos)?;
+    let h       = read_u32le(data, &mut pos)?;
+    let _bgcol  = read_u32le(data, &mut pos)?;
+
+    // TEXB section
+    let texb = read_ntstr(data, &mut pos).context("TEXV: reading TEXB")?;
+    let fif: u32;
+    if texb.starts_with("TEXB0003") || texb.starts_with("TEXB0004") {
+        let _image_count = read_u32le(data, &mut pos)?;
+        fif = read_u32le(data, &mut pos)?;
+    } else if texb.starts_with("TEXB0002") || texb.starts_with("TEXB0001") {
+        fif = FIF_UNKNOWN;
+        let _image_count = read_u32le(data, &mut pos)?;
+    } else {
+        bail!("TEXV: unknown TEXB version {:?}", texb);
+    }
+
+    // First image, first mipmap
+    let _mip_count   = read_u32le(data, &mut pos)?;
+    let _mip_w       = read_u32le(data, &mut pos)?;
+    let _mip_h       = read_u32le(data, &mut pos)?;
+
+    let compression;
+    let uncompressed;
+    let data_size;
+
+    if texb.starts_with("TEXB0003") || texb.starts_with("TEXB0004") || texb.starts_with("TEXB0002") {
+        compression  = read_u32le(data, &mut pos)?;
+        uncompressed = read_u32le(data, &mut pos)?;
+        data_size    = read_u32le(data, &mut pos)?;
+    } else {
+        // TEXB0001: no compression/size fields, data follows immediately
+        compression  = 0;
+        uncompressed = 0;
+        data_size    = (data.len() - pos) as u32;
+    }
+
+    Ok(TexvHeader { format, fif, w, h, compression, uncompressed, data_size, data_off: pos })
+}
+
+fn read_ntstr(data: &[u8], pos: &mut usize) -> Result<String> {
+    let start = *pos;
+    let end = data[start..]
+        .iter()
+        .position(|&b| b == 0)
+        .map(|i| start + i)
+        .ok_or_else(|| anyhow::anyhow!("Unterminated string at offset {}", start))?;
+    let s = std::str::from_utf8(&data[start..end])
+        .context("Non-UTF-8 string in TEXV header")?;
+    *pos = end + 1;
+    Ok(s.to_string())
+}
+
+fn read_u32le(data: &[u8], pos: &mut usize) -> Result<u32> {
+    if *pos + 4 > data.len() {
+        bail!("Unexpected EOF at offset {} reading u32", pos);
+    }
+    let v = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap());
+    *pos += 4;
+    Ok(v)
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a minimal TEXB0003 TEXV file.
+    fn build_texv(
+        fmt: u32,
+        w: u32,
+        h: u32,
+        fif: u32,
+        compression: u32,
+        uncompressed: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TEXV0005\0");
+        buf.extend_from_slice(b"TEXI0001\0");
+        for v in [fmt, 0u32, w, h, w, h, 0u32] { // format, flags, rw, rh, w, h, bgcolor
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(b"TEXB0003\0");
+        buf.extend_from_slice(&1u32.to_le_bytes()); // imageCount
+        buf.extend_from_slice(&fif.to_le_bytes());  // freeImageFormat
+        buf.extend_from_slice(&1u32.to_le_bytes()); // mipmapCount
+        buf.extend_from_slice(&w.to_le_bytes());    // mip_w
+        buf.extend_from_slice(&h.to_le_bytes());    // mip_h
+        buf.extend_from_slice(&compression.to_le_bytes());
+        buf.extend_from_slice(&uncompressed.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // data_size
+        buf.extend_from_slice(payload);
+        buf
+    }
+
+    #[test]
+    fn test_parse_header_argb8888() {
+        let payload = vec![0u8; 4 * 4 * 4];
+        let data = build_texv(FMT_ARGB8888, 4, 4, FIF_UNKNOWN, 0, 0, &payload);
+        let hdr = parse_texv_header(&data).unwrap();
+        assert_eq!(hdr.format, FMT_ARGB8888);
+        assert_eq!(hdr.w, 4);
+        assert_eq!(hdr.h, 4);
+        assert_eq!(hdr.fif, FIF_UNKNOWN);
+        assert_eq!(hdr.compression, 0);
+    }
+
+    #[test]
+    fn test_extract_argb8888_raw() {
+        // 2×1 pixels: B=0xff,G=0,R=0,A=0xff (blue pixel) and B=0,G=0xff,R=0,A=0xff (green)
+        let pixels: Vec<u8> = vec![0xff, 0x00, 0x00, 0xff,  // BGRA blue
+                                    0x00, 0xff, 0x00, 0xff]; // BGRA green
+        let data = build_texv(FMT_ARGB8888, 2, 1, FIF_UNKNOWN, 0, 0, &pixels);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_argb", &mut w).unwrap().unwrap();
+        assert!(w.is_empty(), "unexpected warnings: {w:?}");
+        // Load back and verify channel swap BGRA→RGBA
+        let img = image::open(&out).unwrap().into_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [0x00, 0x00, 0xff, 0xff]); // RGBA: blue
+        assert_eq!(img.get_pixel(1, 0).0, [0x00, 0xff, 0x00, 0xff]); // RGBA: green
+    }
+
+    #[test]
+    fn test_extract_r8_raw() {
+        let pixels: Vec<u8> = vec![0x00, 0x80, 0xff, 0x40];
+        let data = build_texv(FMT_R8, 4, 1, FIF_UNKNOWN, 0, 0, &pixels);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_r8", &mut w).unwrap().unwrap();
+        assert!(w.is_empty(), "unexpected warnings: {w:?}");
+        assert_eq!(out.extension().unwrap(), "png");
+    }
+
+    #[test]
+    fn test_extract_jpeg_passthrough() {
+        let jpeg_stub = vec![0xffu8, 0xd8, 0xff, 0xd9];
+        let data = build_texv(FMT_ARGB8888, 4, 4, FIF_JPEG, 0, 0, &jpeg_stub);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_jpeg", &mut w).unwrap().unwrap();
+        assert!(w.is_empty());
+        assert_eq!(out.extension().unwrap(), "jpg");
+        assert_eq!(std::fs::read(&out).unwrap(), jpeg_stub);
+    }
+
+    #[test]
+    fn test_extract_png_passthrough() {
+        let png_stub: Vec<u8> = b"\x89PNG\r\n\x1a\n".to_vec();
+        let data = build_texv(FMT_ARGB8888, 4, 4, FIF_PNG, 0, 0, &png_stub);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_png_pt", &mut w).unwrap().unwrap();
+        assert!(w.is_empty());
+        assert_eq!(out.extension().unwrap(), "png");
+        assert_eq!(std::fs::read(&out).unwrap(), png_stub);
+    }
+
+    #[test]
+    fn test_extract_argb8888_lz4() {
+        // Compress a 2×1 BGRA image with lz4 and verify extraction
+        let pixels: Vec<u8> = vec![
+            0xff, 0x00, 0x00, 0xff, // BGRA: blue
+            0x00, 0x00, 0xff, 0xff, // BGRA: red
+        ];
+        let uncompressed = pixels.len() as u32;
+        let compressed = lz4_flex::compress(&pixels);
+        let data = build_texv(FMT_ARGB8888, 2, 1, FIF_UNKNOWN, 1, uncompressed, &compressed);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_argb_lz4", &mut w).unwrap().unwrap();
+        assert!(w.is_empty(), "unexpected warnings: {w:?}");
+        let img = image::open(&out).unwrap().into_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [0x00, 0x00, 0xff, 0xff]); // blue → RGBA
+        assert_eq!(img.get_pixel(1, 0).0, [0xff, 0x00, 0x00, 0xff]); // red  → RGBA
+    }
+
+    #[test]
+    fn test_unsupported_format_warns() {
+        // BC7 (format 12) is not yet supported; expect None + warning
+        let data = build_texv(12 /* BC7 */, 4, 4, FIF_UNKNOWN, 0, 0, &[0u8; 16]);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let result = extract_tex(&data, &dir, "test_bc7", &mut w).unwrap();
+        assert!(result.is_none());
+        assert!(!w.is_empty(), "expected warning for unsupported format");
+    }
+
+    #[test]
+    fn test_invalid_magic_rejected() {
+        let bad = b"NOTV0001\0...".to_vec();
+        assert!(parse_texv_header(&bad).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires real scene.pkg from Wallpaper Engine"]
+    fn test_real_mask_extraction() {
+        use crate::wallpaper::pkg::PkgArchive;
+        let pkg_path = std::path::Path::new(
+            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3417620731/scene.pkg",
+        );
+        if !pkg_path.exists() { return; }
+        let mut pkg = PkgArchive::open(pkg_path).unwrap();
+
+        let dir = std::env::temp_dir();
+        for (tex_name, stem) in [
+            ("materials/masks/waterripple_mask_82db17cc.tex", "test_mask_r8"),
+            ("materials/effects/waterripplenormal.tex", "test_normal_argb"),
+        ] {
+            let tex_data = pkg.read_file(tex_name).unwrap().expect("not found");
+            let mut w = vec![];
+            let out = extract_tex(&tex_data, &dir, stem, &mut w).unwrap();
+            println!("{stem}: out={out:?} warnings={w:?}");
+            assert!(w.is_empty(), "unexpected warnings for {stem}: {w:?}");
+            assert!(out.is_some(), "expected output for {stem}");
+        }
+    }
+}

@@ -1,0 +1,299 @@
+//! Multi-pass WE effect → ShaderPass sequence extraction.
+//!
+//! Each WE effect pass becomes one Mural `ShaderPass`. The caller (scene.rs)
+//! promotes passes[0] into a `LayerDef` (setting `src` and `inputs` from it)
+//! and stores passes[1..] in `LayerDef::passes` for multi-pass rendering.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::wallpaper::manifest::{BlendMode, ShaderPass};
+use crate::wallpaper::pkg::PkgArchive;
+use super::blend::object_blend_mode_to_mural;
+use super::shader::{WeGlslContext, convert_we_glsl_ctx, extract_default_texture_assets};
+use super::types::{WeEffect, WeEffectFile, WeMaterialFile};
+
+/// Extract a multi-pass WE effect as a sequence of `ShaderPass` entries.
+///
+/// Pass 0's `inputs[0]` is set to `prev_layer_id` (the image/layer this effect
+/// is applied to). Subsequent passes leave `inputs[0]` unset — the harness
+/// auto-wires iChannel0 to the previous pass's scratch FBO.
+///
+/// Returns an empty Vec if extraction fails completely.
+pub fn extract_effect_pipeline(
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    effect_file: &str,
+    effect: &WeEffect,
+    base_layer_id: &str,
+    prev_layer_id: &str,
+    object_blend_mode: Option<u32>,
+    warnings: &mut Vec<String>,
+) -> Vec<ShaderPass> {
+    let display_name = effect.name.as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(effect_file);
+
+    // Read effect.json
+    let effect_bytes = match pkg.read_file(effect_file) {
+        Ok(Some(b)) => b,
+        _ => {
+            warnings.push(format!("Effect '{}': not found in pkg", display_name));
+            return vec![];
+        }
+    };
+    let effect_json: WeEffectFile = match serde_json::from_slice(&effect_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!("Effect '{}': parse error: {}", display_name, e));
+            return vec![];
+        }
+    };
+
+    let num_passes = effect_json.passes.len();
+    if num_passes == 0 {
+        warnings.push(format!("Effect '{}': no passes found", display_name));
+        return vec![];
+    }
+
+    let mut passes: Vec<ShaderPass> = Vec::new();
+    let scene_passes = effect.passes.as_deref().unwrap_or(&[]);
+
+    for (pass_idx, effect_pass) in effect_json.passes.iter().enumerate() {
+        let material_path = match &effect_pass.material {
+            Some(m) => m.clone(),
+            None => continue,
+        };
+
+        // Read material
+        let mat_bytes = match pkg.read_file(&material_path) {
+            Ok(Some(b)) => b,
+            _ => {
+                warnings.push(format!(
+                    "Effect '{}' pass {}: material '{}' not found",
+                    display_name, pass_idx, material_path
+                ));
+                continue;
+            }
+        };
+        let material: WeMaterialFile = match serde_json::from_slice(&mat_bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                warnings.push(format!(
+                    "Effect '{}' pass {}: material parse error: {}",
+                    display_name, pass_idx, e
+                ));
+                continue;
+            }
+        };
+
+        let mat_pass = match material.passes.first() {
+            Some(p) => p,
+            None => continue,
+        };
+
+        let shader_stem = match &mat_pass.shader {
+            Some(s) => s.clone(),
+            None => continue,
+        };
+
+        // Read fragment shader
+        let frag_path = format!("shaders/{}.frag", shader_stem);
+        let shader_bytes = match pkg.read_file(&frag_path) {
+            Ok(Some(b)) => b,
+            _ => {
+                warnings.push(format!(
+                    "Effect '{}' pass {}: shader '{}' not found",
+                    display_name, pass_idx, frag_path
+                ));
+                continue;
+            }
+        };
+        let shader_src = String::from_utf8_lossy(&shader_bytes).into_owned();
+
+        // Read the matching vertex shader, if present — needed to reconstruct
+        // blur/bloom tap arrays (`varying vec2 v_TexCoord[N]`).
+        let vert_path = format!("shaders/{}.vert", shader_stem);
+        let vertex_src = pkg
+            .read_file(&vert_path)
+            .ok()
+            .flatten()
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+
+        // Build context from scene pass overrides
+        let scene_pass = scene_passes.get(pass_idx);
+        let mat_textures = mat_pass.textures.as_slice();
+        let scene_textures = scene_pass.map(|p| p.textures.as_slice()).unwrap_or(&[]);
+
+        let max_tex = mat_textures.len().max(scene_textures.len()).min(8);
+        let assigned_slots: Vec<bool> = (0..max_tex).map(|i| {
+            let sv = scene_textures.get(i).unwrap_or(&serde_json::Value::Null);
+            let mv = mat_textures.get(i).unwrap_or(&serde_json::Value::Null);
+            !sv.is_null() || !mv.is_null()
+        }).collect();
+
+        let assigned_slots_copy = assigned_slots.clone();
+        let glsl_ctx = WeGlslContext {
+            combo_overrides: scene_pass.map(|p| p.combos.clone()).unwrap_or_default(),
+            const_shader_values: scene_pass.map(|p| p.const_shader_values.clone()).unwrap_or_default(),
+            assigned_slots,
+            base_dir: Some(we_dir.to_path_buf()),
+            vertex_src,
+        };
+
+        let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
+
+        // Generate file ID: base for single-pass, base-pass0 etc for multi-pass
+        let pass_id = if num_passes == 1 {
+            base_layer_id.to_string()
+        } else {
+            format!("{}-pass{}", base_layer_id, pass_idx)
+        };
+
+        let glsl_filename = format!("{}.glsl", pass_id);
+        if let Err(e) = std::fs::write(dest.join(&glsl_filename), &converted) {
+            warnings.push(format!(
+                "Effect '{}' pass {}: write failed: {}",
+                display_name, pass_idx, e
+            ));
+            continue;
+        }
+
+        for issue in &issues {
+            warnings.push(format!(
+                "Effect '{}' pass {} ({}): {}",
+                display_name, pass_idx, frag_path, issue
+            ));
+        }
+        if issues.is_empty() {
+            warnings.push(format!(
+                "Effect '{}' pass {}: shader auto-converted from '{}' — review recommended",
+                display_name, pass_idx, frag_path
+            ));
+        }
+
+        // Build inputs for this pass:
+        // - Pass 0: iChannel0 = prev_layer_id (the image/layer being processed)
+        // - Pass 1..N: iChannel0 is NOT set — harness auto-wires to previous pass FBO
+        let mut inputs: HashMap<u8, String> = HashMap::new();
+        if pass_idx == 0 {
+            inputs.insert(0u8, prev_layer_id.to_string());
+        }
+
+        // For multi-pass effects, the final "blend" pass often needs the original
+        // source layer via slot 1. Wire it to prev_layer_id when slot 1 is unset.
+        if num_passes > 1 && pass_idx + 1 == num_passes && !inputs.contains_key(&1) {
+            inputs.insert(1u8, prev_layer_id.to_string());
+        }
+
+        // Additional channels (1-3) with real texture assets
+        let max_ch = mat_textures.len().max(scene_textures.len()).min(4);
+        for ch in 1..max_ch {
+            if inputs.contains_key(&(ch as u8)) { continue; }
+            let val = scene_textures.get(ch).unwrap_or(&serde_json::Value::Null);
+            let val = if val.is_null() {
+                mat_textures.get(ch).unwrap_or(&serde_json::Value::Null)
+            } else {
+                val
+            };
+            if let Some(tex_ref) = val.as_str() {
+                if let Ok(Some(filename)) = super::scene::extract_effect_texture(
+                    pkg, dest, &pass_id, ch as u8, tex_ref, warnings,
+                ) {
+                    inputs.insert(ch as u8, filename);
+                }
+            }
+        }
+
+        // Fill unassigned slots that have "default":"ASSET_PATH" annotations.
+        let default_assets = extract_default_texture_assets(&shader_src, &assigned_slots_copy);
+        if !default_assets.is_empty() {
+            let we_assets_root = super::assets::find_we_assets_dir()
+                .and_then(|d| d.parent().map(|p| p.to_path_buf()));
+
+            for (slot, asset_path) in &default_assets {
+                if inputs.contains_key(slot) { continue; }
+                if let Some(ref assets_root) = we_assets_root {
+                    let tex_path = assets_root.join("materials").join(format!("{}.tex", asset_path));
+                    if let Ok(bytes) = std::fs::read(&tex_path) {
+                        let tex_basename = format!("{}-ch{}-default-{}", pass_id, slot,
+                            asset_path.replace('/', "_"));
+                        if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(
+                            &bytes, dest, &tex_basename, warnings,
+                        ) {
+                            if let Some(filename) = out.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                                inputs.insert(*slot, filename);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Blend mode: only the final pass gets the effect's blend mode
+        let blend = if pass_idx + 1 == num_passes {
+            object_blend_mode.map(object_blend_mode_to_mural).unwrap_or(BlendMode::Normal)
+        } else {
+            BlendMode::Normal
+        };
+
+        passes.push(ShaderPass {
+            src: glsl_filename,
+            blend_mode: blend,
+            inputs,
+            properties: extracted_props,
+        });
+    }
+
+    passes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wallpaper::pkg::PkgArchive;
+
+    fn make_empty_pkg(path: &std::path::Path) -> PkgArchive {
+        let ver = b"PKGV0013\0";
+        let mut v = Vec::new();
+        v.extend_from_slice(&(ver.len() as u32).to_le_bytes());
+        v.extend_from_slice(ver);
+        v.extend_from_slice(&0u32.to_le_bytes());
+        std::fs::write(path, &v).unwrap();
+        PkgArchive::open(path).unwrap()
+    }
+
+    #[test]
+    fn test_extract_effect_pipeline_missing_effect_file() {
+        let tmp = std::env::temp_dir().join("mural_test_eff_pipeline");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pkg_path = tmp.join("scene_efp.pkg");
+        let mut pkg = make_empty_pkg(&pkg_path);
+        let dest = tmp.join("dest_efp");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let effect = crate::wallpaper::we::types::WeEffect {
+            name: Some("Bloom".to_string()),
+            file: Some("effects/bloom/effect.json".to_string()),
+            visible: serde_json::Value::Bool(true),
+            passes: None,
+        };
+
+        let mut warnings = Vec::new();
+        let passes = extract_effect_pipeline(
+            &mut pkg,
+            &tmp,
+            &dest,
+            "effects/bloom/effect.json",
+            &effect,
+            "obj1-bloom",
+            "obj1",
+            None,
+            &mut warnings,
+        );
+
+        assert!(passes.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("not found in pkg")));
+    }
+}

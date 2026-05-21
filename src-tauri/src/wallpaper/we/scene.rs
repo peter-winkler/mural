@@ -1,0 +1,1097 @@
+//! WE scene wallpaper conversion.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+use crate::wallpaper::manifest::{
+    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, MuralManifest,
+    TextAlign, TextConfig, VideoFit, WallpaperType,
+};
+use crate::wallpaper::pkg::PkgArchive;
+use super::helpers::{
+    check_prop_visibility, copy_preview, create_conversion_dir, read_bytes_from_pkg_or_fs,
+    read_text_from_pkg_or_fs, sanitize_layer_id, we_color_to_hex, we_visible, write_manifest,
+};
+use super::properties::convert_properties;
+use super::shader::{WeGlslContext, convert_we_glsl_ctx};
+use super::transform::we_transform_to_mural;
+use super::types::{
+    ConversionResult, WeEffect, WeEffectFile, WeObject, WeObjectType, WeProject, WeScene,
+    WeMaterialFile, classify_we_object,
+};
+
+pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
+    let mut warnings = Vec::new();
+    let title = project.title.as_deref().unwrap_or("Converted Wallpaper");
+    let dest = create_conversion_dir(title)?;
+
+    // Open scene.pkg
+    let pkg_path = we_dir.join("scene.pkg");
+    if !pkg_path.exists() {
+        bail!("scene.pkg not found in '{}'", we_dir.display());
+    }
+
+    let mut pkg = PkgArchive::open(&pkg_path)
+        .with_context(|| format!("Failed to open scene.pkg in '{}'", we_dir.display()))?;
+
+    // Parse scene.json from inside the archive
+    let scene_bytes = pkg.read_file("scene.json")
+        .context("Failed to read scene.json from pkg")?
+        .context("scene.json not found inside scene.pkg")?;
+    let scene_json = String::from_utf8_lossy(&scene_bytes);
+    let scene: WeScene = serde_json::from_str(&scene_json)
+        .map_err(|e| anyhow::anyhow!("Failed to parse scene.json: {e}"))?;
+
+    // Determine canvas dimensions
+    let (canvas_w, canvas_h) = {
+        let proj = scene.general.as_ref()
+            .and_then(|g| g.orthogonal_projection.as_ref())
+            .or_else(|| project.general.as_ref()
+                .and_then(|g| g.orthogonal_projection.as_ref()));
+        match proj {
+            Some(p) if p.auto != Some(true) => (p.width, p.height),
+            _ => (1920.0, 1080.0),
+        }
+    };
+
+    // Convert objects to layers + groups
+    let mut layers: Vec<LayerDef> = Vec::new();
+    let mut groups: Vec<LayerGroup> = Vec::new();
+    let objects = scene.objects.unwrap_or_default();
+
+    for obj in &objects {
+        let obj_type = classify_we_object(obj);
+        let obj_name = obj.name.clone().unwrap_or_else(|| "unnamed".to_string());
+        let obj_id = obj.id.unwrap_or(0);
+        let layer_id = sanitize_layer_id(&format!("obj-{obj_id}"));
+
+        // Track layer IDs produced by this object for group assignment.
+        let mut obj_layer_ids: Vec<String> = Vec::new();
+
+        match obj_type {
+            WeObjectType::Image => {
+                // Warn if this object's visibility is property-driven.
+                check_prop_visibility(&obj.visible, &obj_name, &mut warnings);
+
+                // Try to resolve image file from model chain
+                if let Some(image_path) = &obj.image {
+                    match extract_image_layer(
+                        &mut pkg,
+                        we_dir,
+                        &dest,
+                        image_path,
+                        &layer_id,
+                        &mut warnings,
+                    ) {
+                        Ok(Some(src_name)) => {
+                            let transform = we_transform_to_mural(
+                                &obj.origin,
+                                &obj.scale,
+                                &obj.angles,
+                                canvas_w,
+                                canvas_h,
+                            );
+                            let layer = LayerDef {
+                                id: layer_id.clone(),
+                                name: obj_name.clone(),
+                                layer_type: LayerType::Image,
+                                src: Some(src_name),
+                                visible: we_visible(&obj.visible),
+                                opacity: obj.alpha.unwrap_or(1.0),
+                                blend_mode: BlendMode::Normal,
+                                properties: HashMap::new(),
+                                loop_video: true,
+                                fit: VideoFit::Cover,
+                                muted: false,
+                                color: None,
+                                transform,
+                                parallax: 0.0,
+                                inputs: HashMap::new(),
+                                mask_id: None,
+                                sprite_sheet: None,
+                                text_config: None,
+                                input_configs: HashMap::new(),
+                                vertex_src: None,
+                                particle_config: None,
+                                passes: vec![],
+                            };
+                            obj_layer_ids.push(layer_id.clone());
+                            layers.push(layer);
+                        }
+                        Ok(None) => {
+                            warnings.push(format!(
+                                "Object '{}' ({}): image not extractable, skipped",
+                                obj_name, image_path
+                            ));
+                        }
+                        Err(e) => {
+                            warnings.push(format!(
+                                "Object '{}' ({}): image extraction failed: {}",
+                                obj_name, image_path, e
+                            ));
+                        }
+                    }
+                }
+
+                // Extract shader effects attached to this image object.
+                // Each effect becomes a single shader layer with multi-pass support.
+                if let Some(effects) = &obj.effects {
+                    let mut prev_layer_id = layer_id.clone();
+                    for effect in effects {
+                        if let Some(effect_file) = &effect.file {
+                            let eff_fallback = {
+                                let p = Path::new(effect_file.as_str());
+                                p.parent()
+                                    .and_then(|d| d.file_name())
+                                    .and_then(|n| n.to_str())
+                                    .filter(|n| !n.is_empty() && *n != "effects")
+                                    .unwrap_or_else(|| {
+                                        p.file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("effect")
+                                    })
+                            };
+                            let eff_name = effect.name.as_deref()
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or(eff_fallback);
+                            check_prop_visibility(&effect.visible, eff_name, &mut warnings);
+                            let eff_id_base = sanitize_layer_id(
+                                &format!("{}-{}", layer_id, sanitize_layer_id(eff_name))
+                            );
+                            let existing_ids: std::collections::HashSet<&str> =
+                                layers.iter().map(|l: &LayerDef| l.id.as_str()).collect();
+                            let eff_id = if !existing_ids.contains(eff_id_base.as_str()) {
+                                eff_id_base
+                            } else {
+                                let mut n = 2u32;
+                                loop {
+                                    let candidate = format!("{}-{}", eff_id_base, n);
+                                    if !existing_ids.contains(candidate.as_str()) {
+                                        break candidate;
+                                    }
+                                    n += 1;
+                                }
+                            };
+
+                            let effect_passes = super::effects::extract_effect_pipeline(
+                                &mut pkg,
+                                we_dir,
+                                &dest,
+                                effect_file,
+                                effect,
+                                &eff_id,
+                                &prev_layer_id,
+                                None, // object blend mode on the image layer
+                                &mut warnings,
+                            );
+
+                            if let Some(first_pass) = effect_passes.first() {
+                                // Build a single shader layer from the passes.
+                                // Pass 0 → LayerDef.src / inputs; passes[1..] → LayerDef.passes.
+                                let eff_layer = LayerDef {
+                                    id: eff_id.clone(),
+                                    name: effect.name.as_deref()
+                                        .filter(|n| !n.is_empty())
+                                        .map(|s| s.to_string())
+                                        .unwrap_or_else(|| eff_name.to_string()),
+                                    layer_type: LayerType::Shader,
+                                    src: Some(first_pass.src.clone()),
+                                    visible: true,
+                                    opacity: 1.0,
+                                    blend_mode: effect_passes.last()
+                                        .map(|p| p.blend_mode.clone())
+                                        .unwrap_or(BlendMode::Normal),
+                                    properties: first_pass.properties.clone(),
+                                    loop_video: true,
+                                    fit: VideoFit::Cover,
+                                    muted: false,
+                                    color: None,
+                                    transform: LayerTransform::default(),
+                                    parallax: 0.0,
+                                    inputs: first_pass.inputs.clone(),
+                                    mask_id: None,
+                                    sprite_sheet: None,
+                                    text_config: None,
+                                    input_configs: HashMap::new(),
+                                    vertex_src: None,
+                                    particle_config: None,
+                                    passes: effect_passes[1..].to_vec(),
+                                };
+                                prev_layer_id = eff_id.clone();
+                                obj_layer_ids.push(eff_id);
+                                layers.push(eff_layer);
+                            }
+                        }
+                    }
+                }
+            }
+            WeObjectType::Sound => {
+                let filenames = extract_sound_files(
+                    obj.sound.as_ref().unwrap(),
+                    &mut pkg,
+                    we_dir,
+                    &dest,
+                    &mut warnings,
+                );
+                if filenames.is_empty() {
+                    warnings.push(format!(
+                        "Object '{}': sound object has no extractable audio files — skipped",
+                        obj_name
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "Object '{}': sound object — copied {} file(s) ({}) but sound layers \
+                         are not yet supported in Mural",
+                        obj_name,
+                        filenames.len(),
+                        filenames.join(", ")
+                    ));
+                }
+            }
+            WeObjectType::Particle => {
+                if let Some(particle_val) = &obj.particle {
+                    match super::particles::convert_particle_object(
+                        particle_val,
+                        obj,
+                        &layer_id,
+                        &obj_name,
+                        &mut pkg,
+                        we_dir,
+                        &dest,
+                        &mut warnings,
+                        canvas_w,
+                        canvas_h,
+                    ) {
+                        Some(layer) => {
+                            obj_layer_ids.push(layer_id.clone());
+                            layers.push(layer);
+                        }
+                        None => {} // warnings already pushed
+                    }
+                } else {
+                    warnings.push(format!(
+                        "Object '{}': particle object with no data — skipped",
+                        obj_name
+                    ));
+                }
+            }
+            WeObjectType::Text => {
+                if let Some(layer) = convert_text_object(
+                    obj,
+                    &layer_id,
+                    &obj_name,
+                    &obj.visible,
+                    obj.alpha,
+                    canvas_w,
+                    canvas_h,
+                    &mut warnings,
+                ) {
+                    obj_layer_ids.push(layer_id.clone());
+                    layers.push(layer);
+                }
+            }
+            WeObjectType::Unknown => {
+                warnings.push(format!("Object '{}': unrecognized object type, skipped", obj_name));
+            }
+        }
+
+        // Create a group when the object produced 2+ layers (image + effects).
+        if obj_layer_ids.len() > 1 {
+            groups.push(LayerGroup {
+                id: format!("{}-group", layer_id),
+                name: obj_name.clone(),
+                collapsed: false,
+                layers: obj_layer_ids,
+            });
+        }
+    }
+
+    // Map global properties
+    let properties = convert_properties(project, &mut warnings);
+    let preview_name = copy_preview(project, we_dir, &dest);
+
+    let manifest = MuralManifest {
+        version: "1".to_string(),
+        wallpaper_type: WallpaperType::Scene,
+        title: title.to_string(),
+        description: project.description.clone().unwrap_or_default(),
+        author: String::new(),
+        tags: project.tags.clone().unwrap_or_default(),
+        entry: "__scene_harness.html".to_string(),
+        preview: preview_name,
+        audio: false,
+        properties,
+        loop_video: true,
+        fit: VideoFit::Cover,
+        muted: false,
+        layers,
+        groups,
+        property_groups: Vec::new(),
+    };
+    write_manifest(&dest, &manifest)?;
+
+    Ok(ConversionResult {
+        path: dest.to_string_lossy().into_owned(),
+        warnings,
+    })
+}
+
+// ── Image / shader extraction ─────────────────────────────────────────────────
+
+/// Attempt to extract a texture from the model→material→texture chain inside
+/// the pkg.  Returns the filename within `dest` if successful, or `None` if
+/// the texture is in a format we cannot extract (e.g. `.tex` / TEXV).
+pub fn extract_image_layer(
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    model_path: &str,
+    layer_id: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<String>> {
+    // Try to read model JSON from pkg or filesystem
+    let model_json = read_text_from_pkg_or_fs(pkg, we_dir, model_path)?;
+    let model_val: serde_json::Value = serde_json::from_str(&model_json)
+        .with_context(|| format!("Failed to parse model JSON '{}'", model_path))?;
+
+    // model.json → .material path
+    let material_path = model_val
+        .get("material")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("model.json '{}' has no 'material' field", model_path))?;
+
+    // material.json → texture path
+    let material_json = read_text_from_pkg_or_fs(pkg, we_dir, material_path)
+        .with_context(|| format!("Cannot read material '{}'", material_path))?;
+    let material_val: serde_json::Value = serde_json::from_str(&material_json)
+        .with_context(|| format!("Failed to parse material JSON '{}'", material_path))?;
+
+    // Find the first texture in the passes[0].textures array
+    let texture_path = material_val
+        .get("passes")
+        .and_then(|p| p.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|pass| pass.get("textures"))
+        .and_then(|t| t.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if texture_path.is_empty() {
+        return Ok(None);
+    }
+
+    // Extract standard image formats: png, jpg, jpeg, gif, webp, bmp
+    let ext = Path::new(texture_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // TEXV (.tex) and extensionless paths (WE implicit .tex): decode with tex module
+    if texture_path.ends_with(".tex") || ext.is_empty() {
+        let tex_data = match read_bytes_from_pkg_or_fs(pkg, we_dir, texture_path)? {
+            Some(d) => d,
+            None => {
+                warnings.push(format!("Texture '{}': not found in pkg or filesystem — skipped", texture_path));
+                return Ok(None);
+            }
+        };
+        let basename = format!(
+            "{}-{}",
+            layer_id,
+            Path::new(texture_path)
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "texture".to_string())
+        );
+        return match crate::wallpaper::tex::extract_tex(&tex_data, dest, &basename, warnings)? {
+            Some(out_path) => Ok(Some(
+                out_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )),
+            None => Ok(None),
+        };
+    }
+
+    let supported = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    if !supported.contains(&ext.as_str()) {
+        warnings.push(format!("Texture '{}': unsupported format '.{}', skipped", texture_path, ext));
+        return Ok(None);
+    }
+
+    // Derive output filename
+    let out_filename = format!(
+        "{}-{}",
+        layer_id,
+        Path::new(texture_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("texture.{}", ext))
+    );
+    let out_path = dest.join(&out_filename);
+
+    // Try pkg first, then filesystem
+    let found = pkg.extract_file(texture_path, &out_path)
+        .with_context(|| format!("Failed to extract '{}' from pkg", texture_path))?;
+
+    if !found {
+        // Try filesystem
+        let fs_path = we_dir.join(texture_path);
+        if fs_path.exists() {
+            std::fs::copy(&fs_path, &out_path)
+                .with_context(|| format!("Failed to copy '{}'", fs_path.display()))?;
+        } else {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(out_filename))
+}
+
+/// Extract an auxiliary effect texture (iChannel1/2/3) from the pkg.
+pub fn extract_effect_texture(
+    pkg: &mut PkgArchive,
+    dest: &Path,
+    layer_id: &str,
+    channel: u8,
+    tex_ref: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<String>> {
+    // Try "materials/{tex_ref}.tex" first, then stem match
+    let with_prefix = format!("materials/{}.tex", tex_ref);
+    let data = if let Some(d) = pkg.read_file(&with_prefix)? {
+        d
+    } else if let Some(d) = pkg.read_file_by_name_or_stem(&format!("materials/{}", tex_ref))? {
+        d
+    } else {
+        warnings.push(format!(
+            "Effect texture '{}' (iChannel{}) not found in pkg — skipped",
+            tex_ref, channel
+        ));
+        return Ok(None);
+    };
+
+    let stem = Path::new(tex_ref)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("ch{}", channel));
+    let basename = format!("{}-ch{}-{}", layer_id, channel, stem);
+
+    match crate::wallpaper::tex::extract_tex(&data, dest, &basename, warnings) {
+        Ok(Some(out_path)) => Ok(Some(
+            out_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )),
+        Ok(None) => Ok(None),
+        Err(e) => {
+            warnings.push(format!(
+                "Effect texture '{}' (iChannel{}): decode error: {} — skipped",
+                tex_ref, channel, e
+            ));
+            Ok(None)
+        }
+    }
+}
+
+/// Extract a GLSL shader from a WE effect, following the full chain:
+/// effect.json → material.json → shaders/{stem}.frag
+pub fn extract_shader_layer(
+    pkg: &mut PkgArchive,
+    _we_dir: &Path,
+    dest: &Path,
+    effect_file: &str,
+    effect: &WeEffect,
+    layer_id: &str,
+    prev_layer_id: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<LayerDef>> {
+    let display_name: std::borrow::Cow<str> = effect.name.as_deref()
+        .filter(|n| !n.is_empty())
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| {
+            let dir_name = Path::new(effect_file)
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty() && *n != "effects")
+                .unwrap_or(effect_file);
+            std::borrow::Cow::Borrowed(dir_name)
+        });
+
+    // ── Step 1: Read and parse the effect JSON ────────────────────────────────
+    let effect_bytes = match pkg.read_file(effect_file)? {
+        Some(b) => b,
+        None => {
+            warnings.push(format!(
+                "Effect '{}': effect.json not found in pkg — skipped",
+                display_name
+            ));
+            return Ok(None);
+        }
+    };
+    let effect_json: WeEffectFile = match serde_json::from_slice(&effect_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!(
+                "Effect '{}': failed to parse effect.json: {} — skipped",
+                display_name, e
+            ));
+            return Ok(None);
+        }
+    };
+
+    // ── Step 2: Resolve the material path ─────────────────────────────────────
+    let material_path = match effect_json.passes.first()
+        .and_then(|p| p.material.as_deref())
+    {
+        Some(m) => m.to_string(),
+        None => {
+            warnings.push(format!(
+                "Effect '{}': no material in effect.json passes — skipped",
+                display_name
+            ));
+            return Ok(None);
+        }
+    };
+
+    // ── Step 3: Read and parse the material JSON ──────────────────────────────
+    let material_bytes = match pkg.read_file(&material_path)? {
+        Some(b) => b,
+        None => {
+            warnings.push(format!(
+                "Effect '{}': material '{}' not found in pkg — skipped",
+                display_name, material_path
+            ));
+            return Ok(None);
+        }
+    };
+    let material_json: WeMaterialFile = match serde_json::from_slice(&material_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!(
+                "Effect '{}': failed to parse material '{}': {} — skipped",
+                display_name, material_path, e
+            ));
+            return Ok(None);
+        }
+    };
+
+    // ── Step 4: Resolve the shader stem and GLSL file path ───────────────────
+    let shader_stem = match material_json.passes.first()
+        .and_then(|p| p.shader.as_deref())
+    {
+        Some(s) => s.to_string(),
+        None => {
+            warnings.push(format!(
+                "Effect '{}': no shader in material '{}' — skipped",
+                display_name, material_path
+            ));
+            return Ok(None);
+        }
+    };
+
+    let frag_path = format!("shaders/{}.frag", shader_stem);
+    let shader_bytes = match pkg.read_file(&frag_path)? {
+        Some(b) => b,
+        None => {
+            warnings.push(format!(
+                "Effect '{}': shader '{}' not found in pkg — skipped",
+                display_name, frag_path
+            ));
+            return Ok(None);
+        }
+    };
+    let shader_src = String::from_utf8_lossy(&shader_bytes).into_owned();
+
+    // ── Step 5: Resolve texture assignments for this effect pass ─────────────
+    let mat_textures: &[serde_json::Value] = material_json.passes.first()
+        .map(|p| p.textures.as_slice())
+        .unwrap_or(&[]);
+    let scene_pass = effect.passes.as_ref().and_then(|ps| ps.first());
+    let scene_textures: &[serde_json::Value] = scene_pass
+        .map(|p| p.textures.as_slice())
+        .unwrap_or(&[]);
+
+    // Build assigned_slots: slot N is true when scene or material supplies a texture.
+    let max_tex = mat_textures.len().max(scene_textures.len()).min(8);
+    let assigned_slots: Vec<bool> = (0..max_tex)
+        .map(|i| {
+            let sv = scene_textures.get(i).unwrap_or(&serde_json::Value::Null);
+            let mv = mat_textures.get(i).unwrap_or(&serde_json::Value::Null);
+            !sv.is_null() || !mv.is_null()
+        })
+        .collect();
+
+    // Raw vertex source (for array-varying tap reconstruction in the fragment).
+    let raw_vertex_src = pkg
+        .read_file(&format!("shaders/{}.vert", shader_stem))
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+
+    // ── Step 6: Convert WE GLSL conventions to Mural's ───────────────────────
+    let glsl_ctx = WeGlslContext {
+        combo_overrides: scene_pass
+            .map(|p| p.combos.clone())
+            .unwrap_or_default(),
+        const_shader_values: scene_pass
+            .map(|p| p.const_shader_values.clone())
+            .unwrap_or_default(),
+        assigned_slots,
+        // Shaders come from a pkg archive; use the WE dir as the base so that
+        // any loose .h files sitting next to project.json can be resolved.
+        base_dir: Some(_we_dir.to_path_buf()),
+        vertex_src: raw_vertex_src,
+    };
+    let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
+
+    let glsl_filename = format!("{}.glsl", layer_id);
+    let glsl_path = dest.join(&glsl_filename);
+
+    std::fs::write(&glsl_path, &converted)
+        .with_context(|| format!("Failed to write shader '{}'", glsl_path.display()))?;
+
+    for issue in &issues {
+        warnings.push(format!("Effect '{}' ({}): {}", display_name, frag_path, issue));
+    }
+    if issues.is_empty() {
+        warnings.push(format!(
+            "Effect '{}': shader auto-converted from '{}' — review recommended",
+            display_name, frag_path
+        ));
+    }
+
+    // ── Step 6b: Read and convert vertex shader if present ────────────────────
+    let vertex_src = super::vertex::read_and_convert_vertex_shader(
+        pkg, &shader_stem, None, Some(_we_dir),
+    ).and_then(|vert_src| {
+        let vert_filename = format!("{}.vert", layer_id);
+        match std::fs::write(dest.join(&vert_filename), &vert_src) {
+            Ok(()) => Some(vert_filename),
+            Err(e) => {
+                warnings.push(format!(
+                    "Effect '{}': failed to write vertex shader: {}",
+                    display_name, e
+                ));
+                None
+            }
+        }
+    });
+
+    // ── Step 7: Build iChannel inputs ─────────────────────────────────────────
+    let mut inputs: HashMap<u8, String> = HashMap::new();
+    inputs.insert(0u8, prev_layer_id.to_string());
+
+    let max_ch = mat_textures.len().max(scene_textures.len()).min(4);
+    for ch in 1..max_ch {
+        let val = scene_textures.get(ch).unwrap_or(&serde_json::Value::Null);
+        let val = if val.is_null() {
+            mat_textures.get(ch).unwrap_or(&serde_json::Value::Null)
+        } else {
+            val
+        };
+        if let Some(tex_ref) = val.as_str() {
+            if let Some(filename) = extract_effect_texture(
+                pkg, dest, layer_id, ch as u8, tex_ref, warnings,
+            )? {
+                inputs.insert(ch as u8, filename);
+            }
+        }
+    }
+
+    let layer = LayerDef {
+        id: layer_id.to_string(),
+        name: effect.name.as_deref()
+            .filter(|n| !n.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| layer_id.to_string()),
+        layer_type: LayerType::Shader,
+        src: Some(glsl_filename),
+        visible: true,
+        opacity: 1.0,
+        blend_mode: BlendMode::Normal,
+        properties: extracted_props,
+        loop_video: true,
+        fit: VideoFit::Cover,
+        muted: false,
+        color: None,
+        transform: LayerTransform::default(),
+        parallax: 0.0,
+        inputs,
+        mask_id: None,
+        sprite_sheet: None,
+        text_config: None,
+        input_configs: HashMap::new(),
+        vertex_src,
+        particle_config: None,
+        passes: vec![],
+    };
+    Ok(Some(layer))
+}
+
+// ── Sound extraction ──────────────────────────────────────────────────────────
+
+/// Extract audio files referenced by a WE sound object.
+pub fn extract_sound_files(
+    sound_val: &serde_json::Value,
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let entries: Vec<&serde_json::Value> = if let Some(arr) = sound_val.as_array() {
+        arr.iter().collect()
+    } else {
+        vec![sound_val]
+    };
+
+    let mut copied = Vec::new();
+
+    for entry in entries {
+        let filename = match entry.get("filename").and_then(|v| v.as_str()) {
+            Some(f) if !f.is_empty() => f,
+            _ => continue,
+        };
+
+        let dest_name = Path::new(filename)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| filename.to_string());
+        let dest_path = dest.join(&dest_name);
+
+        let found = (|| -> anyhow::Result<bool> {
+            if let Some(bytes) = pkg.read_file(filename)? {
+                std::fs::write(&dest_path, &bytes)?;
+                return Ok(true);
+            }
+            let fs_src = we_dir.join(filename);
+            if fs_src.exists() {
+                std::fs::copy(&fs_src, &dest_path)?;
+                return Ok(true);
+            }
+            Ok(false)
+        })();
+
+        match found {
+            Ok(true) => copied.push(dest_name),
+            Ok(false) => warnings.push(format!(
+                "Sound file '{}': not found in pkg or WE directory — skipped",
+                filename
+            )),
+            Err(e) => warnings.push(format!(
+                "Sound file '{}': copy failed: {} — skipped",
+                filename, e
+            )),
+        }
+    }
+
+    copied
+}
+
+// ── Text layer conversion ─────────────────────────────────────────────────────
+
+/// Convert a WE text object into a Mural `LayerType::Text` layer.
+pub fn convert_text_object(
+    obj: &WeObject,
+    layer_id: &str,
+    obj_name: &str,
+    visible_val: &serde_json::Value,
+    alpha: Option<f64>,
+    canvas_w: f64,
+    canvas_h: f64,
+    warnings: &mut Vec<String>,
+) -> Option<LayerDef> {
+    let text_val = obj.text.as_ref()?;
+
+    let content = text_val
+        .get("text")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "Object '{}': text object has no 'text' field — using empty string",
+                obj_name
+            ));
+            ""
+        })
+        .to_string();
+
+    let font_family = text_val
+        .get("font")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|f| format!("{}, sans-serif", f))
+        .unwrap_or_else(|| "sans-serif".to_string());
+
+    let font_size = text_val
+        .get("fontsize")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(32.0)
+        .max(1.0);
+
+    let color = text_val
+        .get("color")
+        .and_then(|v| v.as_str())
+        .and_then(we_color_to_hex)
+        .unwrap_or_else(|| "#ffffff".to_string());
+
+    let align = match text_val.get("align").and_then(|v| v.as_i64()) {
+        Some(0) => TextAlign::Left,
+        Some(2) => TextAlign::Right,
+        _ => TextAlign::Center,
+    };
+
+    if let serde_json::Value::Object(vis_obj) = visible_val {
+        if let Some(prop_name) = vis_obj.get("user").and_then(|v| v.as_str()) {
+            warnings.push(format!(
+                "Object '{}' (text): visibility is controlled by property '{}' — \
+                 using default state; runtime control requires manual wiring",
+                obj_name, prop_name
+            ));
+        }
+    }
+
+    let transform = we_transform_to_mural(
+        &obj.origin,
+        &obj.scale,
+        &obj.angles,
+        canvas_w,
+        canvas_h,
+    );
+
+    Some(LayerDef {
+        id: layer_id.to_string(),
+        name: obj_name.to_string(),
+        layer_type: LayerType::Text,
+        src: None,
+        visible: we_visible(visible_val),
+        opacity: alpha.unwrap_or(1.0),
+        blend_mode: BlendMode::Normal,
+        properties: HashMap::new(),
+        loop_video: false,
+        fit: VideoFit::Cover,
+        muted: false,
+        color: None,
+        transform,
+        parallax: 0.0,
+        inputs: HashMap::new(),
+        mask_id: None,
+        sprite_sheet: None,
+        text_config: Some(TextConfig {
+            content,
+            font_family,
+            font_size,
+            color,
+            align,
+            dynamic: false,
+        }),
+        input_configs: HashMap::new(),
+        vertex_src: None,
+        particle_config: None,
+        passes: vec![],
+    })
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::types::{WeObject};
+    use crate::wallpaper::pkg::PkgArchive;
+
+    fn make_text_obj(text_val: serde_json::Value) -> WeObject {
+        WeObject {
+            id: Some(99),
+            name: Some("Label".into()),
+            image: None,
+            visible: serde_json::Value::Bool(true),
+            alpha: Some(0.9),
+            origin: serde_json::json!("960.0 540.0 0.0"),
+            scale: serde_json::Value::Null,
+            angles: serde_json::Value::Null,
+            effects: None,
+            text: Some(text_val),
+            particle: None,
+            sound: None,
+            instanceoverride: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn test_convert_text_object_basic() {
+        let obj = make_text_obj(serde_json::json!({
+            "text": "Hello World",
+            "font": "Arial",
+            "fontsize": 48,
+            "color": "1 0 0",
+            "align": 2
+        }));
+        let mut warnings = Vec::new();
+        let layer = convert_text_object(
+            &obj, "obj-99", "Label", &obj.visible, obj.alpha,
+            1920.0, 1080.0, &mut warnings,
+        ).expect("should produce a layer");
+        assert_eq!(layer.layer_type, LayerType::Text);
+        assert_eq!(layer.opacity, 0.9);
+        assert!(layer.visible);
+        let tc = layer.text_config.unwrap();
+        assert_eq!(tc.content, "Hello World");
+        assert_eq!(tc.font_family, "Arial, sans-serif");
+        assert!((tc.font_size - 48.0).abs() < 1e-6);
+        assert_eq!(tc.color, "#ff0000");
+        assert_eq!(tc.align, TextAlign::Right);
+        assert!(!tc.dynamic);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn test_convert_text_object_defaults() {
+        let obj = make_text_obj(serde_json::json!({ "text": "Hi" }));
+        let mut warnings = Vec::new();
+        let layer = convert_text_object(
+            &obj, "obj-99", "Label", &obj.visible, None,
+            1920.0, 1080.0, &mut warnings,
+        ).unwrap();
+        let tc = layer.text_config.unwrap();
+        assert_eq!(tc.font_family, "sans-serif");
+        assert!((tc.font_size - 32.0).abs() < 1e-6);
+        assert_eq!(tc.color, "#ffffff");
+        assert_eq!(tc.align, TextAlign::Center);
+    }
+
+    #[test]
+    fn test_convert_text_object_prop_visibility_warns() {
+        let mut obj = make_text_obj(serde_json::json!({ "text": "Cond" }));
+        obj.visible = serde_json::json!({"user": "showLabel", "value": false});
+        let mut warnings = Vec::new();
+        let layer = convert_text_object(
+            &obj, "obj-99", "Label", &obj.visible, None,
+            1920.0, 1080.0, &mut warnings,
+        ).unwrap();
+        assert!(!layer.visible); // default state from "value": false
+        assert!(warnings.iter().any(|w| w.contains("showLabel")));
+    }
+
+    #[test]
+    fn test_extract_sound_files_from_fs() {
+        let tmp = std::env::temp_dir().join("mural_test_sound_extract_we");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src_audio = tmp.join("ambient.ogg");
+        std::fs::write(&src_audio, b"fake ogg").unwrap();
+
+        // Build a minimal empty pkg
+        let pkg_bytes = {
+            let ver = b"PKGV0013\0";
+            let mut v = Vec::new();
+            v.extend_from_slice(&(ver.len() as u32).to_le_bytes());
+            v.extend_from_slice(ver);
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v
+        };
+        let pkg_file = tmp.join("scene_snd.pkg");
+        std::fs::write(&pkg_file, &pkg_bytes).unwrap();
+        let mut pkg = PkgArchive::open(&pkg_file).unwrap();
+
+        let sound_val = serde_json::json!([{"filename": "ambient.ogg", "loop": true}]);
+        let dest = tmp.join("dest_sound_we");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut warnings = Vec::new();
+        let copied = extract_sound_files(&sound_val, &mut pkg, &tmp, &dest, &mut warnings);
+        assert_eq!(copied, vec!["ambient.ogg"]);
+        assert!(dest.join("ambient.ogg").exists());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn test_extract_sound_files_missing() {
+        let tmp = std::env::temp_dir().join("mural_test_sound_missing_we");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pkg_bytes = {
+            let ver = b"PKGV0013\0";
+            let mut v = Vec::new();
+            v.extend_from_slice(&(ver.len() as u32).to_le_bytes());
+            v.extend_from_slice(ver);
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v
+        };
+        let pkg_file = tmp.join("scene2_we.pkg");
+        std::fs::write(&pkg_file, &pkg_bytes).unwrap();
+        let mut pkg = PkgArchive::open(&pkg_file).unwrap();
+
+        let sound_val = serde_json::json!([{"filename": "nonexistent.mp3"}]);
+        let dest = tmp.join("dest_sound2_we");
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut warnings = Vec::new();
+        let copied = extract_sound_files(&sound_val, &mut pkg, &tmp, &dest, &mut warnings);
+        assert!(copied.is_empty());
+        assert!(warnings.iter().any(|w| w.contains("nonexistent.mp3")));
+    }
+
+    #[test]
+    fn test_classify_we_object_image() {
+        let obj = WeObject {
+            id: Some(1),
+            name: Some("bg".into()),
+            image: Some("models/bg.json".into()),
+            visible: serde_json::Value::Null,
+            alpha: None,
+            origin: serde_json::Value::Null,
+            scale: serde_json::Value::Null,
+            angles: serde_json::Value::Null,
+            effects: None,
+            text: None,
+            particle: None,
+            sound: None,
+            instanceoverride: serde_json::Value::Null,
+        };
+        assert_eq!(classify_we_object(&obj), WeObjectType::Image);
+    }
+
+    #[test]
+    fn test_classify_we_object_sound() {
+        let obj = WeObject {
+            id: Some(2),
+            name: Some("rain".into()),
+            image: None,
+            visible: serde_json::Value::Null,
+            alpha: None,
+            origin: serde_json::Value::Null,
+            scale: serde_json::Value::Null,
+            angles: serde_json::Value::Null,
+            effects: None,
+            text: None,
+            particle: None,
+            sound: Some(serde_json::json!({})),
+            instanceoverride: serde_json::Value::Null,
+        };
+        assert_eq!(classify_we_object(&obj), WeObjectType::Sound);
+    }
+
+    #[test]
+    fn test_classify_we_object_particle() {
+        let obj = WeObject {
+            id: Some(3),
+            name: Some("sparks".into()),
+            image: None,
+            visible: serde_json::Value::Null,
+            alpha: None,
+            origin: serde_json::Value::Null,
+            scale: serde_json::Value::Null,
+            angles: serde_json::Value::Null,
+            effects: None,
+            text: None,
+            particle: Some(serde_json::json!({})),
+            sound: None,
+            instanceoverride: serde_json::Value::Null,
+        };
+        assert_eq!(classify_we_object(&obj), WeObjectType::Particle);
+    }
+}

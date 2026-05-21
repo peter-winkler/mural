@@ -1,0 +1,206 @@
+//! Wallpaper Engine data types used during conversion.
+
+use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+
+/// Extract an f64 from a WE scalar field that may be either a plain number, a
+/// property-bound map `{"user": "<prop>", "value": <number>}`, or a numeric
+/// string. Returns `None` for any other shape (null, absent, etc.).
+pub fn we_value_to_f64(v: &serde_json::Value) -> Option<f64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::Object(m) => m.get("value").and_then(|x| x.as_f64()),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Serde adapter: deserialize an `Option<f64>` that tolerates the property-bound
+/// `{"user","value"}` map form WE uses for animatable scalars (e.g. `alpha`).
+fn de_we_opt_f64<'de, D>(de: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(de)?;
+    Ok(we_value_to_f64(&v))
+}
+
+/// The result of a successful WE→Mural conversion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversionResult {
+    /// Absolute path to the newly-created Mural wallpaper directory.
+    pub path: String,
+    /// Non-fatal warnings (skipped assets, unsupported features, etc.).
+    pub warnings: Vec<String>,
+}
+
+// ── WE data structures ────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct WeProject {
+    #[serde(rename = "type")]
+    pub wallpaper_type: String,
+    pub file: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub preview: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub general: Option<WeGeneral>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeGeneral {
+    pub properties: Option<HashMap<String, WeProperty>>,
+    #[serde(rename = "orthogonalprojection")]
+    pub orthogonal_projection: Option<WeProjection>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeProjection {
+    #[serde(default = "default_1920")]
+    pub width: f64,
+    #[serde(default = "default_1080")]
+    pub height: f64,
+    pub auto: Option<bool>,
+}
+
+fn default_1920() -> f64 { 1920.0 }
+fn default_1080() -> f64 { 1080.0 }
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeProperty {
+    #[serde(rename = "type")]
+    pub prop_type: Option<String>,
+    pub text: Option<String>,
+    pub value: Option<serde_json::Value>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub options: Option<Vec<WeComboOption>>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeComboOption {
+    pub label: Option<String>,
+    pub value: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeScene {
+    pub objects: Option<Vec<WeObject>>,
+    pub general: Option<WeSceneGeneral>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeSceneGeneral {
+    #[serde(rename = "orthogonalprojection")]
+    pub orthogonal_projection: Option<WeProjection>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeObject {
+    pub id: Option<u64>,
+    pub name: Option<String>,
+    pub image: Option<String>,
+    // `visible` is normally a bool, but WE also uses `{"user": "<prop>", "value": <bool>}`
+    // when visibility is controlled by a user property.
+    #[serde(default = "serde_json::Value::default")]
+    pub visible: serde_json::Value,
+    // `alpha` is normally a number, but WE also property-binds it as
+    // `{"user": "<prop>", "value": <number>}` — accept either form.
+    #[serde(default, deserialize_with = "de_we_opt_f64")]
+    pub alpha: Option<f64>,
+    // WE stores these as space-separated strings: "x y z"
+    // They may also be absent (separators, sound-only objects, etc.)
+    #[serde(default)]
+    pub origin: serde_json::Value,
+    #[serde(default)]
+    pub scale: serde_json::Value,
+    #[serde(default)]
+    pub angles: serde_json::Value,
+    pub effects: Option<Vec<WeEffect>>,
+    pub text: Option<serde_json::Value>,
+    pub particle: Option<serde_json::Value>,
+    pub sound: Option<serde_json::Value>,
+    /// Per-instance overrides for particle systems: multipliers for count/size/speed/alpha/lifetime
+    /// and optional colorn (RGB 0-1) color override.
+    #[serde(default)]
+    pub instanceoverride: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeEffect {
+    pub name: Option<String>,
+    pub file: Option<String>,
+    // Same dual-form as WeObject.visible
+    #[serde(default)]
+    pub visible: serde_json::Value,
+    pub passes: Option<Vec<WeEffectPass>>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct WeEffectPass {
+    pub shader: Option<String>,
+    #[serde(default)]
+    pub textures: Vec<serde_json::Value>,
+    /// Material property overrides from the scene (material_key → value).
+    #[serde(default, rename = "constantshadervalues")]
+    pub const_shader_values: HashMap<String, serde_json::Value>,
+    /// Explicit combo overrides from the scene (combo_name → value).
+    #[serde(default)]
+    pub combos: HashMap<String, i64>,
+}
+
+/// Minimal view of a WE effect.json file (separate file, inside .pkg).
+#[derive(Debug, Deserialize)]
+pub struct WeEffectFile {
+    pub passes: Vec<WeEffectFilePass>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeEffectFilePass {
+    pub material: Option<String>,
+    /// Optional command for non-material passes (e.g. "copy", "swap").
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+/// Minimal view of a WE material.json file (inside .pkg).
+#[derive(Debug, Deserialize)]
+pub struct WeMaterialFile {
+    pub passes: Vec<WeMaterialFilePass>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeMaterialFilePass {
+    pub shader: Option<String>,
+    #[serde(default)]
+    pub textures: Vec<serde_json::Value>,
+}
+
+/// WE object classification.
+#[derive(Debug, PartialEq)]
+pub enum WeObjectType {
+    Image,
+    Sound,
+    Particle,
+    Text,
+    Unknown,
+}
+
+/// Classify a WE object by its content type.
+pub fn classify_we_object(obj: &WeObject) -> WeObjectType {
+    if obj.sound.is_some() {
+        return WeObjectType::Sound;
+    }
+    if obj.particle.is_some() {
+        return WeObjectType::Particle;
+    }
+    if obj.text.is_some() {
+        return WeObjectType::Text;
+    }
+    if obj.image.is_some() {
+        return WeObjectType::Image;
+    }
+    WeObjectType::Unknown
+}
