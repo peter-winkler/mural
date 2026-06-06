@@ -89,6 +89,11 @@ pub fn convert_we_glsl_ctx(
     let src = evaluate_preprocessor(src, &combos);
     // Remove duplicate function definitions that survive from multiple includes
     // of different files that define the same helpers (e.g. blurl3a).
+    // Strip illegal `const` return qualifiers from function definitions
+    // (`const float foo(...)` → `float foo(...)`). GLSL ES forbids qualifiers on
+    // function returns; this also exposes the real return type so the dedup /
+    // built-in-redefinition passes below can see the function.
+    let src = strip_const_function_returns(&src);
     let src = deduplicate_glsl_functions(&src);
     let src = src.as_str();
 
@@ -1551,6 +1556,37 @@ impl VisitorMut for IntFloatFixer {
     }
 }
 
+/// Remove the `const` qualifier from function return types. Matches only when a
+/// `(` follows the name (a function definition), so constant declarations like
+/// `const float PI = 3.14;` are left untouched.
+fn strip_const_function_returns(src: &str) -> String {
+    let re = Regex::new(
+        r"(?m)^(\s*)const\s+((?:void|float|vec[234]|mat[234]|int|uint|bool|ivec[234]|uvec[234]|bvec[234])\s+\w+\s*\()"
+    ).unwrap();
+    re.replace_all(src, "${1}${2}").into_owned()
+}
+
+/// GLSL ES 3.00 built-in functions that a WE shader must not redefine. Used to
+/// drop user redefinitions (e.g. `float fract(float x){...}`) that would be a
+/// "cannot be redeclared" compile error. `saturate` is intentionally absent — it
+/// is NOT a GLSL built-in and is supplied by our preamble.
+fn is_glsl_builtin_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+            | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+            | "pow" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "inversesqrt"
+            | "abs" | "sign" | "floor" | "trunc" | "round" | "roundEven" | "ceil"
+            | "fract" | "mod" | "modf" | "min" | "max" | "clamp" | "mix" | "step"
+            | "smoothstep" | "isnan" | "isinf" | "floatBitsToInt" | "floatBitsToUint"
+            | "intBitsToFloat" | "uintBitsToFloat" | "length" | "distance" | "dot"
+            | "cross" | "normalize" | "faceforward" | "reflect" | "refract"
+            | "matrixCompMult" | "outerProduct" | "transpose" | "determinant"
+            | "inverse" | "dFdx" | "dFdy" | "fwidth" | "texture" | "textureLod"
+            | "textureProj" | "textureGrad" | "texelFetch"
+    )
+}
+
 fn is_float_returning_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -1679,13 +1715,17 @@ fn deduplicate_glsl_functions(src: &str) -> String {
             // name, so legitimate overloads (e.g. saturate(float)/saturate(vec3))
             // are all kept. Only genuine re-definitions (identical signature, e.g.
             // a helper included from two files) are dropped.
-            let fn_name = fn_signature_key(t, &caps[1]);
+            let bare_name = caps[1].to_string();
+            let fn_name = fn_signature_key(t, &bare_name);
             // Only treat as a definition if it's not a prototype (no trailing `;`)
             // and either has an opening brace or ends the signature with `)`.
             let is_def = !t.trim_end().ends_with(';')
                 && (t.contains('{') || t.trim_end().ends_with(')'));
             if is_def {
-                if seen.contains(&fn_name) {
+                // Drop user redefinitions of GLSL ES built-in functions (e.g. a WE
+                // shader defining its own `fract`/`mod`): redeclaring a built-in is
+                // a compile error, and the built-in is semantically equivalent.
+                if is_glsl_builtin_fn(&bare_name) || seen.contains(&fn_name) {
                     if t.contains('{') {
                         skip_depth = t.chars().filter(|&c| c == '{').count() as i32
                             - t.chars().filter(|&c| c == '}').count() as i32;
