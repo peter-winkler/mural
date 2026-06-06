@@ -602,6 +602,7 @@ vec2 rotateVec2(vec2 v, float a) {
 #define v_TexCoordBase       vec4(vUv, vUv)
 #define v_TexCoordMask       vec4(vUv, vUv)
 #define v_TexCoord23         vec4(vUv, vUv)
+#define v_TexCoord45         vec4(vUv, vUv)
 #define v_NoiseCoord         vec4(vUv, vUv)
 #define v_ReflectedCoord     vec2(vUv.x, 1.0 - vUv.y)
 #define v_PerspCoord         vec4(vUv, 0.0, 1.0)
@@ -896,6 +897,7 @@ static WE_KNOWN_GLOBALS: &[(&str, &str, &str, &[f64])] = &[
     ("g_TextureReductionScale","texturereductionscale","float", &[1.0]),
     ("g_AudioReactivity",      "audioreactivity",      "float", &[1.0]),
     ("g_Multiply",             "multiply",             "float", &[1.0]),
+    ("g_TimeScale",            "timescale",            "float", &[1.0]),
     ("g_Center",           "center",           "vec2", &[0.5, 0.5]),
     ("g_SpinCenter",       "spincenter",       "vec2", &[0.5, 0.5]),
     ("g_ParallaxPosition", "parallaxposition", "vec2", &[0.0, 0.0]),
@@ -1401,6 +1403,12 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
         }
     }
 
+    // Integer-valued symbols for condition evaluation: combos plus any
+    // `#define NAME <int>` encountered. WE shaders define named option constants
+    // (`#define BOTTOM 0`, `#define TOP 1`) and branch on `#if SHAPE == TOP`, so
+    // both sides of a comparison must resolve through this map.
+    let mut vals: std::collections::HashMap<String, i64> = combos.clone();
+
     let mut output: Vec<&str> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut active = true;
@@ -1410,9 +1418,14 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
 
         if let Some(rest) = t.strip_prefix("#define ") {
             // Track the defined symbol (first token of the rest).
-            let symbol = rest.split_whitespace().next().unwrap_or("");
+            let mut toks = rest.split_whitespace();
+            let symbol = toks.next().unwrap_or("");
             if active && !symbol.is_empty() {
                 defined.insert(symbol.to_string());
+                // Record an integer value (e.g. `#define TOP 1`) for #if resolution.
+                if let Some(v) = toks.next().and_then(|s| s.parse::<i64>().ok()) {
+                    vals.insert(symbol.to_string(), v);
+                }
             }
             // Emit the line only when in an active block — the GLSL compiler
             // needs to see #define constants (e.g. #define MAX_SAMPLES 64).
@@ -1428,7 +1441,7 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
             }
             // #undef is consumed here; don't pass to GLSL compiler.
         } else if let Some(rest) = t.strip_prefix("#if ") {
-            let taken = active && eval_condition(rest.trim(), combos);
+            let taken = active && eval_condition(rest.trim(), &vals);
             stack.push(Frame { parent_active: active, any_branch_taken: taken });
             active = taken;
         } else if let Some(rest) = t.strip_prefix("#ifdef ") {
@@ -1446,7 +1459,7 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
         } else if let Some(rest) = t.strip_prefix("#elif ") {
             if let Some(frame) = stack.last_mut() {
                 if frame.parent_active && !frame.any_branch_taken {
-                    let cond = eval_condition(rest.trim(), combos);
+                    let cond = eval_condition(rest.trim(), &vals);
                     if cond {
                         frame.any_branch_taken = true;
                     }
@@ -1472,19 +1485,36 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
     output.join("\n")
 }
 
-fn eval_condition(cond: &str, combos: &HashMap<String, i64>) -> bool {
+fn eval_condition(cond: &str, vals: &HashMap<String, i64>) -> bool {
+    // Resolve a token to an int: a known combo/define name, else an integer
+    // literal, else 0. This is what lets `#if SHAPE == TOP` work when the shader
+    // does `#define TOP 1` — both operands resolve through the same map.
+    fn resolve(tok: &str, vals: &HashMap<String, i64>) -> i64 {
+        let t = tok.trim().trim_matches(|c| c == '(' || c == ')').trim();
+        if let Some(v) = vals.get(t) {
+            return *v;
+        }
+        t.parse::<i64>().unwrap_or(0)
+    }
+    let cond = cond.trim();
+    // Boolean combinations (precedence: && binds tighter than ||). WE shaders use
+    // e.g. `#if SHAPE == CIRCLE_INNER || SHAPE == CIRCLE_OUTER`.
+    if cond.contains("||") {
+        return cond.split("||").any(|c| eval_condition(c, vals));
+    }
+    if cond.contains("&&") {
+        return cond.split("&&").all(|c| eval_condition(c, vals));
+    }
     if let Some((lhs, rhs)) = cond.split_once("==") {
-        let val: i64 = rhs.trim().parse().unwrap_or(0);
-        return combos.get(lhs.trim()).copied().unwrap_or(0) == val;
+        return resolve(lhs, vals) == resolve(rhs, vals);
     }
     if let Some((lhs, rhs)) = cond.split_once("!=") {
-        let val: i64 = rhs.trim().parse().unwrap_or(0);
-        return combos.get(lhs.trim()).copied().unwrap_or(0) != val;
+        return resolve(lhs, vals) != resolve(rhs, vals);
     }
     if let Some(name) = cond.strip_prefix('!') {
-        return combos.get(name.trim()).copied().unwrap_or(0) == 0;
+        return resolve(name, vals) == 0;
     }
-    combos.get(cond.trim()).copied().unwrap_or(0) != 0
+    resolve(cond, vals) != 0
 }
 
 // ── GLSL ES 1.00 int/float arithmetic fixer ───────────────────────────────────
