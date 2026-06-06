@@ -56,8 +56,14 @@ const FMT_R8: u32 = 9;
 struct TexvHeader {
     format: u32,
     fif: u32,
+    /// Actual image dimensions (the visible image; used to crop after decode).
     w: u32,
     h: u32,
+    /// Stored mip-0 dimensions — the pixel data is laid out at THIS width/height
+    /// (often padded to a power of two). Decode must use these for the stride,
+    /// then crop the top-left `w`×`h` region.
+    mip_w: u32,
+    mip_h: u32,
     compression: u32,
     uncompressed: u32,
     data_size: u32,
@@ -126,96 +132,88 @@ pub fn extract_tex(
     // ── Convert pixel format → PNG ────────────────────────────────────────────
     let out = dest_dir.join(format!("{}.png", basename));
 
-    match hdr.format {
+    // The pixel data is laid out at the mip-0 (stored) dimensions, which are often
+    // padded to a power of two and larger than the visible image. Decode at the
+    // stored dimensions for a correct row stride, then crop the top-left visible
+    // region. (When stored == actual, the crop is a no-op.)
+    let (sw, sh) = (hdr.mip_w.max(hdr.w), hdr.mip_h.max(hdr.h));
+
+    let decoded: image::DynamicImage = match hdr.format {
         FMT_ARGB8888 => {
             // WE stores pixels as little-endian u32 ARGB: in memory bytes are B,G,R,A.
-            // Convert to standard R,G,B,A for PNG output.
-            let expected = (hdr.w as usize) * (hdr.h as usize) * 4;
+            let expected = (sw as usize) * (sh as usize) * 4;
             if raw.len() < expected {
                 bail!("Texture '{}': ARGB8888 needs {} bytes, got {}", basename, expected, raw.len());
             }
             let mut rgba = Vec::with_capacity(expected);
             for chunk in raw[..expected].chunks_exact(4) {
-                // memory layout: [B, G, R, A]
                 rgba.push(chunk[2]); // R
                 rgba.push(chunk[1]); // G
                 rgba.push(chunk[0]); // B
                 rgba.push(chunk[3]); // A
             }
-            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
-                .context("ARGB8888: RgbaImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+            image::DynamicImage::ImageRgba8(
+                image::RgbaImage::from_raw(sw, sh, rgba).context("ARGB8888: RgbaImage creation failed")?,
+            )
         }
 
         FMT_RGB888 => {
-            let expected = (hdr.w as usize) * (hdr.h as usize) * 3;
+            let expected = (sw as usize) * (sh as usize) * 3;
             if raw.len() < expected {
                 bail!("Texture '{}': RGB888 needs {} bytes, got {}", basename, expected, raw.len());
             }
-            // WE's RGB888 stores as B,G,R → reorder to R,G,B
             let mut rgb = Vec::with_capacity(expected);
             for chunk in raw[..expected].chunks_exact(3) {
                 rgb.push(chunk[2]); // R
                 rgb.push(chunk[1]); // G
                 rgb.push(chunk[0]); // B
             }
-            let img = image::RgbImage::from_raw(hdr.w, hdr.h, rgb)
-                .context("RGB888: RgbImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+            image::DynamicImage::ImageRgb8(
+                image::RgbImage::from_raw(sw, sh, rgb).context("RGB888: RgbImage creation failed")?,
+            )
         }
 
         FMT_RG88 => {
-            // Two channels — expand to RGBA with B=0, A=255
-            let expected = (hdr.w as usize) * (hdr.h as usize) * 2;
+            let expected = (sw as usize) * (sh as usize) * 2;
             if raw.len() < expected {
                 bail!("Texture '{}': RG88 needs {} bytes, got {}", basename, expected, raw.len());
             }
-            let mut rgba = Vec::with_capacity((hdr.w as usize) * (hdr.h as usize) * 4);
+            let mut rgba = Vec::with_capacity((sw as usize) * (sh as usize) * 4);
             for chunk in raw[..expected].chunks_exact(2) {
                 rgba.push(chunk[0]); // R
                 rgba.push(chunk[1]); // G
                 rgba.push(0);        // B
                 rgba.push(255);      // A
             }
-            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
-                .context("RG88: RgbaImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+            image::DynamicImage::ImageRgba8(
+                image::RgbaImage::from_raw(sw, sh, rgba).context("RG88: RgbaImage creation failed")?,
+            )
         }
 
         FMT_R8 => {
-            let expected = (hdr.w as usize) * (hdr.h as usize);
+            let expected = (sw as usize) * (sh as usize);
             if raw.len() < expected {
                 bail!("Texture '{}': R8 needs {} bytes, got {}", basename, expected, raw.len());
             }
-            let img = image::GrayImage::from_raw(hdr.w, hdr.h, raw[..expected].to_vec())
-                .context("R8: GrayImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+            image::DynamicImage::ImageLuma8(
+                image::GrayImage::from_raw(sw, sh, raw[..expected].to_vec()).context("R8: GrayImage creation failed")?,
+            )
         }
 
         // ── DXT block-compressed formats ────────────────────────────────────
         // WE format codes: 4=DXT5 (BC3), 6=DXT3, 7=DXT1 (BC1)
-        // All decompress to 4×4 pixel blocks; we output RGBA PNG.
-
-        7 /* DXT1/BC1 */ => {
-            let rgba = decompress_dxt1(hdr.w, hdr.h, &raw)?;
-            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
-                .context("DXT1: RgbaImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
-        }
-
-        6 /* DXT3/BC2 */ => {
-            let rgba = decompress_dxt3(hdr.w, hdr.h, &raw)?;
-            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
-                .context("DXT3: RgbaImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
-        }
-
-        4 /* DXT5/BC3 */ => {
-            let rgba = decompress_dxt5(hdr.w, hdr.h, &raw)?;
-            let img = image::RgbaImage::from_raw(hdr.w, hdr.h, rgba)
-                .context("DXT5: RgbaImage creation failed")?;
-            img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
-        }
+        7 /* DXT1/BC1 */ => image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(sw, sh, decompress_dxt1(sw, sh, &raw)?)
+                .context("DXT1: RgbaImage creation failed")?,
+        ),
+        6 /* DXT3/BC2 */ => image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(sw, sh, decompress_dxt3(sw, sh, &raw)?)
+                .context("DXT3: RgbaImage creation failed")?,
+        ),
+        4 /* DXT5/BC3 */ => image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(sw, sh, decompress_dxt5(sw, sh, &raw)?)
+                .context("DXT5: RgbaImage creation failed")?,
+        ),
 
         other => {
             warnings.push(format!(
@@ -224,7 +222,15 @@ pub fn extract_tex(
             ));
             return Ok(None);
         }
-    }
+    };
+
+    // Crop the visible top-left region when the stored image was padded.
+    let final_img = if sw != hdr.w || sh != hdr.h {
+        image::imageops::crop_imm(&decoded, 0, 0, hdr.w, hdr.h).to_image().into()
+    } else {
+        decoded
+    };
+    final_img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
 
     Ok(Some(out))
 }
@@ -455,8 +461,8 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
 
     // First image, first mipmap
     let _mip_count   = read_u32le(data, &mut pos)?;
-    let _mip_w       = read_u32le(data, &mut pos)?;
-    let _mip_h       = read_u32le(data, &mut pos)?;
+    let mip_w        = read_u32le(data, &mut pos)?;
+    let mip_h        = read_u32le(data, &mut pos)?;
 
     let compression;
     let uncompressed;
@@ -473,7 +479,7 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
         data_size    = (data.len() - pos) as u32;
     }
 
-    Ok(TexvHeader { format, fif, w, h, compression, uncompressed, data_size, data_off: pos })
+    Ok(TexvHeader { format, fif, w, h, mip_w, mip_h, compression, uncompressed, data_size, data_off: pos })
 }
 
 fn read_ntstr(data: &[u8], pos: &mut usize) -> Result<String> {
