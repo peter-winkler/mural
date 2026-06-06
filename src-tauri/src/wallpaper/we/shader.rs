@@ -467,6 +467,7 @@ vec4 _we_ripple_uv() {
         "v_Animate", "v_Offset", "v_Gamma", "v_Highlights", "v_Aperture",
         "v_StepSize", "v_Transform",
         "v_TexCoordGlitchBase", "v_ShiftAmount", "v_AudioPulse",
+        "v_TexCoordMask", "v_ScreenCoord",
     ];
     if Regex::new(r"\bv_[A-Za-z]+\b").unwrap().find_iter(&code)
         .any(|m| !known_stubs.contains(&m.as_str()))
@@ -520,6 +521,20 @@ out vec4 fragColor;
 #define CAST2(x) vec2(x)
 // frac → fract (GLSL ES)
 #define frac fract
+// HLSL-style intrinsics used by some WE shaders → GLSL ES equivalents.
+#define lerp mix
+#define rsqrt inversesqrt
+#define ddx dFdx
+#define ddy dFdy
+#define fmod mod
+#define atan2 atan
+#define tex2D(s, uv) texture(s, uv)
+// iChannel4-7: the harness binds only 0-3; degrade higher channels to iChannel3
+// so shaders referencing extra texture slots still compile (sample the last bound).
+#define iChannel4 iChannel3
+#define iChannel5 iChannel3
+#define iChannel6 iChannel3
+#define iChannel7 iChannel3
 // GLSL ES 3.00 reserved words used as variable names in some WE shaders
 #define sample _we_sample
 // Math constants — not defined in GLSL ES (math.h names used by many WE shaders).
@@ -585,9 +600,13 @@ vec2 rotateVec2(vec2 v, float a) {
 #define v_TexCoordKernel     vec4(vUv, vUv)
 #define v_TexCoordOpacity    vec4(vUv, vUv)
 #define v_TexCoordBase       vec4(vUv, vUv)
+#define v_TexCoordMask       vec4(vUv, vUv)
+#define v_TexCoord23         vec4(vUv, vUv)
 #define v_NoiseCoord         vec4(vUv, vUv)
 #define v_ReflectedCoord     vec2(vUv.x, 1.0 - vUv.y)
 #define v_PerspCoord         vec4(vUv, 0.0, 1.0)
+// Screen coord: .z = 1.0 so the common `xy / z` perspective divide is a no-op.
+#define v_ScreenCoord        vec4(vUv, 1.0, 1.0)
 #define v_RefractTexCoord    vUv
 #define v_CutUV              vUv
 // ── Pointer / interaction ─────────────────────────────────────────────────────
@@ -1549,6 +1568,15 @@ impl VisitorMut for IntFloatFixer {
                         }
                     }
                 }
+                // GLSL ES has `max(genType, float)`/`min(genType, float)` but not
+                // the scalar-first form. These are commutative, so swap when the
+                // first arg is a scalar literal and the second is not:
+                // `max(0.0, v)` → `max(v, 0.0)`.
+                if matches!(name.as_str(), "max" | "min") && args.len() == 2 {
+                    if is_scalar_literal_expr(&args[0]) && !is_scalar_literal_expr(&args[1]) {
+                        args.swap(0, 1);
+                    }
+                }
             }
             _ => {}
         }
@@ -1585,6 +1613,15 @@ fn is_glsl_builtin_fn(name: &str) -> bool {
             | "inverse" | "dFdx" | "dFdy" | "fwidth" | "texture" | "textureLod"
             | "textureProj" | "textureGrad" | "texelFetch"
     )
+}
+
+/// True for a scalar numeric literal expression (incl. a unary +/- of one).
+fn is_scalar_literal_expr(e: &Expr) -> bool {
+    match e {
+        Expr::IntConst(_) | Expr::UIntConst(_) | Expr::FloatConst(_) | Expr::DoubleConst(_) => true,
+        Expr::Unary(_, inner) => is_scalar_literal_expr(inner),
+        _ => false,
+    }
 }
 
 fn is_float_returning_builtin(name: &str) -> bool {
