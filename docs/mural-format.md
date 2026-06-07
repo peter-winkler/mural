@@ -62,6 +62,7 @@ my-wallpaper/
 | `entry` | string | yes | — | Relative path to main content file |
 | `preview` | string | no | — | Relative path to preview image; generated on first run if absent |
 | `audio` | bool | no | `false` | Opt into audio reactivity injection |
+| `media` | bool | no | `false` | Opt into now-playing media (`window.MuralMedia` + `iMedia*` uniforms): metadata, album art, synced lyrics |
 | `properties` | object | no | `{}` | User-configurable properties (see below) |
 
 ### Type-specific fields
@@ -233,6 +234,40 @@ interface MuralAudio {
 }
 ```
 
+### `window.MuralMedia`
+
+Injected when `media: true` in `mural.json`. Exposes the currently-playing track from the system media player (MPRIS over D-Bus), its album art, and synced lyrics (fetched from [LRCLIB](https://lrclib.net) on track change). Metadata refreshes ~4×/sec; `position` is extrapolated between polls so lyric-line sync stays smooth. A `muralmediachange` event fires on `window` when the track changes.
+
+```typescript
+interface MuralMedia {
+  playing: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  artUrl: string;     // album art URL (https or file://); "" if none
+  trackId: string;
+  position: number;   // seconds (extrapolated)
+  duration: number;   // seconds
+  hasLyrics: boolean;
+  lyrics: {
+    lines: { t: number; text: string }[]; // all timed lines, sorted; [] if none
+    index: number;                        // index of the current line, or -1
+    current: string;                      // text of the current line, or ""
+  };
+}
+```
+
+Example (web wallpaper):
+
+```javascript
+const m = window.MuralMedia;
+albumImg.src = m.artUrl;
+nowPlaying.textContent = `${m.artist} — ${m.title}`;
+lyricEl.textContent = m.lyrics.current; // updates as the song plays
+```
+
+Album art is shown directly via an `<img>` for web/scene wallpapers; binding it as a shader texture is not yet supported.
+
 ---
 
 ## GLSL Shader Contract
@@ -254,6 +289,11 @@ uniform float iAudioMid;       // 0.0–1.0
 uniform float iAudioHigh;      // 0.0–1.0
 uniform float iAudioAmplitude; // 0.0–1.0
 uniform float iAudioBands[32]; // full FFT, index 0 = lowest frequency
+
+// Now-playing media — only meaningful when media: true; otherwise zero
+uniform float iMediaPlaying;   // 1.0 while a track is playing, else 0.0
+uniform float iTrackPosition;  // playback position in seconds
+uniform float iTrackProgress;  // position / duration, 0.0–1.0
 
 // Property uniforms are appended here automatically from mural.json
 // e.g.:  uniform vec3  uSchemeColor;

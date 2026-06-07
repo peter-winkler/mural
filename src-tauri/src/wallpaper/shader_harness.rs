@@ -157,6 +157,7 @@ mod tests {
             entry: "main.glsl".to_string(),
             preview: None,
             audio: false,
+            media: false,
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,

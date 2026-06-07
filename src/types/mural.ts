@@ -261,6 +261,8 @@ export interface MuralManifest {
   entry: string;
   preview?: string;
   audio: boolean;
+  /** Opt into now-playing media injection (window.MuralMedia + iMedia* uniforms). */
+  media?: boolean;
   properties: PropertyMap;
   // Video-specific
   loop_video: boolean;
@@ -304,6 +306,35 @@ export interface MuralAudio {
   high: number;       // 0.0–1.0  4000–20000 Hz
   amplitude: number;  // 0.0–1.0  overall RMS
   bands: Float32Array; // 32-band FFT, index 0 = lowest frequency
+}
+
+/** One synced lyric line. */
+export interface MuralLyricLine {
+  t: number;     // start time in seconds
+  text: string;
+}
+
+/**
+ * window.MuralMedia — now-playing track info, injected when media: true in
+ * mural.json. Metadata + album art come from MPRIS; synced lyrics from LRCLIB.
+ * Fields refresh ~4×/sec; `position` is extrapolated for smooth lyric sync.
+ * A `muralmediachange` event fires on the window when the track changes.
+ */
+export interface MuralMedia {
+  playing: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  artUrl: string;     // album art URL (https or file://); "" if none
+  trackId: string;
+  position: number;   // seconds
+  duration: number;   // seconds
+  hasLyrics: boolean;
+  lyrics: {
+    lines: MuralLyricLine[]; // all timed lines (empty if none)
+    index: number;           // current line index, or -1
+    current: string;         // current line text, or ""
+  };
 }
 
 // ─── Wallpaper kind ───────────────────────────────────────────────────────────

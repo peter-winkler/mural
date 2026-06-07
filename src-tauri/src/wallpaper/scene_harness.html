@@ -440,6 +440,9 @@
       "uniform float iAudioMid;",
       "uniform float iAudioHigh;",
       "uniform float iAudioAmplitude;",
+      "uniform float iMediaPlaying;",
+      "uniform float iTrackPosition;",
+      "uniform float iTrackProgress;",
       // Full 32-band audio spectrum + WE-compat alias.
       "uniform float iAudioBands[32];",
       "uniform float g_AudioSpectrum[32];",
@@ -479,6 +482,9 @@
       uMid:       gl.getUniformLocation(p, "iAudioMid"),
       uHigh:      gl.getUniformLocation(p, "iAudioHigh"),
       uAmp:       gl.getUniformLocation(p, "iAudioAmplitude"),
+      uMediaPlaying: gl.getUniformLocation(p, "iMediaPlaying"),
+      uTrackPos:     gl.getUniformLocation(p, "iTrackPosition"),
+      uTrackProg:    gl.getUniformLocation(p, "iTrackProgress"),
       uBands:     gl.getUniformLocation(p, "iAudioBands"),
       uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
       uChannel: [
@@ -535,6 +541,9 @@
       "uniform float iAudioMid;",
       "uniform float iAudioHigh;",
       "uniform float iAudioAmplitude;",
+      "uniform float iMediaPlaying;",
+      "uniform float iTrackPosition;",
+      "uniform float iTrackProgress;",
       "uniform float iAudioBands[32];",
       "uniform float g_AudioSpectrum[32];",
       "uniform sampler2D iChannel0;",
@@ -566,6 +575,9 @@
       uMid:       gl.getUniformLocation(p, "iAudioMid"),
       uHigh:      gl.getUniformLocation(p, "iAudioHigh"),
       uAmp:       gl.getUniformLocation(p, "iAudioAmplitude"),
+      uMediaPlaying: gl.getUniformLocation(p, "iMediaPlaying"),
+      uTrackPos:     gl.getUniformLocation(p, "iTrackPosition"),
+      uTrackProg:    gl.getUniformLocation(p, "iTrackProgress"),
       uBands:     gl.getUniformLocation(p, "iAudioBands"),
       uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
       uChannel: [
@@ -1260,6 +1272,12 @@
     bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0,
     bands: new Float32Array(32)
   };
+  // Now-playing media (populated by the runtime when manifest "media": true).
+  window.MuralMedia = window.MuralMedia || {
+    playing: false, title: "", artist: "", album: "", artUrl: "",
+    position: 0.0, duration: 0.0, hasLyrics: false,
+    lyrics: { lines: [], index: -1, current: "" }
+  };
 
   // Accept audio pushes from the creator preview (parent window postMessage).
   window.addEventListener("message", function (e) {
@@ -1434,6 +1452,13 @@
     if (info.uDaytime   != null) {
       var _n2 = new Date();
       gl.uniform1f(info.uDaytime, (_n2.getHours()*3600+_n2.getMinutes()*60+_n2.getSeconds())/86400.0);
+    }
+    // Now-playing media uniforms (populated from window.MuralMedia).
+    if (window.MuralMedia) {
+      var _mm = window.MuralMedia;
+      if (info.uMediaPlaying != null) gl.uniform1f(info.uMediaPlaying, _mm.playing ? 1.0 : 0.0);
+      if (info.uTrackPos     != null) gl.uniform1f(info.uTrackPos,  _mm.position || 0.0);
+      if (info.uTrackProg    != null) gl.uniform1f(info.uTrackProg, (_mm.duration > 0) ? ((_mm.position || 0) / _mm.duration) : 0.0);
     }
   }
 

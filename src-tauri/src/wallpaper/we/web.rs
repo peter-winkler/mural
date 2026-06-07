@@ -69,6 +69,7 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         entry: entry_name,
         preview: preview_name,
         audio: false,
+        media: false,
         properties,
         loop_video: true,
         fit: VideoFit::Cover,

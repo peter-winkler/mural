@@ -29,6 +29,12 @@ glib = "0.18"
 # FFT for audio analysis
 rustfft = "6"
 
+# Now-playing media via MPRIS over D-Bus (pure Rust, no playerctl dependency)
+zbus = "4"
+
+# Synced lyrics fetch from LRCLIB (lightweight blocking HTTPS client)
+ureq = { version = "2", features = ["tls"] }
+
 # Error handling and logging
 anyhow = "1"
 log = "0.4"

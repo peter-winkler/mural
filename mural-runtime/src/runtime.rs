@@ -10,6 +10,7 @@ use webkit2gtk::WebView;
 use webkit2gtk::WebViewExt;
 
 use crate::audio::AudioSnapshot;
+use crate::media::MediaSnapshot;
 use crate::desktop;
 use crate::ipc::{self, IpcRequest};
 
@@ -21,6 +22,7 @@ use crate::ipc::{self, IpcRequest};
 /// instead of being positioned as a desktop background.
 pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, monitor_index: u32, preview: bool) -> Result<()> {
     let audio_enabled = read_manifest_audio_flag(&wallpaper_dir);
+    let media_enabled = read_manifest_bool_flag(&wallpaper_dir, "media");
     let entry_url = resolve_entry_url(&wallpaper_dir)?;
 
     // Write PID file so the Tauri app can find us for SIGSTOP/SIGCONT.
@@ -120,6 +122,36 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     } else {
         None
     };
+
+    // Start now-playing media polling if the manifest requests it. The MPRIS
+    // poll + lyrics fetch run on a background thread; here we inject the snapshot
+    // into `window.MuralMedia` at 4 Hz. The full lyrics array is only re-sent on
+    // track change; regular ticks send a lightweight position/line update.
+    if media_enabled {
+        let snapshot = crate::media::start();
+        let webview_media = webview.clone();
+        let last_track = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let mj_busy = std::rc::Rc::new(std::cell::Cell::new(false));
+        glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            if mj_busy.get() {
+                return glib::ControlFlow::Continue;
+            }
+            let snap = snapshot.lock().unwrap().clone();
+            let pos = snap.current_position();
+            let idx = snap.current_lyric_index(pos);
+            let track_changed = *last_track.borrow() != snap.track_id;
+            if track_changed {
+                *last_track.borrow_mut() = snap.track_id.clone();
+            }
+            let js = build_media_js(&snap, pos, idx, track_changed);
+            mj_busy.set(true);
+            let busy = mj_busy.clone();
+            webview_media.run_javascript(&js, None::<&webkit2gtk::gio::Cancellable>, move |_| {
+                busy.set(false);
+            });
+            glib::ControlFlow::Continue
+        });
+    }
 
     window.connect_delete_event(|_, _| {
         gtk::main_quit();
@@ -238,11 +270,65 @@ fn build_audio_js(snap: &AudioSnapshot) -> String {
     )
 }
 
+/// Build the JS that updates `window.MuralMedia`. On track change (`full`) it
+/// assigns the whole object including the timed lyrics array and fires a
+/// `muralmediachange` event; otherwise it sends a lightweight position + current
+/// lyric-line update so the per-tick payload stays small.
+fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, full: bool) -> String {
+    use serde_json::json;
+    let index = idx.map(|i| i as i64).unwrap_or(-1);
+    let current = idx
+        .and_then(|i| snap.lyrics.get(i))
+        .map(|l| l.text.clone())
+        .unwrap_or_default();
+
+    if full {
+        let lines: Vec<serde_json::Value> = snap
+            .lyrics
+            .iter()
+            .map(|l| json!({ "t": l.time, "text": l.text }))
+            .collect();
+        let obj = json!({
+            "playing": snap.playing,
+            "title": snap.title,
+            "artist": snap.artist,
+            "album": snap.album,
+            "artUrl": snap.art_url,
+            "trackId": snap.track_id,
+            "position": pos,
+            "duration": snap.duration,
+            "hasLyrics": !snap.lyrics.is_empty(),
+            "lyrics": { "lines": lines, "index": index, "current": current },
+        });
+        format!(
+            "window.MuralMedia = {obj}; \
+             try {{ window.dispatchEvent(new CustomEvent('muralmediachange')); }} catch(e) {{}}"
+        )
+    } else {
+        let upd = json!({
+            "playing": snap.playing,
+            "position": pos,
+            "index": index,
+            "current": current,
+        });
+        format!(
+            "if (window.MuralMedia) {{ var m = window.MuralMedia, u = {upd}; \
+               m.playing = u.playing; m.position = u.position; \
+               if (m.lyrics) {{ m.lyrics.index = u.index; m.lyrics.current = u.current; }} \
+             }}"
+        )
+    }
+}
+
 fn read_manifest_audio_flag(wallpaper_dir: &Path) -> bool {
+    read_manifest_bool_flag(wallpaper_dir, "audio")
+}
+
+fn read_manifest_bool_flag(wallpaper_dir: &Path, key: &str) -> bool {
     let path = wallpaper_dir.join("mural.json");
     let Ok(content) = std::fs::read_to_string(&path) else { return false; };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) else { return false; };
-    v["audio"].as_bool().unwrap_or(false)
+    v[key].as_bool().unwrap_or(false)
 }
 
 fn run_js(webview: &WebView, script: &str) {

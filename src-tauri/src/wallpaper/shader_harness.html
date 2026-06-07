@@ -65,6 +65,10 @@
     "uniform float iAudioHigh;",
     "uniform float iAudioAmplitude;",
     "uniform float iAudioBands[32];",
+    "// Now-playing media uniforms (zero until media is enabled)",
+    "uniform float iMediaPlaying;",
+    "uniform float iTrackPosition;",
+    "uniform float iTrackProgress;",
     "",
     "// Property uniforms (generated from mural.json)",
     "{{UNIFORM_DECLARATIONS}}",
@@ -124,6 +128,9 @@
   var uMid  = gl.getUniformLocation(prog, "iAudioMid");
   var uHigh = gl.getUniformLocation(prog, "iAudioHigh");
   var uAmp  = gl.getUniformLocation(prog, "iAudioAmplitude");
+  var uMediaPlaying = gl.getUniformLocation(prog, "iMediaPlaying");
+  var uTrackPos     = gl.getUniformLocation(prog, "iTrackPosition");
+  var uTrackProg    = gl.getUniformLocation(prog, "iTrackProgress");
 
   // ── Property uniform descriptors (generated) ──────────────────────────────────
 
@@ -169,6 +176,12 @@
     enabled: false,
     bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0,
     bands: new Float32Array(32)
+  };
+  // Now-playing media (populated by the runtime when manifest "media": true).
+  window.MuralMedia = window.MuralMedia || {
+    playing: false, title: "", artist: "", album: "", artUrl: "",
+    position: 0.0, duration: 0.0, hasLyrics: false,
+    lyrics: { lines: [], index: -1, current: "" }
   };
 
   // Accept audio pushes from the creator preview (parent window postMessage).
@@ -255,6 +268,12 @@
       gl.uniform1f(uMid,  sMid);
       gl.uniform1f(uHigh, sHigh);
       gl.uniform1f(uAmp,  sAmp);
+    }
+    if (window.MuralMedia) {
+      var mm = window.MuralMedia;
+      if (uMediaPlaying != null) gl.uniform1f(uMediaPlaying, mm.playing ? 1.0 : 0.0);
+      if (uTrackPos     != null) gl.uniform1f(uTrackPos,  mm.position || 0.0);
+      if (uTrackProg    != null) gl.uniform1f(uTrackProg, (mm.duration > 0) ? ((mm.position || 0) / mm.duration) : 0.0);
     }
     if (vao) gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

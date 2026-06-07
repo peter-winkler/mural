@@ -10,6 +10,7 @@
 mod audio;
 mod desktop;
 mod ipc;
+mod media;
 mod runtime;
 
 use anyhow::{bail, Result};

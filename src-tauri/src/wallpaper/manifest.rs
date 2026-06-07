@@ -547,6 +547,10 @@ pub struct MuralManifest {
     pub preview: Option<String>,
     #[serde(default)]
     pub audio: bool,
+    /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
+    /// uniforms): MPRIS metadata, album art, and synced lyrics.
+    #[serde(default)]
+    pub media: bool,
     #[serde(default)]
     pub properties: HashMap<String, PropertyDef>,
 
