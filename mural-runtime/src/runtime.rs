@@ -124,9 +124,11 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     };
 
     // Start now-playing media polling if the manifest requests it. The MPRIS
-    // poll + lyrics fetch run on a background thread; here we inject the snapshot
-    // into `window.MuralMedia` at 4 Hz. The full lyrics array is only re-sent on
-    // track change; regular ticks send a lightweight position/line update.
+    // poll + lyrics fetch run on a background thread; here we inject the full
+    // snapshot into `window.MuralMedia` at 4 Hz. The whole object (incl. the
+    // lyrics array) is re-sent every tick so the data is correct regardless of
+    // when the page finished loading; a `muralmediachange` event fires only when
+    // the track actually changes.
     if media_enabled {
         let snapshot = crate::media::start();
         let webview_media = webview.clone();
@@ -270,54 +272,40 @@ fn build_audio_js(snap: &AudioSnapshot) -> String {
     )
 }
 
-/// Build the JS that updates `window.MuralMedia`. On track change (`full`) it
-/// assigns the whole object including the timed lyrics array and fires a
-/// `muralmediachange` event; otherwise it sends a lightweight position + current
-/// lyric-line update so the per-tick payload stays small.
-fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, full: bool) -> String {
+/// Build the JS that assigns the full `window.MuralMedia` object (incl. the
+/// timed lyrics array). Sent every tick so the metadata is correct no matter
+/// when the page loaded. When `track_changed`, also fire a `muralmediachange`
+/// event so wallpapers can react to a new song.
+fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, track_changed: bool) -> String {
     use serde_json::json;
     let index = idx.map(|i| i as i64).unwrap_or(-1);
     let current = idx
         .and_then(|i| snap.lyrics.get(i))
         .map(|l| l.text.clone())
         .unwrap_or_default();
-
-    if full {
-        let lines: Vec<serde_json::Value> = snap
-            .lyrics
-            .iter()
-            .map(|l| json!({ "t": l.time, "text": l.text }))
-            .collect();
-        let obj = json!({
-            "playing": snap.playing,
-            "title": snap.title,
-            "artist": snap.artist,
-            "album": snap.album,
-            "artUrl": snap.art_url,
-            "trackId": snap.track_id,
-            "position": pos,
-            "duration": snap.duration,
-            "hasLyrics": !snap.lyrics.is_empty(),
-            "lyrics": { "lines": lines, "index": index, "current": current },
-        });
-        format!(
-            "window.MuralMedia = {obj}; \
-             try {{ window.dispatchEvent(new CustomEvent('muralmediachange')); }} catch(e) {{}}"
-        )
+    let lines: Vec<serde_json::Value> = snap
+        .lyrics
+        .iter()
+        .map(|l| json!({ "t": l.time, "text": l.text }))
+        .collect();
+    let obj = json!({
+        "playing": snap.playing,
+        "title": snap.title,
+        "artist": snap.artist,
+        "album": snap.album,
+        "artUrl": snap.art_url,
+        "trackId": snap.track_id,
+        "position": pos,
+        "duration": snap.duration,
+        "hasLyrics": !snap.lyrics.is_empty(),
+        "lyrics": { "lines": lines, "index": index, "current": current },
+    });
+    let event = if track_changed {
+        " try { window.dispatchEvent(new CustomEvent('muralmediachange')); } catch(e) {}"
     } else {
-        let upd = json!({
-            "playing": snap.playing,
-            "position": pos,
-            "index": index,
-            "current": current,
-        });
-        format!(
-            "if (window.MuralMedia) {{ var m = window.MuralMedia, u = {upd}; \
-               m.playing = u.playing; m.position = u.position; \
-               if (m.lyrics) {{ m.lyrics.index = u.index; m.lyrics.current = u.current; }} \
-             }}"
-        )
-    }
+        ""
+    };
+    format!("window.MuralMedia = {obj};{event}")
 }
 
 fn read_manifest_audio_flag(wallpaper_dir: &Path) -> bool {
