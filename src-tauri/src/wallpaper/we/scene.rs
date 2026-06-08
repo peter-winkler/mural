@@ -214,7 +214,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     mask_id: None,
                                     sprite_sheet: None,
                                     text_config: None,
-                                    input_configs: HashMap::new(),
+                                    input_configs: first_pass.input_configs.clone(),
                                     vertex_src: None,
                                     particle_config: None,
                                     passes: effect_passes[1..].to_vec(),
@@ -462,7 +462,8 @@ pub fn extract_effect_texture(
     channel: u8,
     tex_ref: &str,
     warnings: &mut Vec<String>,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, crate::wallpaper::manifest::InputConfig)>> {
+    use crate::wallpaper::manifest::{InputConfig, TextureFilter, TextureWrap};
     // Try "materials/{tex_ref}.tex" first, then a stem match within the pkg.
     // Effect shaders also reference built-in shared textures (e.g.
     // "util/clouds_256", "util/noise") that ship with the Wallpaper Engine
@@ -490,13 +491,23 @@ pub fn extract_effect_texture(
         .unwrap_or_else(|| format!("ch{}", channel));
     let basename = format!("{}-ch{}-{}", layer_id, channel, stem);
 
+    // Sampler state from the .tex flags: ClampUVs unset (the WE default for
+    // tileable noise/cloud/flow textures) → repeat so the shader's UV*scale
+    // sampling tiles instead of smearing the clamped edge.
+    let (clamp, nearest) = crate::wallpaper::tex::parse_tex_flags(&data).unwrap_or((true, false));
+    let cfg = InputConfig {
+        wrap: if clamp { TextureWrap::ClampToEdge } else { TextureWrap::Repeat },
+        filter: if nearest { TextureFilter::Nearest } else { TextureFilter::Linear },
+    };
+
     match crate::wallpaper::tex::extract_tex(&data, dest, &basename, warnings) {
-        Ok(Some(out_path)) => Ok(Some(
+        Ok(Some(out_path)) => Ok(Some((
             out_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-        )),
+            cfg,
+        ))),
         Ok(None) => Ok(None),
         Err(e) => {
             warnings.push(format!(
@@ -695,6 +706,7 @@ pub fn extract_shader_layer(
 
     // ── Step 7: Build iChannel inputs ─────────────────────────────────────────
     let mut inputs: HashMap<u8, String> = HashMap::new();
+    let mut input_configs: HashMap<u8, crate::wallpaper::manifest::InputConfig> = HashMap::new();
     inputs.insert(0u8, prev_layer_id.to_string());
 
     let max_ch = mat_textures.len().max(scene_textures.len()).min(4);
@@ -706,10 +718,11 @@ pub fn extract_shader_layer(
             val
         };
         if let Some(tex_ref) = val.as_str() {
-            if let Some(filename) = extract_effect_texture(
+            if let Some((filename, cfg)) = extract_effect_texture(
                 pkg, dest, layer_id, ch as u8, tex_ref, warnings,
             )? {
                 inputs.insert(ch as u8, filename);
+                input_configs.insert(ch as u8, cfg);
             }
         }
     }
@@ -736,7 +749,7 @@ pub fn extract_shader_layer(
         mask_id: None,
         sprite_sheet: None,
         text_config: None,
-        input_configs: HashMap::new(),
+        input_configs,
         vertex_src,
         particle_config: None,
         passes: vec![],

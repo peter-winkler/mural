@@ -177,6 +177,7 @@ pub fn extract_effect_pipeline(
         // - Pass 0: iChannel0 = prev_layer_id (the image/layer being processed)
         // - Pass 1..N: iChannel0 is NOT set — harness auto-wires to previous pass FBO
         let mut inputs: HashMap<u8, String> = HashMap::new();
+        let mut input_configs: HashMap<u8, crate::wallpaper::manifest::InputConfig> = HashMap::new();
         if pass_idx == 0 {
             inputs.insert(0u8, prev_layer_id.to_string());
         }
@@ -198,10 +199,11 @@ pub fn extract_effect_pipeline(
                 val
             };
             if let Some(tex_ref) = val.as_str() {
-                if let Ok(Some(filename)) = super::scene::extract_effect_texture(
+                if let Ok(Some((filename, cfg))) = super::scene::extract_effect_texture(
                     pkg, dest, &pass_id, ch as u8, tex_ref, warnings,
                 ) {
                     inputs.insert(ch as u8, filename);
+                    input_configs.insert(ch as u8, cfg);
                 }
             }
         }
@@ -210,10 +212,11 @@ pub fn extract_effect_pipeline(
         let default_assets = extract_default_texture_assets(&shader_src, &assigned_slots_copy);
         for (slot, asset_path) in &default_assets {
             if inputs.contains_key(slot) { continue; }
-            if let Ok(Some(filename)) = super::scene::extract_effect_texture(
+            if let Ok(Some((filename, cfg))) = super::scene::extract_effect_texture(
                 pkg, dest, &pass_id, *slot, asset_path, warnings,
             ) {
                 inputs.insert(*slot, filename);
+                input_configs.insert(*slot, cfg);
             }
         }
 
@@ -228,6 +231,7 @@ pub fn extract_effect_pipeline(
             src: glsl_filename,
             blend_mode: blend,
             inputs,
+            input_configs,
             properties: extracted_props,
         });
     }

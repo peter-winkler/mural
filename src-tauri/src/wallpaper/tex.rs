@@ -55,6 +55,8 @@ const FMT_R8: u32 = 9;
 
 struct TexvHeader {
     format: u32,
+    /// TextureFlags bitfield: bit 0 = NoInterpolation (nearest), bit 1 = ClampUVs.
+    flags: u32,
     fif: u32,
     /// Actual image dimensions (the visible image; used to crop after decode).
     w: u32,
@@ -439,7 +441,7 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
         bail!("TEXV missing TEXI section (got {:?})", texi);
     }
     let format  = read_u32le(data, &mut pos)?; // TextureFormat
-    let _flags  = read_u32le(data, &mut pos)?;
+    let flags   = read_u32le(data, &mut pos)?;
     let _rw     = read_u32le(data, &mut pos)?;
     let _rh     = read_u32le(data, &mut pos)?;
     let w       = read_u32le(data, &mut pos)?;
@@ -479,7 +481,23 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
         data_size    = (data.len() - pos) as u32;
     }
 
-    Ok(TexvHeader { format, fif, w, h, mip_w, mip_h, compression, uncompressed, data_size, data_off: pos })
+    Ok(TexvHeader { format, flags, fif, w, h, mip_w, mip_h, compression, uncompressed, data_size, data_off: pos })
+}
+
+/// WE `TextureFlags` bits relevant to sampler state.
+const TEX_FLAG_NO_INTERPOLATION: u32 = 1; // nearest-neighbour filtering
+const TEX_FLAG_CLAMP_UVS: u32 = 2;        // clamp instead of repeat
+
+/// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
+/// non-TEXV blobs (raw PNG/JPEG passthrough) that carry no flags. Used by the
+/// converter to set per-iChannel wrap/filter so tileable textures (noise, clouds,
+/// flow maps with ClampUVs unset) repeat instead of clamping.
+pub fn parse_tex_flags(data: &[u8]) -> Option<(bool, bool)> {
+    let hdr = parse_texv_header(data).ok()?;
+    Some((
+        hdr.flags & TEX_FLAG_CLAMP_UVS != 0,
+        hdr.flags & TEX_FLAG_NO_INTERPOLATION != 0,
+    ))
 }
 
 fn read_ntstr(data: &[u8], pos: &mut usize) -> Result<String> {

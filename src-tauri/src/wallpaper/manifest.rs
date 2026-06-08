@@ -250,6 +250,9 @@ pub struct ShaderPass {
     /// Key 0 = previous pass output (auto-wired if not present).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub inputs: HashMap<u8, String>,
+    /// Per-channel wrap/filter config for this pass's iChannel inputs.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub input_configs: HashMap<u8, InputConfig>,
     /// Per-pass user-configurable properties.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub properties: HashMap<String, PropertyDef>,
