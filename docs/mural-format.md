@@ -266,7 +266,14 @@ nowPlaying.textContent = `${m.artist} — ${m.title}`;
 lyricEl.textContent = m.lyrics.current; // updates as the song plays
 ```
 
-Album art is shown directly via an `<img>` for web/scene wallpapers; binding it as a shader texture is not yet supported.
+For web/scene wallpapers the artwork can be shown directly via an `<img src={m.artUrl}>`. GLSL shaders receive the same artwork as a texture: the runtime loads `artUrl` into `iAlbumArt` (a `sampler2D`) and sets `iAlbumArtReady` to `1.0` once it decodes. Remote artwork (e.g. the Spotify CDN) is fetched CORS-clean so it is texture-uploadable; gate sampling on `iAlbumArtReady` since the texture is a transparent 1×1 pixel until the first track loads.
+
+```glsl
+vec3 col = base;
+if (iAlbumArtReady > 0.5) {
+    col = mix(col, texture(iAlbumArt, uv).rgb, 0.5);
+}
+```
 
 ---
 
@@ -294,6 +301,9 @@ uniform float iAudioBands[32]; // full FFT, index 0 = lowest frequency
 uniform float iMediaPlaying;   // 1.0 while a track is playing, else 0.0
 uniform float iTrackPosition;  // playback position in seconds
 uniform float iTrackProgress;  // position / duration, 0.0–1.0
+uniform sampler2D iAlbumArt;   // current album artwork (RGBA, y-up)
+uniform float iAlbumArtReady;  // 1.0 once artwork has loaded, else 0.0
+uniform vec2  iAlbumArtSize;   // artwork dimensions in pixels (0 until loaded)
 
 // Property uniforms are appended here automatically from mural.json
 // e.g.:  uniform vec3  uSchemeColor;

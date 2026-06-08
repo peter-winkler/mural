@@ -69,6 +69,10 @@
     "uniform float iMediaPlaying;",
     "uniform float iTrackPosition;",
     "uniform float iTrackProgress;",
+    "// Album art texture (iAlbumArtReady is 1.0 once the artwork has loaded)",
+    "uniform sampler2D iAlbumArt;",
+    "uniform float iAlbumArtReady;",
+    "uniform vec2 iAlbumArtSize;",
     "",
     "// Property uniforms (generated from mural.json)",
     "{{UNIFORM_DECLARATIONS}}",
@@ -131,6 +135,9 @@
   var uMediaPlaying = gl.getUniformLocation(prog, "iMediaPlaying");
   var uTrackPos     = gl.getUniformLocation(prog, "iTrackPosition");
   var uTrackProg    = gl.getUniformLocation(prog, "iTrackProgress");
+  var uArt          = gl.getUniformLocation(prog, "iAlbumArt");
+  var uArtReady     = gl.getUniformLocation(prog, "iAlbumArtReady");
+  var uArtSize      = gl.getUniformLocation(prog, "iAlbumArtSize");
 
   // ── Property uniform descriptors (generated) ──────────────────────────────────
 
@@ -183,6 +190,62 @@
     position: 0.0, duration: 0.0, hasLyrics: false,
     lyrics: { lines: [], index: -1, current: "" }
   };
+
+  // ── Album art texture ───────────────────────────────────────────────────────
+  // The artwork at window.MuralMedia.artUrl is loaded into a texture bound to a
+  // dedicated unit and exposed to the shader as `uniform sampler2D iAlbumArt`.
+  // iAlbumArtReady stays 0 until the first artwork decodes successfully.
+  var ART_UNIT = 7;
+  var artTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D, artTex);
+  // 1x1 transparent black placeholder so sampling is always defined.
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                new Uint8Array([0, 0, 0, 0]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+
+  var artReady = 0.0;
+  var artW = 0, artH = 0;
+  var artLoadedUrl = "";   // URL of the artwork currently in the texture
+  var artPendingUrl = "";  // URL currently being fetched
+
+  function loadAlbumArt(url) {
+    if (!url || url === artLoadedUrl || url === artPendingUrl) return;
+    artPendingUrl = url;
+    var img = new Image();
+    // Remote artwork (Spotify CDN etc.) must be fetched CORS-clean to be
+    // texture-uploadable; local file:// art is same-origin under the runtime's
+    // universal-file-access and needs no crossOrigin hint.
+    if (/^https?:/i.test(url)) img.crossOrigin = "anonymous";
+    img.onload = function () {
+      if (artPendingUrl !== url) return; // a newer track superseded this load
+      try {
+        gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, artTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.activeTexture(gl.TEXTURE0);
+        artW = img.naturalWidth || img.width;
+        artH = img.naturalHeight || img.height;
+        artReady = 1.0;
+        artLoadedUrl = url;
+      } catch (e) {
+        console.error("[mural] album art upload failed: " + e);
+      }
+      artPendingUrl = "";
+    };
+    img.onerror = function () {
+      console.warn("[mural] album art failed to load: " + url);
+      if (artPendingUrl === url) artPendingUrl = "";
+    };
+    img.src = url;
+  }
 
   // Accept audio pushes from the creator preview (parent window postMessage).
   window.addEventListener("message", function (e) {
@@ -274,7 +337,16 @@
       if (uMediaPlaying != null) gl.uniform1f(uMediaPlaying, mm.playing ? 1.0 : 0.0);
       if (uTrackPos     != null) gl.uniform1f(uTrackPos,  mm.position || 0.0);
       if (uTrackProg    != null) gl.uniform1f(uTrackProg, (mm.duration > 0) ? ((mm.position || 0) / mm.duration) : 0.0);
+      if (mm.artUrl) loadAlbumArt(mm.artUrl);
     }
+    if (uArt != null) {
+      gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, artTex);
+      gl.uniform1i(uArt, ART_UNIT);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (uArtReady != null) gl.uniform1f(uArtReady, artReady);
+    if (uArtSize  != null) gl.uniform2f(uArtSize, artW, artH);
     if (vao) gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     if (vao) gl.bindVertexArray(null);
