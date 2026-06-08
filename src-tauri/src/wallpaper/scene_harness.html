@@ -485,6 +485,9 @@
       uMediaPlaying: gl.getUniformLocation(p, "iMediaPlaying"),
       uTrackPos:     gl.getUniformLocation(p, "iTrackPosition"),
       uTrackProg:    gl.getUniformLocation(p, "iTrackProgress"),
+      uArt:          gl.getUniformLocation(p, "iAlbumArt"),
+      uArtReady:     gl.getUniformLocation(p, "iAlbumArtReady"),
+      uArtSize:      gl.getUniformLocation(p, "iAlbumArtSize"),
       uBands:     gl.getUniformLocation(p, "iAudioBands"),
       uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
       uChannel: [
@@ -544,6 +547,9 @@
       "uniform float iMediaPlaying;",
       "uniform float iTrackPosition;",
       "uniform float iTrackProgress;",
+      "uniform sampler2D iAlbumArt;",
+      "uniform float iAlbumArtReady;",
+      "uniform vec2 iAlbumArtSize;",
       "uniform float iAudioBands[32];",
       "uniform float g_AudioSpectrum[32];",
       "uniform sampler2D iChannel0;",
@@ -578,6 +584,9 @@
       uMediaPlaying: gl.getUniformLocation(p, "iMediaPlaying"),
       uTrackPos:     gl.getUniformLocation(p, "iTrackPosition"),
       uTrackProg:    gl.getUniformLocation(p, "iTrackProgress"),
+      uArt:          gl.getUniformLocation(p, "iAlbumArt"),
+      uArtReady:     gl.getUniformLocation(p, "iAlbumArtReady"),
+      uArtSize:      gl.getUniformLocation(p, "iAlbumArtSize"),
       uBands:     gl.getUniformLocation(p, "iAudioBands"),
       uSpectrum:  gl.getUniformLocation(p, "g_AudioSpectrum"),
       uChannel: [
@@ -712,6 +721,18 @@
     gl.bindTexture(gl.TEXTURE_2D, null);
     return t;
   }
+
+  // Shared neutral texture (transparent black) bound to any iChannel a shader
+  // declares but the scene leaves unbound. WebGL samplers default to texture
+  // unit 0; without this, an effect that reads e.g. iChannel2 would sample
+  // whatever happens to be on unit 0 (garbage), which flooded effects like fire
+  // to solid white/orange. Black reads as "no contribution" for the masks and
+  // noise textures these slots normally carry.
+  var defaultChanTex = makeMediaTex();
+  gl.bindTexture(gl.TEXTURE_2D, defaultChanTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                new Uint8Array([0, 0, 0, 0]));
+  gl.bindTexture(gl.TEXTURE_2D, null);
 
   for (var _i2 = 0; _i2 < LAYERS.length; _i2++) {
     (function (layer) {
@@ -1279,6 +1300,58 @@
     lyrics: { lines: [], index: -1, current: "" }
   };
 
+  // ── Album art texture ───────────────────────────────────────────────────────
+  // The artwork at window.MuralMedia.artUrl is loaded into a texture bound to a
+  // dedicated unit (7, above the iChannel range 2-5) and exposed to every scene
+  // shader as `uniform sampler2D iAlbumArt`. iAlbumArtReady stays 0 until the
+  // first artwork decodes.
+  var ART_UNIT = 7;
+  var artTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+  gl.bindTexture(gl.TEXTURE_2D, artTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                new Uint8Array([0, 0, 0, 0]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.activeTexture(gl.TEXTURE0);
+
+  var artReady = 0.0, artW = 0, artH = 0, artLoadedUrl = "", artPendingUrl = "";
+
+  function loadAlbumArt(url) {
+    if (!url || url === artLoadedUrl || url === artPendingUrl) return;
+    artPendingUrl = url;
+    var img = new Image();
+    // Remote artwork (Spotify CDN etc.) must be CORS-clean to upload; local
+    // file:// art is same-origin under universal-file-access.
+    if (/^https?:/i.test(url)) img.crossOrigin = "anonymous";
+    img.onload = function () {
+      if (artPendingUrl !== url) return;
+      try {
+        gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, artTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.activeTexture(gl.TEXTURE0);
+        artW = img.naturalWidth || img.width;
+        artH = img.naturalHeight || img.height;
+        artReady = 1.0;
+        artLoadedUrl = url;
+      } catch (e) {
+        console.error("[mural/scene] album art upload failed: " + e);
+      }
+      artPendingUrl = "";
+    };
+    img.onerror = function () {
+      console.warn("[mural/scene] album art failed to load: " + url);
+      if (artPendingUrl === url) artPendingUrl = "";
+    };
+    img.src = url;
+  }
+
   // Accept audio pushes from the creator preview (parent window postMessage).
   window.addEventListener("message", function (e) {
     var d = e.data;
@@ -1459,11 +1532,33 @@
       if (info.uMediaPlaying != null) gl.uniform1f(info.uMediaPlaying, _mm.playing ? 1.0 : 0.0);
       if (info.uTrackPos     != null) gl.uniform1f(info.uTrackPos,  _mm.position || 0.0);
       if (info.uTrackProg    != null) gl.uniform1f(info.uTrackProg, (_mm.duration > 0) ? ((_mm.position || 0) / _mm.duration) : 0.0);
+      if (_mm.artUrl) loadAlbumArt(_mm.artUrl);
     }
+    if (info.uArt != null) {
+      gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, artTex);
+      gl.uniform1i(info.uArt, ART_UNIT);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (info.uArtReady != null) gl.uniform1f(info.uArtReady, artReady);
+    if (info.uArtSize  != null) gl.uniform2f(info.uArtSize, artW, artH);
   }
 
   // Bind iChannel FBO and static file inputs for a shader/pass info object.
+  // Bind the neutral default texture to every iChannel the program declares, so
+  // no sampler is left reading texture unit 0 (garbage). Real inputs bound after
+  // this override the relevant channels.
+  function _bindDefaultChannels(info) {
+    for (var _dc = 0; _dc < 4; _dc++) {
+      if (info.uChannel[_dc] == null) continue;
+      gl.activeTexture(gl.TEXTURE2 + _dc);
+      gl.bindTexture(gl.TEXTURE_2D, defaultChanTex);
+      gl.uniform1i(info.uChannel[_dc], 2 + _dc);
+    }
+  }
+
   function _bindChannelInputs(info, layer, explicitInputs) {
+    _bindDefaultChannels(info);
     var inp = explicitInputs || layer.inputs;
     if (inp) {
       for (var _ch2 = 0; _ch2 < 4; _ch2++) {
@@ -1527,6 +1622,7 @@
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
 
       _applyShaderUniforms(pinfo, layer, t, mat);
+      _bindDefaultChannels(pinfo);
 
       // Auto-wire previous pass output as iChannel0
       if (pinfo.uChannel[0] != null) {

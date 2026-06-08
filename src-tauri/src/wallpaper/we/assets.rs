@@ -192,6 +192,28 @@ pub fn find_we_assets_dir() -> Option<PathBuf> {
     None
 }
 
+/// Read a built-in Wallpaper Engine texture (e.g. `"util/clouds_256"`,
+/// `"util/noise"`) from the installed asset library. Effect shaders reference
+/// these shared textures by path; they live under `assets/materials/`, not in
+/// any individual wallpaper's package, so the converter must resolve them from
+/// the WE install. Returns the raw `.tex` (or `.png`) bytes, or None if the WE
+/// install or the named texture cannot be found.
+pub fn read_we_builtin_texture(tex_ref: &str) -> Option<Vec<u8>> {
+    // find_we_assets_dir() returns `<we>/assets/shaders`; textures are siblings
+    // under `<we>/assets/materials`.
+    let materials = find_we_assets_dir()?.parent()?.join("materials");
+    for cand in [
+        format!("{}.tex", tex_ref),
+        format!("{}.png", tex_ref),
+        tex_ref.to_string(),
+    ] {
+        if let Ok(bytes) = std::fs::read(materials.join(&cand)) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
 // ── #include resolution ───────────────────────────────────────────────────────
 
 /// Recursively resolve `#include "..."` directives in `src`.

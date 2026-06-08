@@ -208,26 +208,12 @@ pub fn extract_effect_pipeline(
 
         // Fill unassigned slots that have "default":"ASSET_PATH" annotations.
         let default_assets = extract_default_texture_assets(&shader_src, &assigned_slots_copy);
-        if !default_assets.is_empty() {
-            let we_assets_root = super::assets::find_we_assets_dir()
-                .and_then(|d| d.parent().map(|p| p.to_path_buf()));
-
-            for (slot, asset_path) in &default_assets {
-                if inputs.contains_key(slot) { continue; }
-                if let Some(ref assets_root) = we_assets_root {
-                    let tex_path = assets_root.join("materials").join(format!("{}.tex", asset_path));
-                    if let Ok(bytes) = std::fs::read(&tex_path) {
-                        let tex_basename = format!("{}-ch{}-default-{}", pass_id, slot,
-                            asset_path.replace('/', "_"));
-                        if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(
-                            &bytes, dest, &tex_basename, warnings,
-                        ) {
-                            if let Some(filename) = out.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                                inputs.insert(*slot, filename);
-                            }
-                        }
-                    }
-                }
+        for (slot, asset_path) in &default_assets {
+            if inputs.contains_key(slot) { continue; }
+            if let Ok(Some(filename)) = super::scene::extract_effect_texture(
+                pkg, dest, &pass_id, *slot, asset_path, warnings,
+            ) {
+                inputs.insert(*slot, filename);
             }
         }
 

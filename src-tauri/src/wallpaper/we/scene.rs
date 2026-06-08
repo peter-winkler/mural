@@ -463,15 +463,22 @@ pub fn extract_effect_texture(
     tex_ref: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>> {
-    // Try "materials/{tex_ref}.tex" first, then stem match
+    // Try "materials/{tex_ref}.tex" first, then a stem match within the pkg.
+    // Effect shaders also reference built-in shared textures (e.g.
+    // "util/clouds_256", "util/noise") that ship with the Wallpaper Engine
+    // install rather than the wallpaper package — fall back to those so the
+    // channel is bound instead of left sampling garbage (which floods effects
+    // like fire/refraction to white).
     let with_prefix = format!("materials/{}.tex", tex_ref);
     let data = if let Some(d) = pkg.read_file(&with_prefix)? {
         d
     } else if let Some(d) = pkg.read_file_by_name_or_stem(&format!("materials/{}", tex_ref))? {
         d
+    } else if let Some(d) = super::assets::read_we_builtin_texture(tex_ref) {
+        d
     } else {
         warnings.push(format!(
-            "Effect texture '{}' (iChannel{}) not found in pkg — skipped",
+            "Effect texture '{}' (iChannel{}) not found in pkg or WE assets — skipped",
             tex_ref, channel
         ));
         return Ok(None);
