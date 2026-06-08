@@ -1,8 +1,11 @@
 //! Now-playing media for wallpapers: MPRIS metadata + album art + synced lyrics.
 //!
-//! A background thread polls the active MPRIS player (via `playerctld`, the
-//! standard aggregator) over D-Bus once per second for playback status,
-//! metadata, album-art URL and position. On track change it fetches synced
+//! A background thread polls the active MPRIS player over D-Bus once per second
+//! for playback status, metadata, album-art URL and position. Player selection
+//! prefers whichever player is actually `Playing` (enumerated directly from the
+//! bus) rather than trusting `playerctld`, whose aggregate pins to the
+//! last-active player regardless of play state — otherwise a paused Spotify in
+//! the background masks a playing YouTube tab. On track change it fetches synced
 //! lyrics from LRCLIB and parses the `[mm:ss.xx]` LRC timestamps into timed
 //! lines. Results are published to a shared `MediaSnapshot`, mirroring the
 //! `audio` module. `runtime.rs` reads the snapshot and injects it into the
@@ -110,36 +113,109 @@ pub fn start() -> Arc<Mutex<MediaSnapshot>> {
 fn poll_loop(snap: Arc<Mutex<MediaSnapshot>>) {
     // Reconnect on failure (player not up yet, D-Bus hiccup).
     loop {
-        match Connection::session().and_then(|c| {
-            Proxy::new(&c, MPRIS_DEST, MPRIS_PATH, PROPS_IFACE)
-        }) {
-            Ok(proxy) => run_with_proxy(&proxy, &snap),
+        match Connection::session() {
+            Ok(conn) => run(&conn, &snap),
             Err(e) => log::warn!("[media] D-Bus connect failed: {e}"),
         }
         std::thread::sleep(Duration::from_secs(3));
     }
 }
 
-fn run_with_proxy(proxy: &Proxy, snap: &Arc<Mutex<MediaSnapshot>>) {
+/// Enumerate well-known MPRIS player names on the bus (excluding the
+/// `playerctld` aggregator, which we deliberately bypass).
+fn list_mpris_players(conn: &Connection) -> Vec<String> {
+    let proxy = match Proxy::new(
+        conn,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    ) {
+        Ok(p) => p,
+        Err(_) => return Vec::new(),
+    };
+    let names: Vec<String> = proxy.call("ListNames", &()).unwrap_or_default();
+    names
+        .into_iter()
+        .filter(|n| n.starts_with("org.mpris.MediaPlayer2.") && n != MPRIS_DEST)
+        .collect()
+}
+
+/// Pick which MPRIS player to display. Prefers a player that is actually
+/// `Playing`; among ties keeps the current selection for stability. Falls back
+/// to a paused player (so its metadata stays visible) and finally to the
+/// `playerctld` aggregator when no individual players are present.
+fn select_player(conn: &Connection, last_dest: &str) -> Option<String> {
+    let names = list_mpris_players(conn);
+    if names.is_empty() {
+        return Some(MPRIS_DEST.to_string());
+    }
+    let mut playing: Vec<String> = Vec::new();
+    let mut paused: Vec<String> = Vec::new();
+    for n in &names {
+        let st = Proxy::new(conn, n.as_str(), MPRIS_PATH, PROPS_IFACE)
+            .ok()
+            .and_then(|p| get_prop(&p, "PlaybackStatus"))
+            .and_then(|v| String::try_from(v).ok())
+            .unwrap_or_default();
+        match st.as_str() {
+            "Playing" => playing.push(n.clone()),
+            "Paused" | "Stopped" => paused.push(n.clone()),
+            _ => {}
+        }
+    }
+    // Keep the current player if it is still playing → avoids flapping when
+    // several players are active.
+    if playing.iter().any(|d| d == last_dest) {
+        return Some(last_dest.to_string());
+    }
+    if let Some(d) = playing.into_iter().next() {
+        return Some(d);
+    }
+    // Nothing playing: keep the current selection if it still exists (its paused
+    // metadata stays available), else any paused player, else the aggregator.
+    if paused.iter().any(|d| d == last_dest) {
+        return Some(last_dest.to_string());
+    }
+    paused.into_iter().next().or_else(|| Some(MPRIS_DEST.to_string()))
+}
+
+fn run(conn: &Connection, snap: &Arc<Mutex<MediaSnapshot>>) {
     let mut last_track = String::new();
-    let mut lyrics: Vec<LyricLine> = Vec::new();
+    let mut last_dest = String::new();
     loop {
-        let status = get_prop(proxy, "PlaybackStatus")
+        let dest = match select_player(conn, &last_dest) {
+            Some(d) => d,
+            None => {
+                *snap.lock().unwrap() = MediaSnapshot::default();
+                last_dest.clear();
+                std::thread::sleep(POLL);
+                continue;
+            }
+        };
+        last_dest = dest.clone();
+        let proxy = match Proxy::new(conn, dest.as_str(), MPRIS_PATH, PROPS_IFACE) {
+            Ok(p) => p,
+            Err(_) => {
+                std::thread::sleep(POLL);
+                continue;
+            }
+        };
+        let status = get_prop(&proxy, "PlaybackStatus")
             .and_then(|v| String::try_from(v).ok())
             .unwrap_or_default();
         if status.is_empty() {
-            // playerctld present but no player — clear and keep polling.
+            // Selected player vanished between enumeration and query — clear.
             *snap.lock().unwrap() = MediaSnapshot::default();
             std::thread::sleep(POLL);
             continue;
         }
         let playing = status == "Playing";
-        let position = get_prop(proxy, "Position")
+        let position = get_prop(&proxy, "Position")
             .and_then(|v| i64::try_from(v).ok())
             .map(|us| us as f64 / 1_000_000.0)
             .unwrap_or(0.0);
 
-        let meta = get_prop(proxy, "Metadata")
+        let meta = get_prop(&proxy, "Metadata")
             .and_then(|v| <std::collections::HashMap<String, OwnedValue>>::try_from(v).ok())
             .unwrap_or_default();
         let title = meta_str(&meta, "xesam:title");
@@ -159,31 +235,44 @@ fn run_with_proxy(proxy: &Proxy, snap: &Arc<Mutex<MediaSnapshot>>) {
         } else {
             track_id.clone()
         };
-        if key != last_track {
-            last_track = key;
-            lyrics = if title.is_empty() {
+        let track_changed = key != last_track;
+
+        // Publish metadata immediately so the card appears without waiting on
+        // the (blocking, network-bound) lyrics fetch below. On a track change we
+        // clear stale lyrics here and fill the new ones in once they arrive.
+        {
+            let mut s = snap.lock().unwrap();
+            s.playing = playing;
+            s.title = title.clone();
+            s.artist = artist.clone();
+            s.album = album.clone();
+            s.art_url = art_url;
+            s.track_id = track_id;
+            s.duration = duration;
+            s.position = position;
+            s.polled_at = Some(Instant::now());
+            if track_changed {
+                s.lyrics = Vec::new();
+            }
+        }
+
+        if track_changed {
+            last_track = key.clone();
+            let new_lyrics = if title.is_empty() {
                 Vec::new()
             } else {
                 fetch_lyrics(&artist, &title, &album, duration).unwrap_or_default()
             };
             log::info!(
                 "[media] now playing: {} — {} ({} lyric lines)",
-                artist, title, lyrics.len()
+                artist, title, new_lyrics.len()
             );
-        }
-
-        {
+            // The selected track may have changed again while we were fetching;
+            // only apply if still current.
             let mut s = snap.lock().unwrap();
-            s.playing = playing;
-            s.title = title;
-            s.artist = artist;
-            s.album = album;
-            s.art_url = art_url;
-            s.track_id = track_id;
-            s.duration = duration;
-            s.position = position;
-            s.polled_at = Some(Instant::now());
-            s.lyrics = lyrics.clone();
+            if s.track_id == key || format!("{}\u{1}{}", s.title, s.artist) == key {
+                s.lyrics = new_lyrics;
+            }
         }
         std::thread::sleep(POLL);
     }
