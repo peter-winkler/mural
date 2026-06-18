@@ -11,7 +11,9 @@ mod audio;
 mod desktop;
 mod ipc;
 mod media;
+mod occlusion;
 mod runtime;
+mod settings;
 
 use anyhow::{bail, Result};
 use std::path::PathBuf;

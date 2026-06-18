@@ -16,6 +16,14 @@ webkit2gtk = { version = "2", features = ["v2_40"] }
 # Wayland layer-shell desktop positioning (requires libgtk-layer-shell-dev)
 gtk-layer-shell = { version = "0.8", features = ["v0_5", "v0_6"] }
 
+# Native fullscreen-occlusion detection via wlr-foreign-toplevel-management
+# (own Wayland connection on a watcher thread; pauses rendering behind games).
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# xdg-output gives reliable per-output logical positions (wl_output.geometry
+# reports 0,0 on wlroots/Hyprland) for matching a toplevel to our monitor.
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
 # Async IPC server (Unix socket)
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "macros", "rt-multi-thread"] }
 

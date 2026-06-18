@@ -13,6 +13,144 @@ use crate::audio::AudioSnapshot;
 use crate::media::MediaSnapshot;
 use crate::desktop;
 use crate::ipc::{self, IpcRequest};
+use crate::settings::Settings;
+
+// Linux signal numbers used to drive pause/resume from a shell watcher
+// (`kill -USR1 $(cat <socket>.pid)` to pause, `-USR2` to resume).
+const SIGUSR1: i32 = 10;
+const SIGUSR2: i32 = 12;
+
+/// JavaScript installed into every loaded page that lets the runtime stop the
+/// `requestAnimationFrame` render loop (so WebGL drawing — and GPU/CPU cost —
+/// drops to ~0 behind a fullscreen window) and throttle it to a target fps.
+///
+/// It intercepts the page's own `requestAnimationFrame`: while paused, callbacks
+/// are stashed and not scheduled, so the harness's `frame(){ ...; raf(frame); }`
+/// loop halts after its current frame; on resume the stashed callbacks are
+/// rescheduled. fps throttling reschedules "too-soon" frames without running
+/// them, preserving real vsync timestamps. Idempotent and harness-agnostic.
+const PAUSE_SHIM_JS: &str = r#"(function(){
+  if (window.__muralCtl) return;
+  var realRAF = window.requestAnimationFrame.bind(window);
+  var paused = false, pending = [], minInterval = 0, lastTs = -1e9;
+  function wrap(cb){
+    return function(ts){
+      if (paused) { pending.push(cb); return; }
+      if (minInterval > 0 && (ts - lastTs) < (minInterval - 0.5)) { realRAF(wrap(cb)); return; }
+      lastTs = ts; cb(ts);
+    };
+  }
+  window.requestAnimationFrame = function(cb){
+    if (paused) { pending.push(cb); return 0; }
+    return realRAF(wrap(cb));
+  };
+  window.__muralCtl = {
+    setPaused: function(p){
+      p = !!p; if (p === paused) return; paused = p;
+      if (!p && pending.length) { var cbs = pending; pending = []; for (var i=0;i<cbs.length;i++) window.requestAnimationFrame(cbs[i]); }
+    },
+    setFps: function(f){ minInterval = (f && f > 0) ? (1000.0 / f) : 0; }
+  };
+})();"#;
+
+/// Why rendering is currently paused. Rendering runs only when no reason holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PauseReason {
+    /// Manual override via IPC `set_paused` or SIGUSR1/SIGUSR2.
+    Manual,
+    /// A fullscreen window occludes the wallpaper's output.
+    Fullscreen,
+    /// Running on battery below the configured threshold.
+    Battery,
+}
+
+/// Arbitrates pause requests from several sources (fullscreen watcher, battery
+/// poll, manual control) and applies the effective state to the WebView. Lives
+/// on the GTK main thread; cheap to clone (shares one `Rc`).
+#[derive(Clone)]
+struct PauseController {
+    webview: WebView,
+    inner: std::rc::Rc<std::cell::RefCell<PauseInner>>,
+}
+
+struct PauseInner {
+    reasons: std::collections::HashSet<PauseReason>,
+    applied: bool,
+    loaded: bool,
+    fps: u32,
+}
+
+impl PauseController {
+    fn new(webview: WebView, fps: u32) -> Self {
+        Self {
+            webview,
+            inner: std::rc::Rc::new(std::cell::RefCell::new(PauseInner {
+                reasons: std::collections::HashSet::new(),
+                applied: false,
+                loaded: false,
+                fps,
+            })),
+        }
+    }
+
+    /// Add or remove a pause reason, then reconcile the WebView.
+    fn set_reason(&self, reason: PauseReason, active: bool) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            let changed = if active {
+                inner.reasons.insert(reason)
+            } else {
+                inner.reasons.remove(&reason)
+            };
+            if !changed {
+                return;
+            }
+        }
+        self.apply();
+    }
+
+    /// Push the effective paused state (any reason active) to the page.
+    fn apply(&self) {
+        let want = {
+            let inner = self.inner.borrow();
+            if !inner.loaded {
+                return; // shim not installed yet; on_loaded() will reconcile.
+            }
+            !inner.reasons.is_empty()
+        };
+        {
+            let mut inner = self.inner.borrow_mut();
+            if want == inner.applied {
+                return;
+            }
+            inner.applied = want;
+        }
+        run_js(
+            &self.webview,
+            &format!("if(window.__muralCtl)window.__muralCtl.setPaused({want});"),
+        );
+        log::info!("[pause] render {}", if want { "paused" } else { "resumed" });
+    }
+
+    /// Called when a page finishes loading: (re)install the shim, apply fps, and
+    /// reconcile the pause state onto the fresh page.
+    fn on_loaded(&self) {
+        run_js(&self.webview, PAUSE_SHIM_JS);
+        let fps = self.inner.borrow().fps;
+        if fps > 0 {
+            run_js(
+                &self.webview,
+                &format!("if(window.__muralCtl)window.__muralCtl.setFps({fps});"),
+            );
+        }
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.loaded = true;
+            inner.applied = false; // fresh page starts unpaused
+        }
+        self.apply();
+    }
+}
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -23,6 +161,7 @@ use crate::ipc::{self, IpcRequest};
 pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, monitor_index: u32, preview: bool) -> Result<()> {
     let audio_enabled = read_manifest_audio_flag(&wallpaper_dir);
     let media_enabled = read_manifest_bool_flag(&wallpaper_dir, "media");
+    let app_settings = Settings::load();
     let entry_url = resolve_entry_url(&wallpaper_dir)?;
 
     // Write PID file so the Tauri app can find us for SIGSTOP/SIGCONT.
@@ -75,14 +214,75 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     webview.load_uri(&entry_url);
     window.add(&webview);
 
+    // Pause arbitration: install the render-control shim once each page finishes
+    // loading, then reconcile any pause state that accumulated before load.
+    let controller = PauseController::new(webview.clone(), app_settings.fps);
+    {
+        let ctl = controller.clone();
+        webview.connect_load_changed(move |_, event| {
+            if event == webkit2gtk::LoadEvent::Finished {
+                ctl.on_loaded();
+            }
+        });
+    }
+
     // Wire IPC messages to WebView JS calls.
     let webview_clone = webview.clone();
     let window_clone = window.clone();
+    let ipc_ctl = controller.clone();
     #[allow(deprecated)]
     ipc_rx.attach(None, move |msg| {
-        handle_ipc(&webview_clone, &window_clone, msg);
+        handle_ipc(&webview_clone, &window_clone, &ipc_ctl, msg);
         glib::ControlFlow::Continue
     });
+
+    // Pause/resume from a shell watcher: SIGUSR1 pauses, SIGUSR2 resumes.
+    {
+        let ctl = controller.clone();
+        glib::unix_signal_add_local(SIGUSR1, move || {
+            ctl.set_reason(PauseReason::Manual, true);
+            glib::ControlFlow::Continue
+        });
+        let ctl = controller.clone();
+        glib::unix_signal_add_local(SIGUSR2, move || {
+            ctl.set_reason(PauseReason::Manual, false);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Channel for off-main-thread pause sources (fullscreen watcher) to reach
+    // the controller on the GTK main thread.
+    #[allow(deprecated)]
+    let (pause_tx, pause_rx) = glib::MainContext::channel::<(PauseReason, bool)>(Priority::DEFAULT);
+    {
+        let ctl = controller.clone();
+        #[allow(deprecated)]
+        pause_rx.attach(None, move |(reason, active)| {
+            ctl.set_reason(reason, active);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Native fullscreen-occlusion detection (wlr-foreign-toplevel). Only when
+    // the setting is enabled and we're on Wayland; pauses while a fullscreen
+    // window covers this monitor's output. The watcher matches outputs by the
+    // monitor's logical position, resolved here from GDK.
+    let _occlusion = if app_settings.auto_pause_on_fullscreen {
+        let target_xy = gtk::gdk::Display::default()
+            .and_then(|d| d.monitor(monitor_index as i32))
+            .map(|m| {
+                let g = m.geometry();
+                (g.x(), g.y())
+            });
+        crate::occlusion::start(target_xy, pause_tx.clone())
+    } else {
+        None
+    };
+
+    // Battery pause: poll AC/charge state and pause below threshold on battery.
+    if app_settings.auto_pause_on_battery {
+        start_battery_watch(controller.clone(), app_settings.battery_threshold);
+    }
 
     // Start self-contained audio capture if the manifest requests it.
     // Inject audio into the WebView at ~30 Hz. The harness's asymmetric
@@ -200,8 +400,12 @@ fn setup_webview(webview: &WebView, _monitor_index: u32) {
 
 // ── IPC message dispatch ──────────────────────────────────────────────────────
 
-fn handle_ipc(webview: &WebView, _window: &gtk::Window, msg: IpcRequest) {
+fn handle_ipc(webview: &WebView, _window: &gtk::Window, controller: &PauseController, msg: IpcRequest) {
     match msg {
+        IpcRequest::SetPaused { paused } => {
+            controller.set_reason(PauseReason::Manual, paused);
+        }
+
         IpcRequest::SetProperty { name, value } => {
             let js = format!(
                 "if (typeof window.__muralSetProperty === 'function') \
@@ -251,6 +455,60 @@ fn handle_ipc(webview: &WebView, _window: &gtk::Window, msg: IpcRequest) {
             // No-op — response already sent by ipc::serve.
         }
     }
+}
+
+// ── Battery pause ─────────────────────────────────────────────────────────────
+
+/// Poll AC/charge state every 30s and engage [`PauseReason::Battery`] while
+/// discharging at or below `threshold` percent.
+fn start_battery_watch(controller: PauseController, threshold: u32) {
+    let evaluate = move || {
+        let (on_battery, capacity) = read_power_state();
+        let engage = on_battery && capacity.map_or(false, |c| c <= threshold);
+        controller.set_reason(PauseReason::Battery, engage);
+    };
+    evaluate(); // initial read
+    glib::timeout_add_seconds_local(30, move || {
+        evaluate();
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Returns `(on_battery, battery_percent)` from `/sys/class/power_supply`.
+/// On a desktop with no battery this is `(false, None)`.
+fn read_power_state() -> (bool, Option<u32>) {
+    let mut ac_online: Option<bool> = None;
+    let mut battery_pct: Option<u32> = None;
+    if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+        for e in entries.flatten() {
+            let p = e.path();
+            let ty = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+            match ty.trim() {
+                "Mains" => {
+                    if let Some(o) = std::fs::read_to_string(p.join("online"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                    {
+                        ac_online = Some(ac_online.unwrap_or(false) || o == 1);
+                    }
+                }
+                "Battery" => {
+                    if let Some(c) = std::fs::read_to_string(p.join("capacity"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                    {
+                        battery_pct = Some(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let on_battery = match ac_online {
+        Some(online) => !online,
+        None => battery_pct.is_some(),
+    };
+    (on_battery, battery_pct)
 }
 
 fn build_audio_js(snap: &AudioSnapshot) -> String {

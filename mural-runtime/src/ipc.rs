@@ -38,6 +38,11 @@ pub enum IpcRequest {
         amplitude: f32,
         bands: Vec<f32>,
     },
+    /// Pause or resume rendering (manual override, e.g. an external fullscreen
+    /// watcher driving the socket instead of SIGUSR1/SIGUSR2).
+    SetPaused {
+        paused: bool,
+    },
     Reload,
     Stop,
     Ping,
