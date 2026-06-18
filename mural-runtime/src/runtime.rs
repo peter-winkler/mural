@@ -74,16 +74,27 @@ struct PauseInner {
     reasons: std::collections::HashSet<PauseReason>,
     applied: bool,
     loaded: bool,
+    /// Whether render management (driver + pause) is active. When false the
+    /// controller is inert and WebKit drives its own rendering (legacy
+    /// behaviour) — used to ship the wallpaper without the experimental pause.
+    enabled: bool,
+    /// Target frame rate for the render-driver.
+    fps: u32,
+    /// The render-driver timer source, present while rendering (not paused).
+    driver: Option<glib::SourceId>,
 }
 
 impl PauseController {
-    fn new(webview: WebView) -> Self {
+    fn new(webview: WebView, fps: u32, enabled: bool) -> Self {
         Self {
             webview,
             inner: std::rc::Rc::new(std::cell::RefCell::new(PauseInner {
                 reasons: std::collections::HashSet::new(),
                 applied: false,
                 loaded: false,
+                enabled,
+                fps: fps.clamp(1, 240),
+                driver: None,
             })),
         }
     }
@@ -104,12 +115,44 @@ impl PauseController {
         self.apply();
     }
 
-    /// Push the effective paused state (any reason active) to the page.
+    /// Render-driver: ticks `webview.queue_draw()` at the target fps so WebKit's
+    /// GdkFrameClock keeps producing AND committing frames. On Hyprland a covered
+    /// background layer surface stops receiving compositor frame callbacks, so
+    /// without this the clock idles and the wallpaper freezes (rendered but never
+    /// presented). Driving it ourselves keeps the wallpaper animating regardless
+    /// of occlusion, and stopping it on pause lets the GPU go idle.
+    fn start_driver(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.enabled || inner.driver.is_some() {
+            return;
+        }
+        // Cap the driver well below the display refresh: queue_draw at ~165fps
+        // submits frames faster than the GPU retires them, spinning an amdgpu
+        // driver thread on fence waits. 30fps keeps a background wallpaper smooth
+        // without that.
+        let driver_fps = inner.fps.min(30).max(1);
+        let interval = std::time::Duration::from_millis((1000 / driver_fps).max(1) as u64);
+        let wv = self.webview.clone();
+        inner.driver = Some(glib::timeout_add_local(interval, move || {
+            wv.queue_draw();
+            glib::ControlFlow::Continue
+        }));
+    }
+
+    fn stop_driver(&self) {
+        if let Some(id) = self.inner.borrow_mut().driver.take() {
+            id.remove();
+        }
+    }
+
+    /// Push the effective paused state (any reason active) to the page: stop the
+    /// render-driver and halt the page's rAF loop when paused; restart both when
+    /// resuming.
     fn apply(&self) {
         let want = {
             let inner = self.inner.borrow();
-            if !inner.loaded {
-                return; // shim not installed yet; on_loaded() will reconcile.
+            if !inner.enabled || !inner.loaded {
+                return; // disabled, or shim not installed yet.
             }
             !inner.reasons.is_empty()
         };
@@ -124,24 +167,10 @@ impl PauseController {
             &self.webview,
             &format!("if(window.__muralCtl)window.__muralCtl.setPaused({want});"),
         );
-        if !want {
-            // Pausing idles WebKit's GdkFrameClock, which also drives committing
-            // rendered frames to the Wayland surface. The page's rAF loop resumes
-            // on its own, but without a frame-clock tick WebKit keeps drawing
-            // without presenting — the screen stays frozen on the last frame.
-            // queue_draw forces the clock to tick. We kick a few times over the
-            // next second because at resume the occluding window may still be
-            // closing/revealing, and a single early kick fires before the surface
-            // is visible again.
-            self.webview.queue_draw();
-            let wv = self.webview.clone();
-            let kicks = std::rc::Rc::new(std::cell::Cell::new(0u8));
-            glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
-                wv.queue_draw();
-                let n = kicks.get() + 1;
-                kicks.set(n);
-                if n < 5 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
-            });
+        if want {
+            self.stop_driver();
+        } else {
+            self.start_driver();
         }
         log::info!("[pause] render {}", if want { "paused" } else { "resumed" });
     }
@@ -149,13 +178,22 @@ impl PauseController {
     /// Called when a page finishes loading: (re)install the shim, apply fps, and
     /// reconcile the pause state onto the fresh page.
     fn on_loaded(&self) {
+        if !self.inner.borrow().enabled {
+            return; // WebKit drives its own rendering when management is off.
+        }
         run_js(&self.webview, PAUSE_SHIM_JS);
-        {
+        let paused = {
             let mut inner = self.inner.borrow_mut();
             inner.loaded = true;
             inner.applied = false; // fresh page starts unpaused
+            !inner.reasons.is_empty()
+        };
+        // Reconcile the page's pause state, and drive rendering unless paused.
+        if paused {
+            self.apply();
+        } else {
+            self.start_driver();
         }
-        self.apply();
     }
 }
 
@@ -212,7 +250,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
         window.set_default_size(1280, 720);
         window.set_title("Mural Preview");
     } else {
-        desktop::setup_as_wallpaper(&window);
+        desktop::setup_as_wallpaper(&window, monitor_index);
     }
 
     // Create and configure the WebView.
@@ -223,7 +261,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
 
     // Pause arbitration: install the render-control shim once each page finishes
     // loading, then reconcile any pause state that accumulated before load.
-    let controller = PauseController::new(webview.clone());
+    let controller = PauseController::new(webview.clone(), app_settings.fps, app_settings.auto_pause_on_fullscreen);
     {
         let ctl = controller.clone();
         webview.connect_load_changed(move |_, event| {

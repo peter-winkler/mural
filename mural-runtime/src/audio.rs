@@ -13,7 +13,6 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 const FFT_SIZE: usize = 1024;
-const HOP_SIZE: usize = 128;
 const N_BANDS: usize = 32;
 const F_MIN: f32 = 20.0;
 const F_MAX: f32 = 20_000.0;
@@ -159,21 +158,22 @@ fn run_parec_loop(
             break;
         }
 
-        // Drain overlapping windows from the buffer.
-        loop {
-            let frame: Vec<f32> = {
-                let mut buf = sample_buf.lock().unwrap();
-                if buf.len() >= FFT_SIZE {
-                    let frame = buf[..FFT_SIZE].to_vec();
-                    buf.drain(..HOP_SIZE);
-                    frame
-                } else {
-                    vec![]
-                }
-            };
-            if frame.is_empty() {
-                break;
+        // Analyse only the most recent window each tick. The previous code
+        // drained EVERY buffered window in an inner loop, which becomes an
+        // unbounded busy-loop (100% CPU, starving the renderer) whenever `parec`
+        // delivers samples faster than real time. A visualizer only needs the
+        // latest frame, so take the newest FFT_SIZE samples and drop the rest.
+        let frame: Vec<f32> = {
+            let mut buf = sample_buf.lock().unwrap();
+            if buf.len() >= FFT_SIZE {
+                let frame = buf[buf.len() - FFT_SIZE..].to_vec();
+                buf.clear();
+                frame
+            } else {
+                Vec::new()
             }
+        };
+        if !frame.is_empty() {
             let analysis = analyze_frame(&frame, &*fft);
             let mut snap = snapshot.lock().unwrap();
             snap.bass = analysis.bass;
@@ -183,7 +183,7 @@ fn run_parec_loop(
             snap.bands = analysis.bands;
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(std::time::Duration::from_millis(16));
     }
 
     let _ = child.kill();

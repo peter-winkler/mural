@@ -12,8 +12,8 @@ use gtk_layer_shell::LayerShell;
 /// Configure `window` as a desktop-background surface.
 ///
 /// Attempts Wayland layer-shell first; falls back to X11 type hints.
-pub fn setup_as_wallpaper(window: &gtk::Window) {
-    if try_setup_layer_shell(window) {
+pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32) {
+    if try_setup_layer_shell(window, monitor_index) {
         log::info!("[desktop] Using Wayland layer-shell");
     } else {
         log::info!("[desktop] Falling back to X11 desktop type hints");
@@ -23,7 +23,7 @@ pub fn setup_as_wallpaper(window: &gtk::Window) {
 
 // ── Wayland (layer-shell) ─────────────────────────────────────────────────────
 
-fn try_setup_layer_shell(window: &gtk::Window) -> bool {
+fn try_setup_layer_shell(window: &gtk::Window, monitor_index: u32) -> bool {
     use gtk_layer_shell::{Edge, KeyboardMode, Layer};
 
     if !gtk_layer_shell::is_supported() {
@@ -32,6 +32,18 @@ fn try_setup_layer_shell(window: &gtk::Window) -> bool {
 
     window.init_layer_shell();
     window.set_layer(Layer::Background);
+
+    // Pin the surface to the requested monitor. Without this the compositor
+    // places the background layer on whichever output it likes (usually the
+    // focused one), so the wallpaper can land on the wrong screen.
+    if let Some(monitor) = gtk::gdk::Display::default()
+        .and_then(|d| d.monitor(monitor_index as i32))
+    {
+        window.set_monitor(&monitor);
+        log::info!("[desktop] pinned wallpaper to monitor index {monitor_index}");
+    } else {
+        log::warn!("[desktop] monitor index {monitor_index} not found; using compositor default");
+    }
 
     // Stretch across the entire output.
     for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
