@@ -21,35 +21,32 @@ const SIGUSR1: i32 = 10;
 const SIGUSR2: i32 = 12;
 
 /// JavaScript installed into every loaded page that lets the runtime stop the
-/// `requestAnimationFrame` render loop (so WebGL drawing — and GPU/CPU cost —
-/// drops to ~0 behind a fullscreen window) and throttle it to a target fps.
+/// `requestAnimationFrame` render loop while paused (so WebGL drawing — and
+/// GPU/CPU cost — drops to ~0 behind a fullscreen window).
 ///
-/// It intercepts the page's own `requestAnimationFrame`: while paused, callbacks
-/// are stashed and not scheduled, so the harness's `frame(){ ...; raf(frame); }`
-/// loop halts after its current frame; on resume the stashed callbacks are
-/// rescheduled. fps throttling reschedules "too-soon" frames without running
-/// them, preserving real vsync timestamps. Idempotent and harness-agnostic.
+/// Crucially it leaves `requestAnimationFrame` *completely untouched* during
+/// normal operation — the override only exists while paused, and the original
+/// function is restored on resume. So when running, rendering is byte-for-byte
+/// the native behaviour (an always-on wrapper measurably disturbed WebKit's
+/// continuous rAF clock). While paused, callbacks are stashed instead of
+/// scheduled, halting the harness's `frame(){ ...; raf(frame); }` loop; on
+/// resume the original rAF is restored and the stashed callbacks re-queued —
+/// they fire as soon as the compositor reveals the surface. Harness-agnostic.
 const PAUSE_SHIM_JS: &str = r#"(function(){
   if (window.__muralCtl) return;
-  var realRAF = window.requestAnimationFrame.bind(window);
-  var paused = false, pending = [], minInterval = 0, lastTs = -1e9;
-  function wrap(cb){
-    return function(ts){
-      if (paused) { pending.push(cb); return; }
-      if (minInterval > 0 && (ts - lastTs) < (minInterval - 0.5)) { realRAF(wrap(cb)); return; }
-      lastTs = ts; cb(ts);
-    };
-  }
-  window.requestAnimationFrame = function(cb){
-    if (paused) { pending.push(cb); return 0; }
-    return realRAF(wrap(cb));
-  };
+  var origRAF = window.requestAnimationFrame;
+  var pending = [];
   window.__muralCtl = {
     setPaused: function(p){
-      p = !!p; if (p === paused) return; paused = p;
-      if (!p && pending.length) { var cbs = pending; pending = []; for (var i=0;i<cbs.length;i++) window.requestAnimationFrame(cbs[i]); }
-    },
-    setFps: function(f){ minInterval = (f && f > 0) ? (1000.0 / f) : 0; }
+      if (p) {
+        if (window.requestAnimationFrame !== origRAF) return; // already paused
+        window.requestAnimationFrame = function(cb){ pending.push(cb); return 0; };
+      } else {
+        if (window.requestAnimationFrame === origRAF) return; // already running
+        window.requestAnimationFrame = origRAF;
+        if (pending.length) { var cbs = pending; pending = []; for (var i=0;i<cbs.length;i++) origRAF.call(window, cbs[i]); }
+      }
+    }
   };
 })();"#;
 
@@ -77,18 +74,16 @@ struct PauseInner {
     reasons: std::collections::HashSet<PauseReason>,
     applied: bool,
     loaded: bool,
-    fps: u32,
 }
 
 impl PauseController {
-    fn new(webview: WebView, fps: u32) -> Self {
+    fn new(webview: WebView) -> Self {
         Self {
             webview,
             inner: std::rc::Rc::new(std::cell::RefCell::new(PauseInner {
                 reasons: std::collections::HashSet::new(),
                 applied: false,
                 loaded: false,
-                fps,
             })),
         }
     }
@@ -136,13 +131,6 @@ impl PauseController {
     /// reconcile the pause state onto the fresh page.
     fn on_loaded(&self) {
         run_js(&self.webview, PAUSE_SHIM_JS);
-        let fps = self.inner.borrow().fps;
-        if fps > 0 {
-            run_js(
-                &self.webview,
-                &format!("if(window.__muralCtl)window.__muralCtl.setFps({fps});"),
-            );
-        }
         {
             let mut inner = self.inner.borrow_mut();
             inner.loaded = true;
@@ -216,7 +204,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
 
     // Pause arbitration: install the render-control shim once each page finishes
     // loading, then reconcile any pause state that accumulated before load.
-    let controller = PauseController::new(webview.clone(), app_settings.fps);
+    let controller = PauseController::new(webview.clone());
     {
         let ctl = controller.clone();
         webview.connect_load_changed(move |_, event| {
@@ -263,21 +251,33 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
         });
     }
 
-    // Native fullscreen-occlusion detection (wlr-foreign-toplevel). Only when
-    // the setting is enabled and we're on Wayland; pauses while a fullscreen
-    // window covers this monitor's output. The watcher matches outputs by the
-    // monitor's logical position, resolved here from GDK.
-    let _occlusion = if app_settings.auto_pause_on_fullscreen {
-        let target_xy = gtk::gdk::Display::default()
-            .and_then(|d| d.monitor(monitor_index as i32))
-            .map(|m| {
-                let g = m.geometry();
-                (g.x(), g.y())
-            });
-        crate::occlusion::start(target_xy, pause_tx.clone())
-    } else {
-        None
-    };
+    // Native fullscreen-occlusion detection (wlr-foreign-toplevel). Started after
+    // a short delay so the layer surface is mapped and we can target the monitor
+    // it ACTUALLY landed on — the launch `--monitor` index can differ from where
+    // the compositor places a background layer (e.g. it lands on the focused
+    // output), and occlusion must watch the same output the wallpaper renders on,
+    // or a fullscreen window on a different monitor would wrongly pause it.
+    let occlusion_slot: std::rc::Rc<std::cell::RefCell<Option<crate::occlusion::OcclusionWatch>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    if app_settings.auto_pause_on_fullscreen {
+        let win = window.clone();
+        let ptx = pause_tx.clone();
+        let slot = occlusion_slot.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
+            let display = gtk::gdk::Display::default();
+            let target = win
+                .window()
+                .and_then(|w| display.as_ref().and_then(|d| d.monitor_at_window(&w)))
+                .or_else(|| display.as_ref().and_then(|d| d.monitor(monitor_index as i32)))
+                .map(|m| {
+                    let g = m.geometry();
+                    (g.x(), g.y())
+                });
+            log::info!("[occlusion] wallpaper surface is on output at xy={target:?}");
+            *slot.borrow_mut() = crate::occlusion::start(target, ptx.clone());
+            glib::ControlFlow::Break
+        });
+    }
 
     // Battery pause: poll AC/charge state and pause below threshold on battery.
     if app_settings.auto_pause_on_battery {
