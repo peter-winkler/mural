@@ -124,6 +124,25 @@ impl PauseController {
             &self.webview,
             &format!("if(window.__muralCtl)window.__muralCtl.setPaused({want});"),
         );
+        if !want {
+            // Pausing idles WebKit's GdkFrameClock, which also drives committing
+            // rendered frames to the Wayland surface. The page's rAF loop resumes
+            // on its own, but without a frame-clock tick WebKit keeps drawing
+            // without presenting — the screen stays frozen on the last frame.
+            // queue_draw forces the clock to tick. We kick a few times over the
+            // next second because at resume the occluding window may still be
+            // closing/revealing, and a single early kick fires before the surface
+            // is visible again.
+            self.webview.queue_draw();
+            let wv = self.webview.clone();
+            let kicks = std::rc::Rc::new(std::cell::Cell::new(0u8));
+            glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+                wv.queue_draw();
+                let n = kicks.get() + 1;
+                kicks.set(n);
+                if n < 5 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+            });
+        }
         log::info!("[pause] render {}", if want { "paused" } else { "resumed" });
     }
 

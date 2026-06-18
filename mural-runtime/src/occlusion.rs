@@ -35,6 +35,7 @@ use crate::runtime::PauseReason;
 
 // wlr-foreign-toplevel state enum values (from the protocol).
 const STATE_MINIMIZED: u32 = 1;
+const STATE_ACTIVATED: u32 = 2;
 const STATE_FULLSCREEN: u32 = 3;
 
 /// Handle that keeps the occlusion watcher thread alive. Dropping it signals the
@@ -129,6 +130,7 @@ struct OutInfo {
 struct TopInfo {
     fullscreen: bool,
     minimized: bool,
+    activated: bool,
     outputs: HashSet<u32>,
 }
 
@@ -164,6 +166,7 @@ impl AppState {
         let ours = self.our_outputs();
         let blocked = self.toplevels.values().any(|t| {
             t.fullscreen
+                && t.activated // only the focused fullscreen window occludes us
                 && !t.minimized
                 // No identified output → fall back to "any fullscreen blocks".
                 && (ours.is_empty() || t.outputs.iter().any(|o| ours.contains(o)))
@@ -314,17 +317,19 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for AppState {
             ftl_handle::Event::State { state: states } => {
                 let mut fullscreen = false;
                 let mut minimized = false;
+                let mut activated = false;
                 for chunk in states.chunks_exact(4) {
-                    let v = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    if v == STATE_FULLSCREEN {
-                        fullscreen = true;
-                    } else if v == STATE_MINIMIZED {
-                        minimized = true;
+                    match u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) {
+                        STATE_FULLSCREEN => fullscreen = true,
+                        STATE_MINIMIZED => minimized = true,
+                        STATE_ACTIVATED => activated = true,
+                        _ => {}
                     }
                 }
                 if let Some(t) = state.toplevels.get_mut(&id) {
                     t.fullscreen = fullscreen;
                     t.minimized = minimized;
+                    t.activated = activated;
                 }
             }
             ftl_handle::Event::OutputEnter { output } => {
