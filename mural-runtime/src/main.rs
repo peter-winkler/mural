@@ -19,6 +19,14 @@ use anyhow::{bail, Result};
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
+    // Use system malloc instead of WebKit's bmalloc. bmalloc's libpas allocator
+    // runs a scavenger that, on this WebKitGTK build, spins a thread at 100% CPU
+    // in pas_thread_local_cache_for_all → pas_lock_lock_slow → sched_yield (lock
+    // contention during JSC thread suspension), starving the renderer and
+    // freezing the wallpaper. Must be set before WebKit/GTK initialise any
+    // threads. Safe here: still single-threaded at the top of main().
+    std::env::set_var("Malloc", "1");
+
     env_logger::init();
 
     let args: Vec<String> = std::env::args().collect();

@@ -240,6 +240,24 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
         });
     });
 
+    // Load the web extension into the web process before any WebView spawns it.
+    // The extension receives audio/media data over WebKitUserMessages and
+    // evaluates it on the web process's own JS VM, so the runtime never drives the
+    // page with `run_javascript` (which deadlocks the UI-process JSC heap under
+    // frequent injection — see `run_js`). WebView::new() uses this same default
+    // context.
+    {
+        use webkit2gtk::WebContextExt;
+        let webext_dir = std::env::var("MURAL_WEBEXT_DIR")
+            .unwrap_or_else(|_| env!("MURAL_WEBEXT_DIR").to_string());
+        if let Some(ctx) = webkit2gtk::WebContext::default() {
+            ctx.set_web_extensions_directory(&webext_dir);
+            log::info!("[runtime] web-extension dir: {webext_dir}");
+        } else {
+            log::error!("[runtime] no default WebContext; audio/media injection will not work");
+        }
+    }
+
     // Create the top-level window.
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("mural-runtime");
@@ -350,13 +368,8 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     let audio_handle = if audio_enabled {
         let (snapshot, handle) = crate::audio::start(None);
         let webview_audio = webview.clone();
-        let js_busy = std::rc::Rc::new(std::cell::Cell::new(false));
         let log_tick = std::rc::Rc::new(std::cell::Cell::new(0u32));
         glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-            if js_busy.get() {
-                // Previous run_javascript hasn't completed yet — skip this tick.
-                return glib::ControlFlow::Continue;
-            }
             let snap = snapshot.lock().unwrap().clone();
             let tick = log_tick.get();
             if tick % 150 == 0 {
@@ -367,12 +380,9 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
                 );
             }
             log_tick.set(tick.wrapping_add(1));
-            let js = build_audio_js(&snap);
-            js_busy.set(true);
-            let busy_clone = js_busy.clone();
-            webview_audio.run_javascript(&js, None::<&webkit2gtk::gio::Cancellable>, move |_| {
-                busy_clone.set(false);
-            });
+            // Fire-and-forget: no result callback (see run_js) so the UI process
+            // never marshals a JSCValue and can't deadlock on the JSC heap.
+            run_js(&webview_audio, &build_audio_js(&snap));
             glib::ControlFlow::Continue
         });
         Some(handle)
@@ -390,11 +400,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
         let snapshot = crate::media::start();
         let webview_media = webview.clone();
         let last_track = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        let mj_busy = std::rc::Rc::new(std::cell::Cell::new(false));
         glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
-            if mj_busy.get() {
-                return glib::ControlFlow::Continue;
-            }
             let snap = snapshot.lock().unwrap().clone();
             let pos = snap.current_position();
             let idx = snap.current_lyric_index(pos);
@@ -402,12 +408,8 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
             if track_changed {
                 *last_track.borrow_mut() = snap.track_id.clone();
             }
-            let js = build_media_js(&snap, pos, idx, track_changed);
-            mj_busy.set(true);
-            let busy = mj_busy.clone();
-            webview_media.run_javascript(&js, None::<&webkit2gtk::gio::Cancellable>, move |_| {
-                busy.set(false);
-            });
+            // Fire-and-forget (see run_js): no JSCValue result on the UI process.
+            run_js(&webview_media, &build_media_js(&snap, pos, idx, track_changed));
             glib::ControlFlow::Continue
         });
     }
@@ -598,6 +600,40 @@ fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, track_chan
         .and_then(|i| snap.lyrics.get(i))
         .map(|l| l.text.clone())
         .unwrap_or_default();
+
+    // Per-tick update (no track change): patch only the fields that change with
+    // playback, in place. Re-sending the FULL object — including the entire
+    // lyrics array — on every 250ms tick is a large `run_javascript` payload that
+    // stalls the WebKit web process while the wallpaper surface is occluded,
+    // which freezes the render loop within seconds. The page reads these fields
+    // live each frame, so an in-place patch is sufficient; the heavy lyrics array
+    // is only resent on a track change (below).
+    if !track_changed {
+        // All scalar fields ride every tick (cheap); only the heavy lyrics.lines
+        // array is reserved for the track-change branch below. Sending the
+        // scalars every tick means the now-playing card shows correctly even if
+        // the one track-change message was missed (e.g. before the web extension
+        // finished loading).
+        return format!(
+            "if(window.MuralMedia){{var m=window.MuralMedia;\
+             m.playing={playing};m.position={pos};m.duration={duration};\
+             m.title={title};m.artist={artist};m.album={album};m.artUrl={art};m.trackId={tid};\
+             m.hasLyrics={has_lyrics};\
+             if(m.lyrics){{m.lyrics.index={index};m.lyrics.current={current};}}}}",
+            playing = snap.playing,
+            pos = pos,
+            duration = snap.duration,
+            title = serde_json::to_string(&snap.title).unwrap(),
+            artist = serde_json::to_string(&snap.artist).unwrap(),
+            album = serde_json::to_string(&snap.album).unwrap(),
+            art = serde_json::to_string(&snap.art_url).unwrap(),
+            tid = serde_json::to_string(&snap.track_id).unwrap(),
+            has_lyrics = !snap.lyrics.is_empty(),
+            index = index,
+            current = serde_json::to_string(&current).unwrap(),
+        );
+    }
+
     let lines: Vec<serde_json::Value> = snap
         .lyrics
         .iter()
@@ -615,12 +651,11 @@ fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, track_chan
         "hasLyrics": !snap.lyrics.is_empty(),
         "lyrics": { "lines": lines, "index": index, "current": current },
     });
-    let event = if track_changed {
-        " try { window.dispatchEvent(new CustomEvent('muralmediachange')); } catch(e) {}"
-    } else {
-        ""
-    };
-    format!("window.MuralMedia = {obj};{event}")
+    // Reached only on a track change: send the full object (incl. lyrics) once
+    // and fire the change event so the wallpaper can react to the new song.
+    format!(
+        "window.MuralMedia = {obj}; try {{ window.dispatchEvent(new CustomEvent('muralmediachange')); }} catch(e) {{}}"
+    )
 }
 
 fn read_manifest_audio_flag(wallpaper_dir: &Path) -> bool {
@@ -634,12 +669,31 @@ fn read_manifest_bool_flag(wallpaper_dir: &Path, key: &str) -> bool {
     v[key].as_bool().unwrap_or(false)
 }
 
+/// Evaluate `script` in the page by handing it to the web extension over a
+/// WebKitUserMessage, instead of `webkit_web_view_run_javascript`.
+///
+/// `run_javascript` (in any form, even with a NULL result callback) touches the
+/// UI process's JavaScriptCore heap to marshal the call/result. Doing that tens
+/// of times a second (audio/media injection) intermittently deadlocks the GTK
+/// main thread in `JSC::Heap::acquireAccessSlow` and freezes the wallpaper until
+/// restart — proven by gdb backtraces of frozen instances. A user message is
+/// pure IPC (a GVariant string); the extension (webext/mural_webext.c) evaluates
+/// it on the *web* process's own VM, where normal page script runs. No
+/// cross-heap marshalling on the UI thread, so no deadlock. A NULL callback makes
+/// it fire-and-forget (we never need a reply).
 fn run_js(webview: &WebView, script: &str) {
-    webview.run_javascript(script, None::<&webkit2gtk::gio::Cancellable>, |result| {
-        if let Err(e) = result {
-            log::debug!("[webview] JS error: {}", e);
-        }
-    });
+    use glib::translate::ToGlibPtr;
+    let payload = script.to_variant();
+    let message = webkit2gtk::UserMessage::new("mural-eval", Some(&payload));
+    unsafe {
+        webkit2gtk::ffi::webkit_web_view_send_message_to_page(
+            webview.to_glib_none().0,
+            message.to_glib_none().0,
+            std::ptr::null_mut(),
+            None,
+            std::ptr::null_mut(),
+        );
+    }
 }
 
 // ── Entry URL resolution ──────────────────────────────────────────────────────
