@@ -249,6 +249,14 @@ fn run_parec_loop(
     let fft = planner.plan_fft_forward(FFT_SIZE);
 
     let mut last_source_check = std::time::Instant::now();
+    let mut last_frame = std::time::Instant::now();
+    let (mut agc_bass, mut agc_mid, mut agc_high, mut agc_amp, mut agc_bands) = (
+        AutoGain::new(0.0001),
+        AutoGain::new(0.00005),
+        AutoGain::new(0.00003),
+        AutoGain::new(0.0002),
+        AutoGain::new(0.0001),
+    );
     let exit = loop {
         if stop_rx.try_recv().is_ok() {
             break CaptureExit::Stopped;
@@ -283,12 +291,17 @@ fn run_parec_loop(
         };
         if !frame.is_empty() {
             let analysis = analyze_frame(&frame, &*fft);
+            let dt = last_frame.elapsed().as_secs_f32();
+            last_frame = std::time::Instant::now();
             let mut snap = snapshot.lock().unwrap();
-            snap.bass = analysis.bass;
-            snap.mid = analysis.mid;
-            snap.high = analysis.high;
-            snap.amplitude = analysis.amplitude;
-            snap.bands = analysis.bands;
+            snap.bass = agc_bass.apply(analysis.bass, dt);
+            snap.mid = agc_mid.apply(analysis.mid, dt);
+            snap.high = agc_high.apply(analysis.high, dt);
+            snap.amplitude = agc_amp.apply(analysis.amplitude, dt);
+            let band_gain = agc_bands.gain(analysis.bands.iter().cloned().fold(0.0, f32::max), dt);
+            for (o, b) in snap.bands.iter_mut().zip(analysis.bands) {
+                *o = (b * band_gain).min(1.0);
+            }
         }
 
         std::thread::sleep(std::time::Duration::from_millis(16));
@@ -300,6 +313,80 @@ fn run_parec_loop(
     *snapshot.lock().unwrap() = AudioSnapshot::default();
     log::info!("[audio] Capture stopped");
     exit
+}
+
+// ── Automatic gain ───────────────────────────────────────────────────────────
+
+/// Normalises a level against its own recent peak, so the output reflects the
+/// music's dynamics rather than the system volume. Capture reads the sink
+/// monitor at the digital (software-volume) level, which is often ~10% of full
+/// scale when the user turns an amplifier up instead; with a fixed gain the
+/// bass then stayed around 0.02 and visualizers looked dead.
+///
+/// The tracked peak rises instantly and decays with a few-second half-life.
+/// `floor` is the quietest raw level treated as signal: it caps the gain (at
+/// 0.9 / (20 * floor), ~450x for bass) so digital silence stays near zero
+/// instead of being amplified to full scale. Quiet passages measured on a
+/// real monitor sit around 0.0003 raw bass, so the cap must be this high.
+struct AutoGain {
+    peak: f32,
+    floor: f32,
+}
+
+/// Output level the tracked peak maps to (headroom so peaks don't pin at 1.0).
+const AGC_TARGET: f32 = 0.9;
+const AGC_HALF_LIFE_S: f32 = 4.0;
+
+impl AutoGain {
+    fn new(floor: f32) -> Self {
+        Self { peak: 0.0, floor }
+    }
+
+    fn gain(&mut self, raw: f32, dt: f32) -> f32 {
+        let decay = 0.5f32.powf(dt.clamp(0.0, 1.0) / AGC_HALF_LIFE_S);
+        self.peak = (self.peak * decay).max(raw);
+        AGC_TARGET / self.peak.max(self.floor * 20.0)
+    }
+
+    fn apply(&mut self, raw: f32, dt: f32) -> f32 {
+        (raw * self.gain(raw, dt)).min(1.0)
+    }
+}
+
+#[cfg(test)]
+mod agc_tests {
+    use super::AutoGain;
+
+    #[test]
+    fn quiet_music_reaches_full_range() {
+        let mut g = AutoGain::new(0.002);
+        // Quiet beat: peaks at 0.05 with a 0.01 floor between hits.
+        let mut out = Vec::new();
+        for i in 0..600 {
+            let raw = if i % 30 == 0 { 0.05 } else { 0.01 };
+            out.push(g.apply(raw, 1.0 / 60.0));
+        }
+        let tail = &out[300..];
+        let max = tail.iter().cloned().fold(0.0, f32::max);
+        let min = tail.iter().cloned().fold(1.0, f32::min);
+        assert!(max > 0.8, "beat should reach near full scale, got {max}");
+        assert!(min < 0.3, "between beats should drop well down, got {min}");
+    }
+
+    #[test]
+    fn silence_is_not_amplified() {
+        let mut g = AutoGain::new(0.0001);
+        for _ in 0..1000 {
+            assert!(g.apply(0.00001, 1.0 / 60.0) < 0.01);
+        }
+    }
+
+    #[test]
+    fn loud_input_does_not_exceed_one() {
+        let mut g = AutoGain::new(0.002);
+        assert!(g.apply(0.9, 0.016) <= 1.0);
+        assert!(g.apply(0.2, 0.016) < 0.3);
+    }
 }
 
 // ── FFT analysis ─────────────────────────────────────────────────────────────
