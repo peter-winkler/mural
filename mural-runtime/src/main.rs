@@ -12,6 +12,7 @@ mod desktop;
 mod ipc;
 mod media;
 mod occlusion;
+mod outputs;
 mod runtime;
 mod settings;
 
@@ -30,8 +31,12 @@ fn main() -> Result<()> {
     env_logger::init();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--list-outputs") {
+        println!("{}", serde_json::to_string(&outputs::list()?)?);
+        return Ok(());
+    }
     if args.len() < 2 || args[1].starts_with('-') {
-        eprintln!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--monitor <index>]");
+        eprintln!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--output <connector>] [--monitor <index>] [--preview]\n       mural-runtime --list-outputs");
         std::process::exit(1);
     }
 
@@ -48,20 +53,42 @@ fn main() -> Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 
+    let output_name = parse_flag(&args, "--output").map(str::to_owned);
+    let output_xy = match output_name.as_deref() {
+        Some(name) => {
+            let outputs = outputs::list()?;
+            match outputs.iter().find(|output| output.name == name) {
+                Some(output) => Some((output.x, output.y)),
+                None => {
+                    log::warn!("Wayland output '{name}' not found; falling back to --monitor {monitor_index}");
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     let preview = args.contains(&"--preview".to_string());
 
     // PID file lives next to the socket (same name, .pid extension).
     let pid_path = socket_path.with_extension("pid");
 
     log::info!(
-        "Starting mural-runtime: wallpaper='{}' socket='{}' monitor={} preview={}",
+        "Starting mural-runtime: wallpaper='{}' socket='{}' output={:?} monitor={} preview={}",
         wallpaper_dir.display(),
         socket_path.display(),
+        output_name,
         monitor_index,
         preview
     );
 
-    runtime::run(wallpaper_dir, socket_path, pid_path, monitor_index, preview)
+    runtime::run(
+        wallpaper_dir,
+        socket_path,
+        pid_path,
+        monitor_index,
+        output_xy,
+        preview,
+    )
 }
 
 fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -75,8 +102,8 @@ fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 }
 
 fn default_socket_path() -> PathBuf {
-    let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
+    let xdg_runtime =
+        std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
     PathBuf::from(xdg_runtime).join(format!("mural-{}.sock", std::process::id()))
 }
 

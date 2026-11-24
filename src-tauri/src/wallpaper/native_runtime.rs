@@ -52,7 +52,7 @@ impl NativeRuntimeClient {
     ///
     /// Uses a fixed, predictable socket path so Tauri can reconnect across
     /// restarts without needing to read the runtime's stdout.
-    pub fn spawn(wallpaper_dir: &Path, monitor_index: u32) -> Result<Self> {
+    pub fn spawn(wallpaper_dir: &Path, output_name: Option<&str>) -> Result<Self> {
         let binary = find_mural_runtime()?;
         let socket_path = runtime_socket_path();
         let pid_path = socket_path.with_extension("pid");
@@ -80,15 +80,16 @@ impl NativeRuntimeClient {
         );
 
         // Fully detach via setsid so the wallpaper survives Tauri exiting.
-        let mut child = Command::new("setsid")
-            .args([
-                binary.as_os_str(),
-                wallpaper_dir.as_os_str(),
-                "--socket".as_ref(),
-                socket_path.as_os_str(),
-                "--monitor".as_ref(),
-                monitor_index.to_string().as_ref(),
-            ])
+        let mut command = Command::new("setsid");
+        command
+            .arg(&binary)
+            .arg(wallpaper_dir)
+            .arg("--socket")
+            .arg(&socket_path);
+        if let Some(name) = output_name.filter(|name| !name.is_empty()) {
+            command.arg("--output").arg(name);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

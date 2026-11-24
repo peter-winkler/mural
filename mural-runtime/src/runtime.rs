@@ -211,7 +211,14 @@ impl PauseController {
 ///
 /// When `preview` is true the window is shown as a normal floating window
 /// instead of being positioned as a desktop background.
-pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, monitor_index: u32, preview: bool) -> Result<()> {
+pub fn run(
+    wallpaper_dir: PathBuf,
+    socket_path: PathBuf,
+    pid_path: PathBuf,
+    monitor_index: u32,
+    output_xy: Option<(i32, i32)>,
+    preview: bool,
+) -> Result<()> {
     let audio_enabled = read_manifest_audio_flag(&wallpaper_dir);
     let media_enabled = read_manifest_bool_flag(&wallpaper_dir, "media");
     let app_settings = Settings::load();
@@ -276,7 +283,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
         window.set_default_size(1280, 720);
         window.set_title("Mural Preview");
     } else {
-        desktop::setup_as_wallpaper(&window, monitor_index);
+        desktop::setup_as_wallpaper(&window, monitor_index, output_xy);
     }
 
     // Create and configure the WebView.

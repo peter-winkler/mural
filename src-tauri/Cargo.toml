@@ -102,7 +102,7 @@ walkdir = "2"
 urlencoding = "2"
 
 # SteamCMD integration
-steamcmd-rs = { path = "/mnt/archive/repos/steamcmd-rs" }
+steamcmd-rs = { path = "../crates/steamcmd-rs" }
 
 # Environment variables
 dotenvy = "0.15"

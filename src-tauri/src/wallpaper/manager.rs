@@ -276,7 +276,7 @@ impl WallpaperManager {
             }
             WallpaperKind::MuralShader | WallpaperKind::MuralWeb | WallpaperKind::MuralScene => {
                 let config = self.config.lock().unwrap();
-                let monitor = config.monitor_index();
+                let monitor = config.monitor.clone();
                 drop(config);
 
                 // Always regenerate harness files before spawning so both mural-runtime
@@ -309,7 +309,7 @@ impl WallpaperManager {
                 // Kill any previous native runtime before starting a new one.
                 self.stop_native_runtime();
 
-                match NativeRuntimeClient::spawn(wallpaper_path.as_ref(), monitor) {
+                match NativeRuntimeClient::spawn(wallpaper_path.as_ref(), monitor.as_deref()) {
                     Ok(client) => {
                         log::info!("[native-runtime] Using mural-runtime for {:?}", kind);
                         *self.native_runtime.lock().unwrap() = Some(client);

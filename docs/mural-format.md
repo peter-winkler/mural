@@ -192,7 +192,7 @@ GLSL type mapping per property type:
 
 ### `window.MuralConfig`
 
-Injected into all `web` and `shader` wallpapers before the entry file loads.
+Injected at document start before the entry file loads for `web` wallpapers (and by generated harnesses for `shader` and `scene` wallpapers).
 
 ```typescript
 interface MuralConfig {
@@ -221,7 +221,7 @@ const unsub = window.MuralConfig.onPropertyChange('speed', (v) => {
 
 ### `window.MuralAudio`
 
-Injected when `audio: true` in `mural.json`. Updated every animation frame (~16ms). Web wallpapers read these values directly in their animation loop — no subscription needed.
+Available from document start for web wallpapers (and in generated harnesses). When `audio: true` in `mural.json`, it is updated about every 33ms; otherwise its initial zero values remain. Web wallpapers read these values directly in their animation loop — no subscription needed. Set `MURAL_AUDIO_SOURCE` to a PipeWire/PulseAudio monitor-source name to override automatic default-sink monitor selection.
 
 ```typescript
 interface MuralAudio {
@@ -236,7 +236,7 @@ interface MuralAudio {
 
 ### `window.MuralMedia`
 
-Injected when `media: true` in `mural.json`. Exposes the currently-playing track from the system media player (MPRIS over D-Bus), its album art, and synced lyrics (fetched from [LRCLIB](https://lrclib.net) on track change). Metadata refreshes ~4×/sec; `position` is extrapolated between polls so lyric-line sync stays smooth. A `muralmediachange` event fires on `window` when the track changes.
+Available from document start for web wallpapers (and in generated harnesses). When `media: true` in `mural.json`, it exposes the currently-playing track from the system media player (MPRIS over D-Bus), its album art, and synced lyrics (fetched from [LRCLIB](https://lrclib.net) on track change). Metadata refreshes ~4×/sec; `position` is extrapolated between polls so lyric-line sync stays smooth. A `muralmediachange` event fires on `window` when the track changes.
 
 ```typescript
 interface MuralMedia {
@@ -325,26 +325,22 @@ void main() {
 
 ## mural-runtime IPC Protocol
 
-The `mural-runtime` process opens a Unix domain socket at:
-
-```
-$XDG_RUNTIME_DIR/mural-{pid}.sock
-```
-
-Messages are newline-delimited JSON. The app sends commands; the runtime sends status updates.
+The standalone process uses `$XDG_RUNTIME_DIR/mural-{pid}.sock`; when launched by the Mural app it is given the fixed `$XDG_RUNTIME_DIR/mural-runtime.sock` path. Messages are newline-delimited JSON. Each request receives one response.
 
 **App → Runtime:**
 ```json
-{ "type": "set_property", "name": "speed", "value": 2.0 }
-{ "type": "pause" }
-{ "type": "resume" }
-{ "type": "stop" }
+{ "cmd": "set_property", "name": "speed", "value": 2.0 }
+{ "cmd": "set_audio", "bass": 0.3, "mid": 0.5, "high": 0.2, "amplitude": 0.4, "bands": [0.0] }
+{ "cmd": "set_paused", "paused": true }
+{ "cmd": "reload" }
+{ "cmd": "stop" }
+{ "cmd": "ping" }
 ```
 
 **Runtime → App:**
 ```json
-{ "type": "ready" }
-{ "type": "error", "message": "Shader compilation failed: ..." }
+{ "ok": true }
+{ "ok": false, "error": "description" }
 ```
 
 ---

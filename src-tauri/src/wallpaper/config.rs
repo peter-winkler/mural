@@ -166,10 +166,43 @@ impl WallpaperConfig {
         Ok(())
     }
 
-    /// Get list of available monitors
+    /// Get list of available monitors. On Wayland ask mural-runtime directly so
+    /// connector names survive compositor monitor-index reordering; xrandr is
+    /// retained only for X11 sessions.
     pub fn get_available_monitors() -> Vec<MonitorInfo> {
-        let mut monitors = Vec::new();
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if let Ok(runtime) = super::native_runtime::find_mural_runtime() {
+                if let Ok(output) = Command::new(runtime).arg("--list-outputs").output() {
+                    #[derive(Deserialize)]
+                    struct RuntimeOutput {
+                        name: String,
+                        width: i32,
+                        height: i32,
+                    }
+                    if output.status.success() {
+                        if let Ok(outputs) =
+                            serde_json::from_slice::<Vec<RuntimeOutput>>(&output.stdout)
+                        {
+                            let monitors = outputs
+                                .into_iter()
+                                .map(|output| MonitorInfo {
+                                    name: output.name,
+                                    width: output.width.max(0) as u32,
+                                    height: output.height.max(0) as u32,
+                                    primary: false,
+                                })
+                                .collect();
+                            log::info!("Detected Wayland monitors via mural-runtime");
+                            return monitors;
+                        }
+                    }
+                }
+            }
+            // XWayland may still answer xrandr; better than reporting nothing.
+            log::warn!("Wayland output discovery failed; falling back to xrandr");
+        }
 
+        let mut monitors = Vec::new();
         if let Ok(output) = Command::new("xrandr").arg("--listmonitors").output() {
             if let Ok(stdout) = String::from_utf8(output.stdout) {
                 // Parse output format: " 0: +*DP-2 3440/800x1440/335+0+0  DP-2"

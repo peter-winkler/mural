@@ -133,19 +133,17 @@ if [ -f "$WALLPAPER/mural.json" ]; then
         exit 1
     fi
 
-    # Derive monitor index (0-based) from the monitor name stored in settings
-    MONITOR_INDEX=0
+    MONITOR_NAME=""
     if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
         MONITOR_NAME=$(jq -r '.monitor // empty' "$SETTINGS_FILE" 2>/dev/null)
-        if [ -n "$MONITOR_NAME" ] && [ "$MONITOR_NAME" != "null" ]; then
-            IDX=$(xrandr --listmonitors 2>/dev/null | grep -E '^\s*[0-9]+:' | \
-                awk -v name="$MONITOR_NAME" '{{if ($NF == name) print NR-1}}')
-            MONITOR_INDEX=${{IDX:-0}}
-        fi
     fi
 
-    echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER --monitor $MONITOR_INDEX"
-    exec "$MURAL_RUNTIME_PATH" "$WALLPAPER" --monitor "$MONITOR_INDEX"
+    if [ -n "$MONITOR_NAME" ] && [ "$MONITOR_NAME" != "null" ]; then
+        echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER --output $MONITOR_NAME"
+        exec "$MURAL_RUNTIME_PATH" "$WALLPAPER" --output "$MONITOR_NAME"
+    fi
+    echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER"
+    exec "$MURAL_RUNTIME_PATH" "$WALLPAPER"
 fi
 
 # ── linux-wallpaperengine (lwe) ───────────────────────────────────────────────

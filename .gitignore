@@ -28,3 +28,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+.env
+.envelope
+.codegraph/
+**/.claude/settings.local.json
+.labs/
