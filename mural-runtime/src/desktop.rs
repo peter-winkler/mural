@@ -12,8 +12,8 @@ use gtk_layer_shell::LayerShell;
 /// Configure `window` as a desktop-background surface.
 ///
 /// Attempts Wayland layer-shell first; falls back to X11 type hints.
-pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32) {
-    if try_setup_layer_shell(window, monitor_index) {
+pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32, output_xy: Option<(i32, i32)>) {
+    if try_setup_layer_shell(window, monitor_index, output_xy) {
         log::info!("[desktop] Using Wayland layer-shell");
     } else {
         log::info!("[desktop] Falling back to X11 desktop type hints");
@@ -23,7 +23,11 @@ pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32) {
 
 // ── Wayland (layer-shell) ─────────────────────────────────────────────────────
 
-fn try_setup_layer_shell(window: &gtk::Window, monitor_index: u32) -> bool {
+fn try_setup_layer_shell(
+    window: &gtk::Window,
+    monitor_index: u32,
+    output_xy: Option<(i32, i32)>,
+) -> bool {
     use gtk_layer_shell::{Edge, KeyboardMode, Layer};
 
     if !gtk_layer_shell::is_supported() {
@@ -36,13 +40,26 @@ fn try_setup_layer_shell(window: &gtk::Window, monitor_index: u32) -> bool {
     // Pin the surface to the requested monitor. Without this the compositor
     // places the background layer on whichever output it likes (usually the
     // focused one), so the wallpaper can land on the wrong screen.
-    if let Some(monitor) = gtk::gdk::Display::default()
-        .and_then(|d| d.monitor(monitor_index as i32))
-    {
+    let monitor = gtk::gdk::Display::default().and_then(|display| {
+        output_xy
+            .and_then(|(x, y)| {
+                (0..display.n_monitors())
+                    .filter_map(|i| display.monitor(i))
+                    .find(|monitor| {
+                        let geometry = monitor.geometry();
+                        geometry.x() == x && geometry.y() == y
+                    })
+            })
+            .or_else(|| display.monitor(monitor_index as i32))
+    });
+    if let Some(monitor) = monitor {
         window.set_monitor(&monitor);
-        log::info!("[desktop] pinned wallpaper to monitor index {monitor_index}");
+        log::info!(
+            "[desktop] pinned wallpaper to output {:?}, fallback index {monitor_index}",
+            output_xy
+        );
     } else {
-        log::warn!("[desktop] monitor index {monitor_index} not found; using compositor default");
+        log::warn!("[desktop] requested output {:?} and monitor index {monitor_index} unavailable; using compositor default", output_xy);
     }
 
     // Stretch across the entire output.
@@ -89,9 +106,7 @@ fn apply_xprop_hints(window_title: &str) {
         .output();
 
     let window_id = match id_output {
-        Ok(out) if out.status.success() => {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        }
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => {
             log::warn!("[desktop] xdotool not found; window may not be positioned as desktop");
             return;

@@ -1,0 +1,21 @@
+[package]
+name = "steamcmd-rs"
+version = "0.1.0"
+edition = "2021"
+authors = ["Peter Winkler"]
+description = "A Rust wrapper for SteamCMD with persistent authentication support"
+license = "MIT"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+thiserror = "1"
+keyring = "2"
+log = "0.4"
+futures = "0.3"
+regex = "1"
+
+[dev-dependencies]
+env_logger = "0.11"
+tokio-test = "0.4"
+
