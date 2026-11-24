@@ -45,6 +45,7 @@ export interface WallpaperData {
   isDownloaded?: boolean;
   isFavorite?: boolean;
   downloadProgress?: number;
+  downloadMessage?: string;
   type?: string;
   resolution?: string;
 }
@@ -221,7 +222,7 @@ export function WallpaperCard({
                 {isSpinnerMode ? (
                   <div className="flex items-center justify-center gap-2">
                     <Loader2 className="size-4 animate-spin text-white" />
-                    <p className="text-xs text-white">Downloading...</p>
+                    <p className="text-xs text-white">{wallpaper.downloadMessage || "Downloading..."}</p>
                   </div>
                 ) : (
                   <>

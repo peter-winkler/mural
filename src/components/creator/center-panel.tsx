@@ -7,6 +7,7 @@ import { SceneVisualEditor } from "./scene-visual-editor";
 
 interface CenterPanelProps {
   wallpaper: CreatorWallpaper;
+  isActive: boolean;
   isScene: boolean;
   selectedLayer: LayerDef | null;
   centerTab: "visual" | "preview" | "code";
@@ -24,6 +25,7 @@ interface CenterPanelProps {
 
 export function CenterPanel({
   wallpaper,
+  isActive,
   isScene,
   selectedLayer,
   centerTab,
@@ -76,6 +78,7 @@ export function CenterPanel({
             ) : centerTab === "preview" ? (
               <PreviewPanel
                 wallpaper={wallpaper}
+                isActive={isActive}
                 restartSignal={previewRestartSignal}
                 aspectRatio={previewAspect}
                 onAspectRatioChange={setPreviewAspect}
@@ -123,6 +126,7 @@ export function CenterPanel({
             {centerTab === "preview" || wallpaper.manifest.type === "video" ? (
               <PreviewPanel
                 wallpaper={wallpaper}
+                isActive={isActive}
                 restartSignal={previewRestartSignal}
                 aspectRatio={previewAspect}
                 onAspectRatioChange={setPreviewAspect}

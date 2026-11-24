@@ -164,10 +164,6 @@ export async function unsubscribeFromWorkshop(workshopId: string, deleteFiles: b
   return apiCall('unsubscribe_from_workshop', { workshopId, deleteFiles });
 }
 
-export async function downloadPreviewImage(url: string): Promise<number[]> {
-  return apiCall('download_preview_image', { url });
-}
-
 // ============================================================================
 // Download Commands
 // ============================================================================
@@ -514,8 +510,7 @@ export async function getLogs(count?: number): Promise<LogEntry[]> {
  * @param sinceTimestamp ISO 8601 timestamp to get logs after
  */
 export async function getLogsSince(sinceTimestamp: string): Promise<LogEntry[]> {
-  // Rust expects snake_case: since_timestamp
-  return apiCall('get_logs_since', { since_timestamp: sinceTimestamp });
+  return apiCall('get_logs_since', { sinceTimestamp });
 }
 
 /**

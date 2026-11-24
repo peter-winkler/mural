@@ -21,6 +21,7 @@ export type AspectRatioValue = (typeof ASPECT_RATIOS)[number]["value"];
 
 interface PreviewPanelProps {
   wallpaper: CreatorWallpaper;
+  isActive: boolean;
   /** Increment to trigger a harness regeneration + iframe reload. */
   restartSignal?: number;
   /** CSS aspect-ratio string or "free". Controlled externally so visual editor can sync. */
@@ -30,6 +31,7 @@ interface PreviewPanelProps {
 
 export function PreviewPanel({
   wallpaper,
+  isActive,
   restartSignal,
   aspectRatio = "16 / 9",
   onAspectRatioChange,
@@ -68,7 +70,7 @@ export function PreviewPanel({
   // Push audio state into the preview iframe via postMessage when the wallpaper
   // has audio reactivity enabled and audio capture is running.
   useEffect(() => {
-    if (!wallpaper.manifest.audio || !isTauriContext()) return;
+    if (!isActive || !wallpaper.manifest.audio || !isTauriContext()) return;
     const interval = setInterval(async () => {
       const iframe = iframeRef.current;
       if (!iframe?.contentWindow) return;
@@ -81,7 +83,7 @@ export function PreviewPanel({
       }
     }, 33);
     return () => clearInterval(interval);
-  }, [wallpaper.manifest.audio, nonce]); // restart when iframe reloads (nonce)
+  }, [isActive, wallpaper.manifest.audio, nonce]); // restart when iframe reloads (nonce)
 
   // React's `muted` prop doesn't always set the DOM attribute (known React bug).
   // Force it via the ref so autoPlay works without a user gesture.

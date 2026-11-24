@@ -79,7 +79,11 @@ const QUALITY_PRESETS: Record<QualityPreset, { fps: number; label: string; descr
 // Common refresh rates for the FPS slider marks
 const FPS_MARKS = [15, 30, 60, 90, 120, 144, 165, 240];
 
-export function SettingsView() {
+interface SettingsViewProps {
+  isActive: boolean;
+}
+
+export function SettingsView({ isActive }: SettingsViewProps) {
   // Config state
   const [config, setConfig] = useState<WallpaperConfig>({
     fps: 30,
@@ -139,7 +143,7 @@ export function SettingsView() {
 
   // Poll audio levels while capturing
   useEffect(() => {
-    if (!audioCapturing) {
+    if (!isActive || !audioCapturing) {
       setAudioLevels(Array(16).fill(0));
       return;
     }
@@ -152,7 +156,7 @@ export function SettingsView() {
     return () => {
       if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
     };
-  }, [audioCapturing]);
+  }, [isActive, audioCapturing]);
 
   // Load all settings on mount
   useEffect(() => {

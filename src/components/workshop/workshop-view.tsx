@@ -8,6 +8,7 @@ import {
   downloadWallpaper,
   isWallpaperDownloaded,
   getWallpaperPath,
+  getDownloadProgress,
   startWallpaper,
   startPreview,
   unsubscribeFromWorkshop,
@@ -49,7 +50,7 @@ const RESOLUTIONS: FilterOption[] = [
 function workshopItemToWallpaperData(
   item: WorkshopItem,
   isDownloaded: boolean = false,
-  downloadProgress?: number
+  downloadProgress?: { progress: number; message?: string }
 ): WallpaperData {
   // Calculate rating percentage from vote data
   let rating: number | undefined;
@@ -80,7 +81,8 @@ function workshopItemToWallpaperData(
     subscriptions: item.subscriptions,
     isDownloaded,
     isFavorite: false,
-    downloadProgress,
+    downloadProgress: downloadProgress?.progress,
+    downloadMessage: downloadProgress?.message,
     type: typeTag?.tag,
     resolution: resTag?.tag?.replace(" x ", "×"),
   };
@@ -98,7 +100,7 @@ export function WorkshopView() {
   // Data state
   const [items, setItems] = useState<WorkshopItem[]>([]);
   const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
-  const [downloadProgress, setDownloadProgress] = useState<Map<string, number>>(new Map());
+  const [downloadProgress, setDownloadProgress] = useState<Map<string, { progress: number; message?: string }>>(new Map());
   const [loading, setLoading] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -344,36 +346,34 @@ export function WorkshopView() {
     if (!wallpaper.isDownloaded) {
       // Subscribe: download only, don't apply
       const workshopId = wallpaper.workshopId;
-      try {
-        toast.info(`Subscribing to "${wallpaper.title}"...`);
-        // Mark as downloading (use -1 to indicate spinner mode)
-        setDownloadProgress((prev) => new Map(prev).set(workshopId, -1));
+      toast.info(`Subscribing to "${wallpaper.title}"...`);
+      setDownloadProgress((prev) => new Map(prev).set(workshopId, { progress: -1, message: "Connecting to Steam..." }));
 
-        // Start download (this blocks until complete)
+      const pollProgress = async () => {
         try {
-          await downloadWallpaper(workshopId);
-
-          // Download succeeded - clear progress and mark as downloaded
-          setDownloadProgress((prev) => {
-            const next = new Map(prev);
-            next.delete(workshopId);
-            return next;
-          });
-          setDownloadedIds((prev) => new Set(prev).add(workshopId));
-          toast.success(`Subscribed to "${wallpaper.title}"`);
+          const progress = await getDownloadProgress(workshopId);
+          if (progress) {
+            setDownloadProgress((prev) => new Map(prev).set(workshopId, {
+              progress: -1,
+              message: progress.message || progress.status,
+            }));
+          }
         } catch (err) {
-          // Download failed
-          console.error("Subscribe failed:", err);
-          toast.error(`Subscribe failed: ${err}`);
-          setDownloadProgress((prev) => {
-            const next = new Map(prev);
-            next.delete(workshopId);
-            return next;
-          });
+          console.error("Failed to get download progress:", err);
         }
+      };
+      void pollProgress();
+      const progressInterval = setInterval(() => void pollProgress(), 500);
+
+      try {
+        await downloadWallpaper(workshopId);
+        setDownloadedIds((prev) => new Set(prev).add(workshopId));
+        toast.success(`Subscribed to "${wallpaper.title}"`);
       } catch (err) {
-        console.error("Subscribe setup failed:", err);
+        console.error("Subscribe failed:", err);
         toast.error(`Subscribe failed: ${err}`);
+      } finally {
+        clearInterval(progressInterval);
         setDownloadProgress((prev) => {
           const next = new Map(prev);
           next.delete(workshopId);
