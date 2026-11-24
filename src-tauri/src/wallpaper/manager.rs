@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tokio::time::Duration;
 
 use super::config::WallpaperConfig;
@@ -76,7 +79,24 @@ fn get_current_uid() -> u32 {
     1000
 }
 
-/// Send a signal to a process, returning Ok if successful or if process doesn't exist.
+/// Return whether a live process still has the expected renderer in its command line.
+fn process_matches(pid: i32, expected: &str) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|cmdline| String::from_utf8_lossy(&cmdline).contains(expected))
+        .unwrap_or(false)
+}
+
+/// Send a signal only after verifying the PID has not been reused for another process.
+fn send_signal_if_matches(pid: i32, expected: &str, signal: Signal) -> Result<()> {
+    if !process_matches(pid, expected) {
+        return Err(anyhow!(
+            "Refusing to signal PID {pid}: command line no longer matches {expected}"
+        ));
+    }
+    kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
+}
+
+/// Send a signal to a process, returning an error if it no longer exists.
 fn send_signal(pid: i32, signal: Signal) -> Result<()> {
     kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
 }
@@ -188,61 +208,30 @@ impl WallpaperManager {
             let _ = proc.child.kill();
             let _ = proc.child.wait();
         }
-        // Belt-and-suspenders: pkill any stray mpv instances we may have spawned.
-        let _ = Command::new("pkill").args(["-9", "-f", "mural-mpv-"]).output();
     }
 
-    /// Kill all running linux-wallpaperengine processes and reap our tracked children
+    /// Kill only renderer processes this manager spawned or explicitly detected.
     fn kill_all_wallpaper_processes(&self) -> Result<()> {
-        // Reap current_process if we have one
         if let Some(mut child) = self.current_process.lock().unwrap().take() {
-            log::info!("Reaping tracked wallpaper process PID: {}", child.id());
+            log::info!("Stopping tracked wallpaper process PID: {}", child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
 
-        // Clear tracked state
-        *self.current_pid.lock().unwrap() = None;
-        *self.current_wallpaper.lock().unwrap() = None;
-        *self.detected_pid.lock().unwrap() = None;
-
-        // Use pkill -f to kill any remaining linux-wallpaperengine processes
-        // This uses full command line matching to catch both wrapper scripts and binaries
-        log::info!("Killing all linux-wallpaperengine processes");
-
-        // First try SIGTERM for graceful shutdown
-        let _ = Command::new("pkill")
-            .arg("-15") // SIGTERM
-            .arg("-f") // Full command line match
-            .arg("linux-wallpaperengine")
-            .output();
-
-        // Brief pause for graceful shutdown
-        std::thread::sleep(Duration::from_millis(200));
-
-        // Then SIGKILL to ensure they're dead
-        let output = Command::new("pkill")
-            .arg("-9") // SIGKILL
-            .arg("-f") // Full command line match
-            .arg("linux-wallpaperengine")
-            .output();
-
-        match output {
-            Ok(result) => {
-                if result.status.success() {
-                    log::info!("Successfully killed linux-wallpaperengine processes");
-                } else {
-                    log::debug!("No linux-wallpaperengine processes found to kill");
+        if let Some(pid) = self.detected_pid.lock().unwrap().take() {
+            // Detection intentionally permits externally launched lwe instances, but only by
+            // their verified PID (never by a system-wide name match).
+            if process_matches(pid, "linux-wallpaperengine") {
+                let _ = send_signal_if_matches(pid, "linux-wallpaperengine", Signal::SIGTERM);
+                std::thread::sleep(Duration::from_millis(200));
+                if is_process_alive(pid) {
+                    let _ = send_signal_if_matches(pid, "linux-wallpaperengine", Signal::SIGKILL);
                 }
-            }
-            Err(e) => {
-                log::warn!("Failed to run pkill: {}", e);
             }
         }
 
-        // Brief pause to ensure processes are fully terminated
-        std::thread::sleep(Duration::from_millis(100));
-
+        *self.current_pid.lock().unwrap() = None;
+        *self.current_wallpaper.lock().unwrap() = None;
         Ok(())
     }
 
@@ -295,11 +284,20 @@ impl WallpaperManager {
                 match MuralManifest::load(wallpaper_path.as_ref()) {
                     Ok(manifest) => {
                         let result = if kind == WallpaperKind::MuralShader {
-                            shader_harness::prepare_shader_wallpaper(&manifest, wallpaper_path.as_ref())
+                            shader_harness::prepare_shader_wallpaper(
+                                &manifest,
+                                wallpaper_path.as_ref(),
+                            )
                         } else if kind == WallpaperKind::MuralScene {
-                            scene_harness::prepare_scene_wallpaper(&manifest, wallpaper_path.as_ref())
+                            scene_harness::prepare_scene_wallpaper(
+                                &manifest,
+                                wallpaper_path.as_ref(),
+                            )
                         } else {
-                            shader_harness::prepare_web_wallpaper(&manifest, wallpaper_path.as_ref())
+                            shader_harness::prepare_web_wallpaper(
+                                &manifest,
+                                wallpaper_path.as_ref(),
+                            )
                         };
                         if let Err(e) = result {
                             log::warn!("[harness] Failed to prepare: {}", e);
@@ -394,48 +392,21 @@ impl WallpaperManager {
             args
         );
 
-        // Use setsid to create a new session and fully detach the process.
-        // This ensures the wallpaper keeps running after the app closes.
-        // We spawn via sh -c to properly handle the setsid and redirection.
-        let wallpaper_path_str = self.linux_wallpaperengine_path.to_string_lossy();
-
-        // Quote args that might contain spaces (like paths)
-        let args_str = args
-            .iter()
-            .map(|a| {
-                if a.contains(' ') || a.contains('\'') || a.contains('"') {
-                    format!("'{}'", a.replace('\'', "'\\''"))
-                } else {
-                    a.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        // Build environment export string for display variables
-        // These must be exported inside the shell command since setsid creates a new session
+        // `setsid` execs the renderer, so the retained Child is the actual lwe process.
+        // Keeping it lets stop/restart wait and reap it instead of leaking zombies.
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
         let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
         let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
             .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
         let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
-        // Build the shell command with setsid for full detachment
-        // Include environment exports to ensure display access works
-        let shell_cmd = format!(
-            "DISPLAY='{}' WAYLAND_DISPLAY='{}' XDG_RUNTIME_DIR='{}' HYPRLAND_INSTANCE_SIGNATURE='{}' setsid '{}' {} </dev/null >/dev/null 2>&1 &",
-            display,
-            wayland,
-            xdg_runtime,
-            hyprland_sig,
-            wallpaper_path_str,
-            args_str
-        );
-
-        log::info!("Shell command: {}", shell_cmd);
-
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", &shell_cmd])
+        let mut cmd = Command::new("setsid");
+        cmd.arg(&self.linux_wallpaperengine_path)
+            .args(&args)
+            .env("DISPLAY", display)
+            .env("WAYLAND_DISPLAY", wayland)
+            .env("XDG_RUNTIME_DIR", xdg_runtime)
+            .env("HYPRLAND_INSTANCE_SIGNATURE", hyprland_sig)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -449,7 +420,7 @@ impl WallpaperManager {
         };
 
         let pid = child.id();
-        log::info!("Shell process started with PID: {}", pid);
+        log::info!("Wallpaper process started with PID: {}", pid);
 
         *self.using_service.lock().unwrap() = false;
         *self.current_process.lock().unwrap() = Some(child);
@@ -500,45 +471,24 @@ impl WallpaperManager {
             let _ = child.wait();
         }
 
-        // Clear tracked PIDs and detected socket.
-        *self.current_pid.lock().unwrap() = None;
-        *self.detected_pid.lock().unwrap() = None;
-        *self.detected_socket.lock().unwrap() = None;
-
-        // Kill any mural-runtime processes (covers detected-but-not-spawned case).
-        let _ = Command::new("pkill").args(["-15", "-f", "mural-runtime"]).output();
-
-        // Use pkill -f to catch any remaining processes (belt and suspenders)
-        // Using -f for full command line match to catch wrapper scripts too
-        log::info!("Running pkill to ensure all linux-wallpaperengine processes are stopped");
-
-        // First SIGTERM for graceful shutdown
-        let output = Command::new("pkill")
-            .arg("-15") // SIGTERM
-            .arg("-f") // Full command line match
-            .arg("linux-wallpaperengine")
-            .output();
-
-        match output {
-            Ok(result) => {
-                if result.status.success() {
-                    log::info!("Sent SIGTERM to linux-wallpaperengine processes");
-                    std::thread::sleep(Duration::from_millis(500));
-
-                    // Force kill any remaining
-                    let _ = Command::new("pkill")
-                        .arg("-9")
-                        .arg("-f")
-                        .arg("linux-wallpaperengine")
-                        .output();
-                } else {
-                    log::debug!("No additional linux-wallpaperengine processes found to stop");
+        // A detected renderer may be externally launched. Preserve that support, but
+        // signal only its verified PID so another Mural instance is never affected.
+        if let Some(pid) = self.detected_pid.lock().unwrap().take() {
+            let expected = if process_matches(pid, "mural-runtime") {
+                "mural-runtime"
+            } else {
+                "linux-wallpaperengine"
+            };
+            if process_matches(pid, expected) {
+                let _ = send_signal_if_matches(pid, expected, Signal::SIGTERM);
+                std::thread::sleep(Duration::from_millis(500));
+                if is_process_alive(pid) {
+                    let _ = send_signal_if_matches(pid, expected, Signal::SIGKILL);
                 }
             }
-            Err(e) => {
-                log::warn!("Failed to run pkill: {}", e);
-            }
         }
+        *self.current_pid.lock().unwrap() = None;
+        *self.detected_socket.lock().unwrap() = None;
 
         *self.current_wallpaper.lock().unwrap() = None;
         *self.using_service.lock().unwrap() = false;
@@ -566,7 +516,7 @@ impl WallpaperManager {
     fn send_signal_to_wallpaper(&self, signal: Signal, action: &str) -> Result<()> {
         if let Some(pid) = self.get_wallpaper_pid() {
             log::info!("{} wallpaper process with PID: {}", action, pid);
-            send_signal(pid, signal)
+            send_signal_if_matches(pid, "linux-wallpaperengine", signal)
                 .context(format!("Failed to {} wallpaper", action.to_lowercase()))?;
         }
         Ok(())
@@ -580,9 +530,12 @@ impl WallpaperManager {
             if let Some(ref client) = *guard {
                 if let Some(pid) = client.child_pid() {
                     log::info!("Pausing native runtime PID: {}", pid);
-                    let result = send_signal(pid as i32, Signal::SIGSTOP)
-                        .context("Failed to pause native runtime");
-                    if result.is_ok() { self.paused.store(true, Ordering::Relaxed); }
+                    let result =
+                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGSTOP)
+                            .context("Failed to pause native runtime");
+                    if result.is_ok() {
+                        self.paused.store(true, Ordering::Relaxed);
+                    }
                     return result;
                 }
             }
@@ -591,12 +544,17 @@ impl WallpaperManager {
         if let Some(ref proc) = *self.mpv_process.lock().unwrap() {
             let pid = proc.child.id() as i32;
             log::info!("Pausing MPV process with PID: {}", pid);
-            let result = send_signal(pid, Signal::SIGSTOP).context("Failed to pause MPV");
-            if result.is_ok() { self.paused.store(true, Ordering::Relaxed); }
+            let result =
+                send_signal_if_matches(pid, "mpv", Signal::SIGSTOP).context("Failed to pause MPV");
+            if result.is_ok() {
+                self.paused.store(true, Ordering::Relaxed);
+            }
             return result;
         }
         let result = self.send_signal_to_wallpaper(Signal::SIGSTOP, "Pausing");
-        if result.is_ok() { self.paused.store(true, Ordering::Relaxed); }
+        if result.is_ok() {
+            self.paused.store(true, Ordering::Relaxed);
+        }
         result
     }
 
@@ -608,9 +566,12 @@ impl WallpaperManager {
             if let Some(ref client) = *guard {
                 if let Some(pid) = client.child_pid() {
                     log::info!("Resuming native runtime PID: {}", pid);
-                    let result = send_signal(pid as i32, Signal::SIGCONT)
-                        .context("Failed to resume native runtime");
-                    if result.is_ok() { self.paused.store(false, Ordering::Relaxed); }
+                    let result =
+                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGCONT)
+                            .context("Failed to resume native runtime");
+                    if result.is_ok() {
+                        self.paused.store(false, Ordering::Relaxed);
+                    }
                     return result;
                 }
             }
@@ -619,12 +580,17 @@ impl WallpaperManager {
         if let Some(ref proc) = *self.mpv_process.lock().unwrap() {
             let pid = proc.child.id() as i32;
             log::info!("Resuming MPV process with PID: {}", pid);
-            let result = send_signal(pid, Signal::SIGCONT).context("Failed to resume MPV");
-            if result.is_ok() { self.paused.store(false, Ordering::Relaxed); }
+            let result =
+                send_signal_if_matches(pid, "mpv", Signal::SIGCONT).context("Failed to resume MPV");
+            if result.is_ok() {
+                self.paused.store(false, Ordering::Relaxed);
+            }
             return result;
         }
         let result = self.send_signal_to_wallpaper(Signal::SIGCONT, "Resuming");
-        if result.is_ok() { self.paused.store(false, Ordering::Relaxed); }
+        if result.is_ok() {
+            self.paused.store(false, Ordering::Relaxed);
+        }
         result
     }
 
@@ -733,8 +699,12 @@ impl WallpaperManager {
     /// after restarts without needing to track a child PID.
     pub fn native_runtime_socket_path(&self) -> Option<std::path::PathBuf> {
         // Owned client (we spawned this session)
-        if let Some(path) = self.native_runtime
-            .lock().unwrap().as_ref().map(|c| c.socket_path().to_path_buf())
+        if let Some(path) = self
+            .native_runtime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.socket_path().to_path_buf())
         {
             return Some(path);
         }
@@ -769,7 +739,11 @@ impl WallpaperManager {
                 Ok(mut manifest) => {
                     manifest.update_property_default(name, value);
                     if let Err(e) = manifest.save(dir) {
-                        log::warn!("[manager] Failed to persist property '{}' to mural.json: {}", name, e);
+                        log::warn!(
+                            "[manager] Failed to persist property '{}' to mural.json: {}",
+                            name,
+                            e
+                        );
                     } else {
                         // Regenerate the harness from the updated manifest so the disk
                         // file stays in sync without requiring a full wallpaper restart.
@@ -786,12 +760,20 @@ impl WallpaperManager {
                             WallpaperType::Video => Ok(()), // no harness for video
                         };
                         if let Err(e) = regen {
-                            log::warn!("[manager] Failed to regenerate harness for property '{}': {}", name, e);
+                            log::warn!(
+                                "[manager] Failed to regenerate harness for property '{}': {}",
+                                name,
+                                e
+                            );
                         }
                     }
                 }
                 Err(e) => {
-                    log::warn!("[manager] Could not load mural.json to persist property '{}': {}", name, e);
+                    log::warn!(
+                        "[manager] Could not load mural.json to persist property '{}': {}",
+                        name,
+                        e
+                    );
                 }
             }
         }
@@ -829,14 +811,11 @@ impl WallpaperManager {
         }
     }
 
-
     /// Detect if linux-wallpaperengine is already running and get the wallpaper info
     pub fn detect_running_wallpaper(&self) -> Result<Option<String>> {
         // Check for a running mural-runtime process first.
         // Command line: mural-runtime <wallpaper_dir> [--monitor N]
-        let mr_output = Command::new("pgrep")
-            .args(["-a", "mural-runtime"])
-            .output();
+        let mr_output = Command::new("pgrep").args(["-a", "mural-runtime"]).output();
         if let Ok(out) = mr_output {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -845,7 +824,8 @@ impl WallpaperManager {
                     // parts: [pid, /path/to/mural-runtime, wallpaper_dir, ...]
                     if parts.len() >= 3 {
                         let wallpaper_dir = parts[2];
-                        if !wallpaper_dir.starts_with('-') && PathBuf::from(wallpaper_dir).exists() {
+                        if !wallpaper_dir.starts_with('-') && PathBuf::from(wallpaper_dir).exists()
+                        {
                             if let Ok(pid) = parts[0].parse::<i32>() {
                                 log::info!(
                                     "[detect] mural-runtime PID {} running wallpaper: {}",
@@ -860,8 +840,7 @@ impl WallpaperManager {
                                 // push loop can reach this externally-started runtime.
                                 let xdg = std::env::var("XDG_RUNTIME_DIR")
                                     .unwrap_or_else(|_| "/run/user/1000".to_string());
-                                let sock = PathBuf::from(xdg)
-                                    .join(format!("mural-{}.sock", pid));
+                                let sock = PathBuf::from(xdg).join(format!("mural-{}.sock", pid));
                                 if sock.exists() {
                                     log::info!("[detect] found socket: {}", sock.display());
                                     *self.detected_socket.lock().unwrap() = Some(sock);
@@ -1045,8 +1024,12 @@ impl WallpaperManager {
                 if !path.join("__mural_harness.html").exists() {
                     match MuralManifest::load(path) {
                         Ok(manifest) => {
-                            if let Err(e) = shader_harness::prepare_shader_wallpaper(&manifest, path) {
-                                return Err(e.context("Failed to generate shader harness for preview"));
+                            if let Err(e) =
+                                shader_harness::prepare_shader_wallpaper(&manifest, path)
+                            {
+                                return Err(
+                                    e.context("Failed to generate shader harness for preview")
+                                );
                             }
                         }
                         Err(e) => return Err(e.context("Failed to read mural.json")),
@@ -1090,13 +1073,16 @@ impl WallpaperManager {
             "--silent".to_string(),
         ];
 
-        self.spawn_detached(&self.linux_wallpaperengine_path.to_string_lossy(), &args, "lwe-preview")
+        self.spawn_detached(
+            &self.linux_wallpaperengine_path.to_string_lossy(),
+            &args,
+            "lwe-preview",
+        )
     }
 
     /// Spawn MPV in a normal 1280×720 window for video preview.
     fn start_video_preview(&self, wallpaper_path: &Path) -> Result<()> {
-        let manifest = MuralManifest::load(wallpaper_path)
-            .context("Failed to read mural.json")?;
+        let manifest = MuralManifest::load(wallpaper_path).context("Failed to read mural.json")?;
         let video_path = manifest.entry_path(wallpaper_path);
         if !video_path.exists() {
             return Err(anyhow!(
@@ -1111,11 +1097,15 @@ impl WallpaperManager {
             "--geometry=1280x720".to_string(),
             format!("--title=Mural Preview — {}", manifest.title),
         ];
-        if manifest.muted   { args.push("--mute=yes".to_string()); }
-        if manifest.loop_video { args.push("--loop-file=inf".to_string()); }
+        if manifest.muted {
+            args.push("--mute=yes".to_string());
+        }
+        if manifest.loop_video {
+            args.push("--loop-file=inf".to_string());
+        }
         args.push(video_path.to_string_lossy().to_string());
 
-        let child = Command::new("mpv")
+        let mut child = Command::new("mpv")
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1126,7 +1116,9 @@ impl WallpaperManager {
         let pid = child.id();
         *self.preview_pid.lock().unwrap() = Some(pid);
         log::info!("[preview] MPV preview started (PID {})", pid);
-        std::mem::forget(child);
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 
@@ -1143,8 +1135,8 @@ impl WallpaperManager {
     /// Spawn mural-runtime in `--preview` mode (floating window, no layer-shell).
     /// Keeps the PID so `is_preview_running` can report accurately.
     fn start_mural_preview(&self, wallpaper_path: &Path) -> Result<()> {
-        let binary = super::native_runtime::find_mural_runtime()
-            .context("mural-runtime not found")?;
+        let binary =
+            super::native_runtime::find_mural_runtime().context("mural-runtime not found")?;
 
         // Kill any existing preview first.
         if let Some(pid) = self.preview_pid.lock().unwrap().take() {
@@ -1156,7 +1148,7 @@ impl WallpaperManager {
         let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
             .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
 
-        let child = Command::new(&binary)
+        let mut child = Command::new(&binary)
             .arg(wallpaper_path)
             .arg("--preview")
             .env("DISPLAY", &display)
@@ -1172,8 +1164,10 @@ impl WallpaperManager {
         *self.preview_pid.lock().unwrap() = Some(pid);
         log::info!("[preview] mural-runtime --preview started (PID {})", pid);
 
-        // Don't hold the Child — let it run independently; user closes the window.
-        std::mem::forget(child);
+        // The preview remains independent, while a reaper prevents a zombie on exit.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 
@@ -1204,14 +1198,19 @@ impl WallpaperManager {
 
         log::info!("[{}] {}", label, shell_cmd);
 
-        Command::new("sh")
+        let mut child = Command::new("sh")
             .args(["-c", &shell_cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map(|child| log::info!("[{}] spawned PID {}", label, child.id()))
-            .map_err(|e| anyhow!("Failed to spawn {}: {}", label, e))
+            .map_err(|e| anyhow!("Failed to spawn {}: {}", label, e))?;
+        let pid = child.id();
+        log::info!("[{}] spawned PID {}", label, pid);
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
 
     /// Stop the running preview process if any.
@@ -1245,13 +1244,17 @@ impl Default for WallpaperManager {
 
 impl Drop for WallpaperManager {
     fn drop(&mut self) {
-        // Don't stop lwe/MPV when the app closes — they should keep running.
-        // Only forget our Child handles to avoid zombie processes.
-        if let Some(child) = self.current_process.lock().unwrap().take() {
-            std::mem::forget(child);
+        // Keep renderers running on app close, but reap direct children when they exit.
+        if let Some(mut child) = self.current_process.lock().unwrap().take() {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
         }
         if let Some(proc) = self.mpv_process.lock().unwrap().take() {
-            std::mem::forget(proc.child);
+            std::thread::spawn(move || {
+                let mut child = proc.child;
+                let _ = child.wait();
+            });
         }
         if let Some(client) = self.native_runtime.lock().unwrap().take() {
             client.stop();
@@ -1277,7 +1280,11 @@ mod tests {
     fn test_detect_kind_steam_workshop() {
         let dir = std::env::temp_dir().join("mural_detect_steam");
         std::fs::create_dir_all(&dir).unwrap();
-        write_file(&dir, "project.json", r#"{"title":"Steam","type":"web","file":"index.html"}"#);
+        write_file(
+            &dir,
+            "project.json",
+            r#"{"title":"Steam","type":"web","file":"index.html"}"#,
+        );
         // No mural.json → SteamWorkshop
         assert_eq!(detect_wallpaper_kind(&dir), WallpaperKind::SteamWorkshop);
     }
@@ -1286,9 +1293,13 @@ mod tests {
     fn test_detect_kind_mural_web() {
         let dir = std::env::temp_dir().join("mural_detect_web");
         std::fs::create_dir_all(&dir).unwrap();
-        write_file(&dir, "mural.json", r#"{
+        write_file(
+            &dir,
+            "mural.json",
+            r#"{
             "version":"1","type":"web","title":"Web","entry":"index.html"
-        }"#);
+        }"#,
+        );
         assert_eq!(detect_wallpaper_kind(&dir), WallpaperKind::MuralWeb);
     }
 
@@ -1296,9 +1307,13 @@ mod tests {
     fn test_detect_kind_mural_shader() {
         let dir = std::env::temp_dir().join("mural_detect_shader");
         std::fs::create_dir_all(&dir).unwrap();
-        write_file(&dir, "mural.json", r#"{
+        write_file(
+            &dir,
+            "mural.json",
+            r#"{
             "version":"1","type":"shader","title":"Shader","entry":"main.glsl"
-        }"#);
+        }"#,
+        );
         assert_eq!(detect_wallpaper_kind(&dir), WallpaperKind::MuralShader);
     }
 
@@ -1306,9 +1321,13 @@ mod tests {
     fn test_detect_kind_mural_video() {
         let dir = std::env::temp_dir().join("mural_detect_video");
         std::fs::create_dir_all(&dir).unwrap();
-        write_file(&dir, "mural.json", r#"{
+        write_file(
+            &dir,
+            "mural.json",
+            r#"{
             "version":"1","type":"video","title":"Video","entry":"clip.mp4"
-        }"#);
+        }"#,
+        );
         assert_eq!(detect_wallpaper_kind(&dir), WallpaperKind::MuralVideo);
     }
 
@@ -1316,9 +1335,13 @@ mod tests {
     fn test_detect_kind_mural_scene() {
         let dir = std::env::temp_dir().join("mural_detect_scene");
         std::fs::create_dir_all(&dir).unwrap();
-        write_file(&dir, "mural.json", r#"{
+        write_file(
+            &dir,
+            "mural.json",
+            r#"{
             "version":"1","type":"scene","title":"My Scene","entry":"__scene_harness.html","layers":[]
-        }"#);
+        }"#,
+        );
         assert_eq!(detect_wallpaper_kind(&dir), WallpaperKind::MuralScene);
     }
 

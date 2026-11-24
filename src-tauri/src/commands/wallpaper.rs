@@ -24,23 +24,30 @@ pub async fn start_wallpaper(
         return Err("Wallpaper path cannot be empty".to_string());
     }
 
-    // Save the wallpaper path so the service can use it on restart
-    SystemService::save_current_wallpaper(&wallpaper_path)
-        .map_cmd_err("Failed to save wallpaper config")?;
-
-    state
-        .wallpaper_manager
-        .start_wallpaper(&wallpaper_path)
-        .map_cmd_err("Failed to start wallpaper")
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Save the wallpaper path so the service can use it on restart.
+        SystemService::save_current_wallpaper(&wallpaper_path)
+            .map_cmd_err("Failed to save wallpaper config")?;
+        manager
+            .start_wallpaper(&wallpaper_path)
+            .map_cmd_err("Failed to start wallpaper")
+    })
+    .await
+    .map_err(|e| format!("Wallpaper start task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn stop_wallpaper(state: State<'_, AppState>) -> Result<(), String> {
     log::info!("stop_wallpaper called");
-    state
-        .wallpaper_manager
-        .stop_wallpaper()
-        .map_cmd_err("Failed to stop wallpaper")
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .stop_wallpaper()
+            .map_cmd_err("Failed to stop wallpaper")
+    })
+    .await
+    .map_err(|e| format!("Wallpaper stop task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -75,10 +82,14 @@ pub async fn get_current_wallpaper(state: State<'_, AppState>) -> Result<Option<
 pub async fn detect_running_wallpaper(
     state: State<'_, AppState>,
 ) -> Result<Option<String>, String> {
-    state
-        .wallpaper_manager
-        .detect_running_wallpaper()
-        .map_cmd_err("Failed to detect running wallpaper")
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .detect_running_wallpaper()
+            .map_cmd_err("Failed to detect running wallpaper")
+    })
+    .await
+    .map_err(|e| format!("Wallpaper detection task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -88,24 +99,18 @@ pub async fn update_wallpaper_config(
 ) -> Result<bool, String> {
     log::info!("update_wallpaper_config called: {:?}", config);
 
-    // Save config to disk for persistence
-    if let Err(e) = config.save() {
-        log::error!("Failed to save config to disk: {}", e);
-    }
-
-    // Update config and restart wallpaper if running
-    match state.wallpaper_manager.update_config(config) {
-        Ok(restarted) => {
-            if restarted {
-                log::info!("Wallpaper restarted with new settings");
-            }
-            Ok(restarted)
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = config.save() {
+            log::error!("Failed to save config to disk: {}", e);
         }
-        Err(e) => {
+        manager.update_config(config).map_err(|e| {
             log::error!("Failed to restart wallpaper: {}", e);
-            Err(format!("Failed to apply settings: {}", e))
-        }
-    }
+            format!("Failed to apply settings: {}", e)
+        })
+    })
+    .await
+    .map_err(|e| format!("Wallpaper configuration task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -126,19 +131,25 @@ pub async fn start_preview(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     log::info!("start_preview called with path: '{}'", wallpaper_path);
-    state
-        .wallpaper_manager
-        .start_preview(&wallpaper_path)
-        .map_cmd_err("Failed to start preview")
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager
+            .start_preview(&wallpaper_path)
+            .map_cmd_err("Failed to start preview")
+    })
+    .await
+    .map_err(|e| format!("Preview start task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn stop_preview(state: State<'_, AppState>) -> Result<(), String> {
     log::info!("stop_preview called");
-    state
-        .wallpaper_manager
-        .stop_preview()
-        .map_cmd_err("Failed to stop preview")
+    let manager = state.wallpaper_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.stop_preview().map_cmd_err("Failed to stop preview")
+    })
+    .await
+    .map_err(|e| format!("Preview stop task failed: {e}"))?
 }
 
 #[tauri::command]

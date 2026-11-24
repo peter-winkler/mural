@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
-use crate::wallpaper::we::ConversionResult;
-use crate::wallpaper::manifest::{BlendMode, LayerDef, LayerTransform, LayerType, TextConfig, TextAlign, VideoFit, WallpaperType};
-use crate::wallpaper::{MuralManifest, WallpaperKind};
 use super::CommandResultExt;
+use crate::wallpaper::manifest::{
+    BlendMode, LayerDef, LayerTransform, LayerType, TextAlign, TextConfig, VideoFit, WallpaperType,
+};
+use crate::wallpaper::we::ConversionResult;
+use crate::wallpaper::{MuralManifest, WallpaperKind};
 
 // ── Directory helpers ──────────────────────────────────────────────────────
 
@@ -19,6 +21,27 @@ fn creator_dir() -> anyhow::Result<PathBuf> {
         std::fs::create_dir_all(&dir)?;
     }
     Ok(dir)
+}
+
+fn confine_creator_wallpaper_dir(
+    creator: &std::path::Path,
+    wallpaper_path: &str,
+) -> Result<PathBuf, String> {
+    let creator = creator
+        .canonicalize()
+        .map_cmd_err("Failed to resolve creator directory")?;
+    let wallpaper = PathBuf::from(wallpaper_path)
+        .canonicalize()
+        .map_cmd_err("Failed to resolve wallpaper directory")?;
+    if !wallpaper.starts_with(&creator) || !wallpaper.is_dir() {
+        return Err("Refusing to access a path outside the creator directory".to_string());
+    }
+    Ok(wallpaper)
+}
+
+fn confined_creator_wallpaper_dir(wallpaper_path: &str) -> Result<PathBuf, String> {
+    let creator = creator_dir().map_cmd_err("Failed to locate creator directory")?;
+    confine_creator_wallpaper_dir(&creator, wallpaper_path)
 }
 
 // ── Response types ─────────────────────────────────────────────────────────
@@ -143,7 +166,10 @@ pub async fn create_wallpaper(
     }
     let wtype = wallpaper_type.to_lowercase();
     if wtype != "shader" && wtype != "web" && wtype != "video" && wtype != "scene" {
-        return Err(format!("Unsupported wallpaper type '{}'. Use 'shader', 'web', 'video', or 'scene'.", wallpaper_type));
+        return Err(format!(
+            "Unsupported wallpaper type '{}'. Use 'shader', 'web', 'video', or 'scene'.",
+            wallpaper_type
+        ));
     }
 
     let dir = creator_dir().map_cmd_err("Failed to locate creator directory")?;
@@ -151,7 +177,13 @@ pub async fn create_wallpaper(
     // Sanitize title into a safe directory name.
     let safe_name: String = title
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let safe_name = safe_name.trim_matches('_').to_lowercase();
     if safe_name.is_empty() {
@@ -178,7 +210,8 @@ pub async fn create_wallpaper(
         )
         .map_cmd_err("Failed to write mural.json")?;
 
-        let manifest = MuralManifest::load(&wallpaper_dir).map_cmd_err("Failed to read created manifest")?;
+        let manifest =
+            MuralManifest::load(&wallpaper_dir).map_cmd_err("Failed to read created manifest")?;
         return Ok(CreatorWallpaper {
             path: wallpaper_dir.to_string_lossy().into_owned(),
             manifest,
@@ -204,7 +237,8 @@ pub async fn create_wallpaper(
     )
     .map_cmd_err("Failed to write mural.json")?;
 
-    let manifest = MuralManifest::load(&wallpaper_dir).map_cmd_err("Failed to read created manifest")?;
+    let manifest =
+        MuralManifest::load(&wallpaper_dir).map_cmd_err("Failed to read created manifest")?;
     Ok(CreatorWallpaper {
         path: wallpaper_dir.to_string_lossy().into_owned(),
         manifest,
@@ -250,12 +284,9 @@ pub async fn get_creator_wallpaper(wallpaper_path: String) -> Result<CreatorWall
 /// The `filename` must be a plain filename (no path separators) to prevent
 /// directory traversal.
 #[tauri::command]
-pub async fn read_creator_file(
-    wallpaper_path: String,
-    filename: String,
-) -> Result<String, String> {
+pub async fn read_creator_file(wallpaper_path: String, filename: String) -> Result<String, String> {
     let safe = safe_filename(&filename)?;
-    let file_path = PathBuf::from(&wallpaper_path).join(safe);
+    let file_path = confined_creator_wallpaper_dir(&wallpaper_path)?.join(safe);
     std::fs::read_to_string(&file_path).map_cmd_err("Failed to read file")
 }
 
@@ -269,7 +300,7 @@ pub async fn write_creator_file(
     content: String,
 ) -> Result<(), String> {
     let safe = safe_filename(&filename)?;
-    let file_path = PathBuf::from(&wallpaper_path).join(safe);
+    let file_path = confined_creator_wallpaper_dir(&wallpaper_path)?.join(safe);
     std::fs::write(&file_path, content).map_cmd_err("Failed to write file")
 }
 
@@ -279,8 +310,8 @@ pub async fn save_creator_manifest(
     wallpaper_path: String,
     manifest: MuralManifest,
 ) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(&manifest)
-        .map_cmd_err("Failed to serialise manifest")?;
+    let json =
+        serde_json::to_string_pretty(&manifest).map_cmd_err("Failed to serialise manifest")?;
     let manifest_path = PathBuf::from(&wallpaper_path).join("mural.json");
     std::fs::write(manifest_path, json).map_cmd_err("Failed to write mural.json")
 }
@@ -360,12 +391,12 @@ pub async fn add_scene_layer(
 
     let default_text_config = if ltype == LayerType::Text {
         Some(TextConfig {
-            content:     "Hello World".to_string(),
+            content: "Hello World".to_string(),
             font_family: "sans-serif".to_string(),
-            font_size:   48.0,
-            color:       "#ffffff".to_string(),
-            align:       TextAlign::Center,
-            dynamic:     false,
+            font_size: 48.0,
+            color: "#ffffff".to_string(),
+            align: TextAlign::Center,
+            dynamic: false,
         })
     } else {
         None
@@ -386,14 +417,14 @@ pub async fn add_scene_layer(
         color: None,
         transform: LayerTransform::default(),
         parallax: 0.0,
-        inputs:          std::collections::HashMap::new(),
-        mask_id:         None,
-        sprite_sheet:    None,
-        text_config:     default_text_config,
-        input_configs:   std::collections::HashMap::new(),
-        vertex_src:      None,
+        inputs: std::collections::HashMap::new(),
+        mask_id: None,
+        sprite_sheet: None,
+        text_config: default_text_config,
+        input_configs: std::collections::HashMap::new(),
+        vertex_src: None,
         particle_config: None,
-        passes:          vec![],
+        passes: vec![],
     };
 
     manifest.layers.push(layer);
@@ -474,8 +505,13 @@ pub async fn import_creator_file(
         .to_string_lossy()
         .to_string();
     let dest = std::path::Path::new(&wallpaper_path).join(&filename);
-    std::fs::copy(&source_path, &dest)
-        .map_err(|e| format!("Failed to copy '{}' → '{}': {e}", source_path, dest.display()))?;
+    std::fs::copy(&source_path, &dest).map_err(|e| {
+        format!(
+            "Failed to copy '{}' → '{}': {e}",
+            source_path,
+            dest.display()
+        )
+    })?;
     Ok(filename)
 }
 
@@ -489,21 +525,24 @@ pub async fn import_creator_file(
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum PreviewContent {
     Srcdoc { content: String },
-    Src     { url: String    },
+    Src { url: String },
 }
 
 /// Generate the preview for a Mural wallpaper.
 ///
 /// Returns `None` if the wallpaper type has no embeddable preview.
 #[tauri::command]
-pub async fn generate_preview_html(wallpaper_path: String) -> Result<Option<PreviewContent>, String> {
+pub async fn generate_preview_html(
+    wallpaper_path: String,
+) -> Result<Option<PreviewContent>, String> {
     let dir = PathBuf::from(&wallpaper_path);
     let manifest = MuralManifest::load(&dir).map_cmd_err("Failed to load manifest")?;
 
     match manifest.wallpaper_type {
         WallpaperType::Scene => {
-            let content = crate::wallpaper::scene_harness::generate_preview_harness(&manifest, &dir)
-                .map_err(|e| e.to_string())?;
+            let content =
+                crate::wallpaper::scene_harness::generate_preview_harness(&manifest, &dir)
+                    .map_err(|e| e.to_string())?;
             Ok(Some(PreviewContent::Srcdoc { content }))
         }
         WallpaperType::Shader => {
@@ -577,7 +616,9 @@ pub async fn generate_preview_html(wallpaper_path: String) -> Result<Option<Prev
 /// Returns a `ConversionResult` with the new wallpaper path and any non-fatal
 /// warnings (skipped assets, unsupported features, etc.).
 #[tauri::command]
-pub async fn convert_workshop_wallpaper(wallpaper_path: String) -> Result<ConversionResult, String> {
+pub async fn convert_workshop_wallpaper(
+    wallpaper_path: String,
+) -> Result<ConversionResult, String> {
     let we_dir = std::path::Path::new(&wallpaper_path);
 
     if !we_dir.join("project.json").exists() {
@@ -621,13 +662,19 @@ async fn transcode_for_preview(video_path: &std::path::Path) -> Option<std::path
     log::info!("Transcoding video preview: {}", video_path.display());
     let ok = tokio::process::Command::new("ffmpeg")
         .args([
-            "-i",    video_path.to_str()?,
-            "-t",    "30",           // cap at 30 s — enough for looped wallpaper
-            "-vf",   "scale=-2:480", // 480p, fast to encode
-            "-c:v",  "libvpx",
-            "-b:v",  "1M",
-            "-g",    "48",           // keyframe every 2 s at 24 fps — needed for seeking
-            "-an",                   // no audio (preview is muted)
+            "-i",
+            video_path.to_str()?,
+            "-t",
+            "30", // cap at 30 s — enough for looped wallpaper
+            "-vf",
+            "scale=-2:480", // 480p, fast to encode
+            "-c:v",
+            "libvpx",
+            "-b:v",
+            "1M",
+            "-g",
+            "48",  // keyframe every 2 s at 24 fps — needed for seeking
+            "-an", // no audio (preview is muted)
             "-y",
             out.to_str()?,
         ])
@@ -638,13 +685,19 @@ async fn transcode_for_preview(video_path: &std::path::Path) -> Option<std::path
         .map(|s| s.success())
         .unwrap_or(false);
 
-    if ok && out.exists() { Some(out) } else { None }
+    if ok && out.exists() {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 /// Build a URL query string from manifest properties for web wallpaper previews.
 /// Each property's current default value is encoded so the Mural bridge can
 /// pass it to `wallpaperPropertyListener.applyUserProperties`.
-fn build_web_params_query(props: &std::collections::HashMap<String, crate::wallpaper::manifest::PropertyDef>) -> String {
+fn build_web_params_query(
+    props: &std::collections::HashMap<String, crate::wallpaper::manifest::PropertyDef>,
+) -> String {
     use crate::wallpaper::manifest::PropertyDef;
     if props.is_empty() {
         return String::new();
@@ -655,9 +708,9 @@ fn build_web_params_query(props: &std::collections::HashMap<String, crate::wallp
             let v = match def {
                 PropertyDef::Slider { default, .. } => format!("{default}"),
                 PropertyDef::Toggle { default, .. } => format!("{default}"),
-                PropertyDef::Color  { default, .. } => urlencoding::encode(default).into_owned(),
+                PropertyDef::Color { default, .. } => urlencoding::encode(default).into_owned(),
                 PropertyDef::Select { default, .. } => urlencoding::encode(default).into_owned(),
-                PropertyDef::Text   { .. }          => return None, // decorative, skip
+                PropertyDef::Text { .. } => return None, // decorative, skip
             };
             Some(format!("{}={v}", urlencoding::encode(k)))
         })
@@ -669,7 +722,8 @@ fn build_web_params_query(props: &std::collections::HashMap<String, crate::wallp
 }
 
 fn save_manifest(path: &PathBuf, manifest: &MuralManifest) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(manifest).map_cmd_err("Failed to serialise manifest")?;
+    let json =
+        serde_json::to_string_pretty(manifest).map_cmd_err("Failed to serialise manifest")?;
     std::fs::write(path.join("mural.json"), json).map_cmd_err("Failed to write mural.json")
 }
 
@@ -677,7 +731,10 @@ fn validate_layer_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("Layer id cannot be empty".to_string());
     }
-    if !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
         return Err(format!(
             "Layer id '{}' is invalid — only lowercase letters, digits, and hyphens are allowed",
             id
@@ -719,6 +776,23 @@ fn safe_filename(filename: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_confine_creator_wallpaper_dir_rejects_outside_path() {
+        let root = std::env::temp_dir().join(format!("mural-creator-test-{}", std::process::id()));
+        let creator = root.join("created");
+        let wallpaper = creator.join("wallpaper");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&wallpaper).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        assert_eq!(
+            confine_creator_wallpaper_dir(&creator, &wallpaper.to_string_lossy()).unwrap(),
+            wallpaper.canonicalize().unwrap()
+        );
+        assert!(confine_creator_wallpaper_dir(&creator, &outside.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn test_safe_filename_valid() {
@@ -786,10 +860,10 @@ mod tests {
     #[test]
     fn test_parse_layer_type() {
         assert!(matches!(parse_layer_type("shader"), Ok(LayerType::Shader)));
-        assert!(matches!(parse_layer_type("video"),  Ok(LayerType::Video)));
-        assert!(matches!(parse_layer_type("image"),  Ok(LayerType::Image)));
-        assert!(matches!(parse_layer_type("color"),  Ok(LayerType::Color)));
-        assert!(matches!(parse_layer_type("text"),   Ok(LayerType::Text)));
+        assert!(matches!(parse_layer_type("video"), Ok(LayerType::Video)));
+        assert!(matches!(parse_layer_type("image"), Ok(LayerType::Image)));
+        assert!(matches!(parse_layer_type("color"), Ok(LayerType::Color)));
+        assert!(matches!(parse_layer_type("text"), Ok(LayerType::Text)));
         assert!(parse_layer_type("unknown").is_err());
     }
 }

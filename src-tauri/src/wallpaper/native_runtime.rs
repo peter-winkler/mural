@@ -34,16 +34,14 @@ pub(super) fn set_property_json(name: &str, value: &Value) -> String {
     )
 }
 
-
 pub(super) const CMD_RELOAD: &str = r#"{"cmd":"reload"}"#;
 
 // ── Client ────────────────────────────────────────────────────────────────────
 
 /// A handle to a running mural-runtime process.
 ///
-/// The runtime is spawned fully detached (via `setsid`) so it outlives the
-/// Tauri app. Dropping this struct is a no-op — the wallpaper keeps running.
-/// Call `stop()` explicitly to terminate it.
+/// The runtime is launched in its own session. A dedicated reaper waits for the
+/// direct child, so runtime exits never accumulate as zombies.
 pub struct NativeRuntimeClient {
     socket_path: PathBuf,
     pid_path: PathBuf,
@@ -61,7 +59,10 @@ impl NativeRuntimeClient {
 
         // Stop any existing runtime at this socket before starting a new one.
         if socket_path.exists() {
-            log::info!("[native-runtime] Stopping previous runtime at {}", socket_path.display());
+            log::info!(
+                "[native-runtime] Stopping previous runtime at {}",
+                socket_path.display()
+            );
             send_stop_sync(&socket_path);
             let deadline = Instant::now() + Duration::from_secs(3);
             while socket_path.exists() && Instant::now() < deadline {
@@ -79,7 +80,7 @@ impl NativeRuntimeClient {
         );
 
         // Fully detach via setsid so the wallpaper survives Tauri exiting.
-        Command::new("setsid")
+        let mut child = Command::new("setsid")
             .args([
                 binary.as_os_str(),
                 wallpaper_dir.as_os_str(),
@@ -93,18 +94,29 @@ impl NativeRuntimeClient {
             .stderr(Stdio::null())
             .spawn()
             .context("Failed to spawn mural-runtime")?;
+        let pid = child.id();
+        std::thread::spawn(move || match child.wait() {
+            Ok(status) => log::info!("[native-runtime] PID {} exited with {}", pid, status),
+            Err(e) => log::warn!("[native-runtime] Failed to reap PID {}: {}", pid, e),
+        });
 
         // Wait for the socket file to appear — confirms the runtime is ready.
         let deadline = Instant::now() + Duration::from_secs(10);
         while !socket_path.exists() {
             if Instant::now() > deadline {
-                bail!("Timed out waiting for mural-runtime to start (socket: {})", socket_path.display());
+                bail!(
+                    "Timed out waiting for mural-runtime to start (socket: {})",
+                    socket_path.display()
+                );
             }
             std::thread::sleep(Duration::from_millis(100));
         }
 
         log::info!("[native-runtime] Ready at {}", socket_path.display());
-        Ok(Self { socket_path, pid_path })
+        Ok(Self {
+            socket_path,
+            pid_path,
+        })
     }
 
     /// Build a client that connects to an already-running runtime at the
@@ -113,7 +125,10 @@ impl NativeRuntimeClient {
         let socket_path = runtime_socket_path();
         if socket_path.exists() {
             let pid_path = socket_path.with_extension("pid");
-            Some(Self { socket_path, pid_path })
+            Some(Self {
+                socket_path,
+                pid_path,
+            })
         } else {
             None
         }
@@ -140,8 +155,8 @@ impl NativeRuntimeClient {
 
 /// The fixed, predictable socket path for mural-runtime.
 pub fn runtime_socket_path() -> PathBuf {
-    let xdg = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
+    let xdg =
+        std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
     PathBuf::from(xdg).join("mural-runtime.sock")
 }
 
@@ -189,7 +204,6 @@ pub(super) async fn send_command(socket_path: &Path, json_line: &str) -> Result<
         .context("Invalid JSON response from mural-runtime")?;
     Ok(v["ok"].as_bool().unwrap_or(false))
 }
-
 
 /// Locate the `mural-runtime` binary.
 ///

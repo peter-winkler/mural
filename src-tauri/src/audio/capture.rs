@@ -77,9 +77,9 @@ pub fn run_capture_loop(
         Some(DeviceKind::Cpal(name)) => {
             run_cpal_capture(state, stop_rx, Some(name));
         }
-        // No device specified — prefer monitor source for system audio.
+        // No device specified — prefer the monitor of the active output sink.
         None => {
-            if let Some(monitor) = list_monitor_sources().into_iter().next() {
+            if let Some(monitor) = auto_select_monitor() {
                 log::info!("[audio] Auto-selecting monitor source: {}", monitor);
                 run_parec_capture(state, stop_rx, &monitor);
             } else {
@@ -111,6 +111,33 @@ fn resolve_device_name(name: &str) -> DeviceKind {
 
 // ── Monitor source enumeration ────────────────────────────────────────────────
 
+/// Pick `MURAL_AUDIO_SOURCE`, then the default sink's monitor, then the first monitor.
+fn auto_select_monitor() -> Option<String> {
+    if let Ok(source) = std::env::var("MURAL_AUDIO_SOURCE") {
+        if !source.trim().is_empty() {
+            return Some(source.trim().to_string());
+        }
+    }
+
+    let monitors = list_monitor_sources();
+    let default_monitor = Command::new("pactl")
+        .arg("get-default-sink")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| format!("{}.monitor", String::from_utf8_lossy(&output.stdout).trim()));
+    pick_monitor(&monitors, default_monitor.as_deref())
+}
+
+fn pick_monitor(monitors: &[String], default_monitor: Option<&str>) -> Option<String> {
+    if let Some(default_monitor) = default_monitor {
+        if monitors.iter().any(|monitor| monitor == default_monitor) {
+            return Some(default_monitor.to_string());
+        }
+    }
+    monitors.first().cloned()
+}
+
 /// List PulseAudio/PipeWire monitor source names via `pactl`.
 fn list_monitor_sources() -> Vec<String> {
     let Ok(out) = Command::new("pactl")
@@ -122,7 +149,12 @@ fn list_monitor_sources() -> Vec<String> {
 
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|l| l.contains(".monitor"))
+        .filter(|l| {
+            l.ends_with(".monitor")
+                || l.split_whitespace()
+                    .nth(1)
+                    .is_some_and(|s| s.ends_with(".monitor"))
+        })
         .filter_map(|l| l.split_whitespace().nth(1))
         .map(|s| s.to_string())
         .collect()
@@ -162,8 +194,14 @@ fn run_parec_capture(
     log::info!("[audio] Capturing system audio from: {}", source_name);
 
     let mut child = match Command::new("parec")
-        .args(["--format=float32le", "--rate=48000", "--channels=1",
-               "--latency-msec=20", "-d", source_name])
+        .args([
+            "--format=float32le",
+            "--rate=48000",
+            "--channels=1",
+            "--latency-msec=20",
+            "-d",
+            source_name,
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -366,11 +404,17 @@ fn find_cpal_device(host: &cpal::Host, name_hint: Option<&str>) -> Option<cpal::
         if let Some(d) = devs.find(|d| d.name().map_or(false, |n| n.contains(hint))) {
             return Some(d);
         }
-        log::warn!("[audio] cpal device '{}' not found, falling back to default", hint);
+        log::warn!(
+            "[audio] cpal device '{}' not found, falling back to default",
+            hint
+        );
     }
 
     let default = host.default_input_device()?;
-    log::info!("[audio] Using default input: {}", default.name().unwrap_or_default());
+    log::info!(
+        "[audio] Using default input: {}",
+        default.name().unwrap_or_default()
+    );
     Some(default)
 }
 
@@ -404,8 +448,10 @@ fn build_stream(
         cpal::SampleFormat::U16 => device.build_input_stream(
             &config,
             move |data: &[u16], _| {
-                let floats: Vec<f32> =
-                    data.iter().map(|&s| s as f32 / u16::MAX as f32 * 2.0 - 1.0).collect();
+                let floats: Vec<f32> = data
+                    .iter()
+                    .map(|&s| s as f32 / u16::MAX as f32 * 2.0 - 1.0)
+                    .collect();
                 push_mono_f32(&floats, channels, &buf);
             },
             err_fn,
@@ -484,8 +530,8 @@ fn analyze_frame(samples: &[f32], fft: &dyn rustfft::Fft<f32>, sample_rate: f32)
         let bin_high = ((f_high / freq_resolution) as usize + 1).min(FFT_SIZE / 2);
 
         if bin_low < bin_high {
-            let avg: f32 = magnitudes[bin_low..bin_high].iter().sum::<f32>()
-                / (bin_high - bin_low) as f32;
+            let avg: f32 =
+                magnitudes[bin_low..bin_high].iter().sum::<f32>() / (bin_high - bin_low) as f32;
             bands[i] = avg;
         }
 
@@ -501,16 +547,33 @@ fn analyze_frame(samples: &[f32], fft: &dyn rustfft::Fft<f32>, sample_rate: f32)
         }
     }
 
-    let bass = if bass_cnt > 0 { bass_acc / bass_cnt as f32 } else { 0.0 };
-    let mid = if mid_cnt > 0 { mid_acc / mid_cnt as f32 } else { 0.0 };
-    let high = if high_cnt > 0 { high_acc / high_cnt as f32 } else { 0.0 };
+    let bass = if bass_cnt > 0 {
+        bass_acc / bass_cnt as f32
+    } else {
+        0.0
+    };
+    let mid = if mid_cnt > 0 {
+        mid_acc / mid_cnt as f32
+    } else {
+        0.0
+    };
+    let high = if high_cnt > 0 {
+        high_acc / high_cnt as f32
+    } else {
+        0.0
+    };
     let amplitude = (amplitude * ANALYSIS_GAIN).min(1.0);
 
-    FrameAnalysis { bass, mid, high, amplitude, bands }
+    FrameAnalysis {
+        bass,
+        mid,
+        high,
+        amplitude,
+        bands,
+    }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -547,6 +610,23 @@ mod tests {
     fn test_list_devices_no_panic() {
         let devices = list_input_devices();
         let _ = devices;
+    }
+
+    #[test]
+    fn test_pick_monitor_prefers_default_sink() {
+        let monitors = vec![
+            "gaming_media.monitor".to_string(),
+            "speakers.monitor".to_string(),
+        ];
+        assert_eq!(
+            pick_monitor(&monitors, Some("speakers.monitor")).as_deref(),
+            Some("speakers.monitor")
+        );
+        assert_eq!(
+            pick_monitor(&monitors, Some("missing.monitor")).as_deref(),
+            Some("gaming_media.monitor")
+        );
+        assert_eq!(pick_monitor(&[], None), None);
     }
 
     #[test]

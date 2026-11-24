@@ -11,7 +11,7 @@ use crate::steam::SteamCredentials;
 #[cfg(feature = "http-bridge")]
 use axum::{
     extract::{Json, State as AxumState},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Router,
@@ -245,12 +245,9 @@ async fn handle_download_wallpaper(
     AxumState(state): AxumState<Arc<AppState>>,
     Json(req): Json<WorkshopIdRequest>,
 ) -> Result<Json<String>, ErrorResponse> {
-    let steamcmd = state
-        .steamcmd
-        .as_ref()
-        .ok_or_else(|| ErrorResponse {
-            error: "SteamCMD not available".to_string(),
-        })?;
+    let steamcmd = state.steamcmd.as_ref().ok_or_else(|| ErrorResponse {
+        error: "SteamCMD not available".to_string(),
+    })?;
 
     // Check if credentials are stored
     let creds = SteamCredentials::new().map_err(|e| ErrorResponse {
@@ -298,12 +295,9 @@ async fn handle_is_wallpaper_downloaded(
     AxumState(state): AxumState<Arc<AppState>>,
     Json(req): Json<WorkshopIdRequest>,
 ) -> Result<Json<bool>, ErrorResponse> {
-    let steamcmd = state
-        .steamcmd
-        .as_ref()
-        .ok_or_else(|| ErrorResponse {
-            error: "SteamCMD not available".to_string(),
-        })?;
+    let steamcmd = state.steamcmd.as_ref().ok_or_else(|| ErrorResponse {
+        error: "SteamCMD not available".to_string(),
+    })?;
 
     steamcmd
         .is_item_downloaded(&req.workshop_id)
@@ -328,12 +322,9 @@ async fn handle_get_download_progress(
 async fn handle_list_downloaded_wallpapers(
     AxumState(state): AxumState<Arc<AppState>>,
 ) -> Result<Json<Vec<String>>, ErrorResponse> {
-    let steamcmd = state
-        .steamcmd
-        .as_ref()
-        .ok_or_else(|| ErrorResponse {
-            error: "SteamCMD not available".to_string(),
-        })?;
+    let steamcmd = state.steamcmd.as_ref().ok_or_else(|| ErrorResponse {
+        error: "SteamCMD not available".to_string(),
+    })?;
 
     steamcmd
         .list_downloaded_items()
@@ -349,12 +340,9 @@ async fn handle_get_wallpaper_path(
     AxumState(state): AxumState<Arc<AppState>>,
     Json(req): Json<WorkshopIdRequest>,
 ) -> Result<Json<String>, ErrorResponse> {
-    let steamcmd = state
-        .steamcmd
-        .as_ref()
-        .ok_or_else(|| ErrorResponse {
-            error: "SteamCMD not available".to_string(),
-        })?;
+    let steamcmd = state.steamcmd.as_ref().ok_or_else(|| ErrorResponse {
+        error: "SteamCMD not available".to_string(),
+    })?;
 
     let path = steamcmd
         .get_item_path(&req.workshop_id)
@@ -490,7 +478,9 @@ async fn handle_update_wallpaper_config(
     AxumState(state): AxumState<Arc<AppState>>,
     Json(config): Json<crate::wallpaper::WallpaperConfig>,
 ) -> Result<Json<bool>, ErrorResponse> {
-    state.wallpaper_manager.update_config(config)
+    state
+        .wallpaper_manager
+        .update_config(config)
         .map(Json)
         .map_err(|e| ErrorResponse {
             error: format!("Failed to update config: {}", e),
@@ -736,44 +726,89 @@ async fn handle_check_steamcmd_installation() -> Result<Json<bool>, ErrorRespons
 #[cfg(feature = "http-bridge")]
 pub fn create_router(state: Arc<AppState>) -> Router {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin([
+            HeaderValue::from_static("http://localhost:1420"),
+            HeaderValue::from_static("http://127.0.0.1:1420"),
+        ])
         .allow_methods(Any)
         .allow_headers(Any);
 
     Router::new()
         // Workshop API
         .route("/api/search_workshop", post(handle_search_workshop))
-        .route("/api/get_workshop_details", post(handle_get_workshop_details))
-        .route("/api/get_popular_workshop", post(handle_get_popular_workshop))
+        .route(
+            "/api/get_workshop_details",
+            post(handle_get_workshop_details),
+        )
+        .route(
+            "/api/get_popular_workshop",
+            post(handle_get_popular_workshop),
+        )
         .route("/api/get_recent_workshop", post(handle_get_recent_workshop))
         .route("/api/download_preview_image", post(handle_download_preview))
         // Downloads
         .route("/api/download_wallpaper", post(handle_download_wallpaper))
-        .route("/api/get_download_progress", post(handle_get_download_progress))
-        .route("/api/is_wallpaper_downloaded", post(handle_is_wallpaper_downloaded))
-        .route("/api/list_downloaded_wallpapers", post(handle_list_downloaded_wallpapers))
+        .route(
+            "/api/get_download_progress",
+            post(handle_get_download_progress),
+        )
+        .route(
+            "/api/is_wallpaper_downloaded",
+            post(handle_is_wallpaper_downloaded),
+        )
+        .route(
+            "/api/list_downloaded_wallpapers",
+            post(handle_list_downloaded_wallpapers),
+        )
         .route("/api/get_wallpaper_path", post(handle_get_wallpaper_path))
         // Steam Credentials
-        .route("/api/store_steam_credentials", post(handle_store_steam_credentials))
-        .route("/api/has_steam_credentials", post(handle_has_steam_credentials))
-        .route("/api/delete_steam_credentials", post(handle_delete_steam_credentials))
+        .route(
+            "/api/store_steam_credentials",
+            post(handle_store_steam_credentials),
+        )
+        .route(
+            "/api/has_steam_credentials",
+            post(handle_has_steam_credentials),
+        )
+        .route(
+            "/api/delete_steam_credentials",
+            post(handle_delete_steam_credentials),
+        )
         // Wallpaper Manager
         .route("/api/start_wallpaper", post(handle_start_wallpaper))
         .route("/api/stop_wallpaper", post(handle_stop_wallpaper))
         .route("/api/pause_wallpaper", post(handle_pause_wallpaper))
         .route("/api/resume_wallpaper", post(handle_resume_wallpaper))
-        .route("/api/is_wallpaper_running", post(handle_is_wallpaper_running))
-        .route("/api/get_current_wallpaper", post(handle_get_current_wallpaper))
-        .route("/api/detect_running_wallpaper", post(handle_detect_running_wallpaper))
-        .route("/api/update_wallpaper_config", post(handle_update_wallpaper_config))
-        .route("/api/get_wallpaper_config", post(handle_get_wallpaper_config))
+        .route(
+            "/api/is_wallpaper_running",
+            post(handle_is_wallpaper_running),
+        )
+        .route(
+            "/api/get_current_wallpaper",
+            post(handle_get_current_wallpaper),
+        )
+        .route(
+            "/api/detect_running_wallpaper",
+            post(handle_detect_running_wallpaper),
+        )
+        .route(
+            "/api/update_wallpaper_config",
+            post(handle_update_wallpaper_config),
+        )
+        .route(
+            "/api/get_wallpaper_config",
+            post(handle_get_wallpaper_config),
+        )
         // Preview
         .route("/api/start_preview", post(handle_start_preview))
         .route("/api/stop_preview", post(handle_stop_preview))
         .route("/api/is_preview_running", post(handle_is_preview_running))
         // Library
         .route("/api/add_to_library", post(handle_add_to_library))
-        .route("/api/get_library_wallpaper", post(handle_get_library_wallpaper))
+        .route(
+            "/api/get_library_wallpaper",
+            post(handle_get_library_wallpaper),
+        )
         .route("/api/list_library", post(handle_list_library))
         .route("/api/toggle_favorite", post(handle_toggle_favorite))
         .route("/api/delete_from_library", post(handle_delete_from_library))
@@ -788,8 +823,14 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/api/disable_service", post(handle_disable_service))
         .route("/api/get_service_status", post(handle_get_service_status))
         // Steam Auth
-        .route("/api/check_steam_installation", post(handle_check_steam_installation))
-        .route("/api/check_steamcmd_installation", post(handle_check_steamcmd_installation))
+        .route(
+            "/api/check_steam_installation",
+            post(handle_check_steam_installation),
+        )
+        .route(
+            "/api/check_steamcmd_installation",
+            post(handle_check_steamcmd_installation),
+        )
         .layer(cors)
         .with_state(state)
 }
