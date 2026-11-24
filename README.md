@@ -32,7 +32,7 @@ A live wallpaper manager for Linux using [linux-wallpaperengine](https://github.
 ## 📦 Install layout
 
 `just install` builds both binaries and installs to `~/.local` by default (use
-`just install PREFIX=/path` to override):
+`just install /path` to override):
 
 - `bin/mural`
 - `lib/mural/mural-runtime`
@@ -41,7 +41,7 @@ A live wallpaper manager for Linux using [linux-wallpaperengine](https://github.
 
 The runtime resolves its web extension from `MURAL_WEBEXT_DIR`, then these
 installed paths, before falling back to its development build output. Remove
-these files with `just uninstall PREFIX=/path`.
+these files with `just uninstall /path`.
 
 ### Flatpak
 

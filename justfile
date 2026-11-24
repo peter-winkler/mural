@@ -25,7 +25,7 @@ build:
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" cargo build --manifest-path mural-runtime/Cargo.toml --release
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" npx tauri build --no-bundle
 
-# Install ~/.local layout (override with `just install PREFIX=/path`).
+# Install into ~/.local, or another prefix: `just install /usr/local`.
 install PREFIX=(env_var("HOME") + "/.local"): build
     install -d "{{PREFIX}}/bin" "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/share/applications" "{{PREFIX}}/share/icons/hicolor/32x32/apps" "{{PREFIX}}/share/icons/hicolor/128x128/apps" "{{PREFIX}}/share/icons/hicolor/256x256/apps"
     install -m 755 "${CARGO_TARGET_DIR:-$PWD/target}/release/mural" "{{PREFIX}}/bin/mural"
