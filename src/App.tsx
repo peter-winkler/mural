@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AppShell, type View, type WallpaperInfo, CommandPalette } from "@/components/layout";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useGtkTheme } from "@/hooks/useGtkTheme";
 import {
@@ -53,7 +54,7 @@ function App() {
   // Wallpaper state
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentWallpaper, setCurrentWallpaper] = useState<WallpaperInfo | null>(null);
-  const [wallpaperPath, setWallpaperPath] = useState<string | null>(null);
+  const wallpaperPathRef = useRef<string | null>(null);
   const [isFavorite, setIsFavorite] = useState(false);
   const [libraryWallpaperId, setLibraryWallpaperId] = useState<number | null>(null);
   const workshopInfoCache = useRef<Map<string, WallpaperInfo>>(new Map());
@@ -199,12 +200,12 @@ function App() {
         }
 
         // Update path and fetch workshop info if path changed
-        if (activePath && activePath !== wallpaperPath) {
-          setWallpaperPath(activePath);
+        if (activePath && activePath !== wallpaperPathRef.current) {
+          wallpaperPathRef.current = activePath;
           const info = await fetchWorkshopInfo(activePath);
           setCurrentWallpaper(info);
         } else if (!activePath) {
-          setWallpaperPath(null);
+          wallpaperPathRef.current = null;
           setCurrentWallpaper(null);
         }
       } catch (error) {
@@ -218,7 +219,7 @@ function App() {
     // Poll every 2 seconds
     const interval = setInterval(checkWallpaperStatus, 2000);
     return () => clearInterval(interval);
-  }, [wallpaperPath, fetchWorkshopInfo]);
+  }, [fetchWorkshopInfo]);
 
   // Wallpaper control handlers
   const handlePlay = useCallback(async () => {
@@ -227,6 +228,7 @@ function App() {
       setIsPlaying(true);
     } catch (error) {
       console.error("Failed to resume wallpaper:", error);
+      toast.error(`Failed to resume wallpaper: ${error}`);
     }
   }, []);
 
@@ -236,6 +238,7 @@ function App() {
       setIsPlaying(false);
     } catch (error) {
       console.error("Failed to pause wallpaper:", error);
+      toast.error(`Failed to pause wallpaper: ${error}`);
     }
   }, []);
 
@@ -244,9 +247,10 @@ function App() {
       await stopWallpaper();
       setIsPlaying(false);
       setCurrentWallpaper(null);
-      setWallpaperPath(null);
+      wallpaperPathRef.current = null;
     } catch (error) {
       console.error("Failed to stop wallpaper:", error);
+      toast.error(`Failed to stop wallpaper: ${error}`);
     }
   }, []);
 
@@ -264,6 +268,10 @@ function App() {
       const candidates = wallpapers.length > 1
         ? wallpapers.filter(w => w.workshop_id !== currentId)
         : wallpapers;
+      if (candidates.length === 0) {
+        toast.info("No other wallpapers are available");
+        return;
+      }
 
       // Pick a random wallpaper
       const randomIndex = Math.floor(Math.random() * candidates.length);
@@ -277,6 +285,7 @@ function App() {
       console.log(`Started random wallpaper: ${selected.title}`);
     } catch (error) {
       console.error("Failed to start random wallpaper:", error);
+      toast.error(`Failed to start random wallpaper: ${error}`);
     }
   }, [currentWallpaper?.id]);
 
@@ -302,12 +311,6 @@ function App() {
         e.target instanceof HTMLTextAreaElement
       ) {
         return;
-      }
-
-      // Ctrl/Cmd + K - Command palette (placeholder)
-      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
-        e.preventDefault();
-        console.log("Command palette - not yet implemented");
       }
 
       // Ctrl/Cmd + B - Toggle sidebar
@@ -427,12 +430,12 @@ function App() {
         </div>
         <div style={{ display: currentView === "settings" ? "contents" : "none" }}>
           <div className="h-full overflow-y-auto">
-            <SettingsView />
+            <SettingsView isActive={currentView === "settings"} />
           </div>
         </div>
         <div style={{ display: currentView === "dev-logs" ? "contents" : "none" }}>
           <div className="h-full overflow-y-auto">
-            <DevLogsView />
+            <DevLogsView isActive={currentView === "dev-logs"} />
           </div>
         </div>
       </AppShell>

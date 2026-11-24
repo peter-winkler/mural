@@ -107,7 +107,9 @@ export function WallpaperDetail({
               {isSpinnerMode ? (
                 <div className="flex items-center justify-center gap-3">
                   <Loader2 className="size-5 animate-spin text-white" />
-                  <span className="text-sm font-medium text-white">Downloading...</span>
+                  <span className="text-sm font-medium text-white">
+                    {wallpaper.downloadMessage || "Downloading..."}
+                  </span>
                 </div>
               ) : (
                 <div className="flex items-center gap-4">

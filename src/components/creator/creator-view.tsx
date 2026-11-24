@@ -73,6 +73,7 @@ export function CreatorView({ isActive, onPlayWallpaper }: CreatorViewProps) {
           <>
             <CenterPanel
               wallpaper={selected}
+              isActive={isActive}
               isScene={isScene}
               selectedLayer={selectedLayer}
               centerTab={centerTab}

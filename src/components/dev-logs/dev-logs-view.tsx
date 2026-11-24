@@ -34,7 +34,11 @@ const LOG_LEVEL_BG: Record<string, string> = {
   ERROR: "bg-red-400/10",
 };
 
-export function DevLogsView() {
+interface DevLogsViewProps {
+  isActive: boolean;
+}
+
+export function DevLogsView({ isActive }: DevLogsViewProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [filteredLogs, setFilteredLogs] = useState<LogEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -46,6 +50,8 @@ export function DevLogsView() {
 
   // Load initial logs
   useEffect(() => {
+    if (!isActive) return;
+
     const loadInitialLogs = async () => {
       try {
         console.log("DevLogs: Loading initial logs...");
@@ -60,11 +66,11 @@ export function DevLogsView() {
       }
     };
     loadInitialLogs();
-  }, []);
+  }, [isActive]);
 
   // Poll for new logs
   useEffect(() => {
-    if (isPaused) return;
+    if (!isActive || isPaused) return;
 
     const pollLogs = async () => {
       try {
@@ -88,7 +94,7 @@ export function DevLogsView() {
 
     const interval = setInterval(pollLogs, 500);
     return () => clearInterval(interval);
-  }, [isPaused, lastTimestamp]);
+  }, [isActive, isPaused, lastTimestamp]);
 
   // Filter logs
   useEffect(() => {
