@@ -92,8 +92,7 @@ fn init_logging() {
 fn run_http_bridge_only() {
     log::info!("Starting HTTP Bridge server (no Tauri window)");
 
-    let api_key = get_api_key_from_keyring()
-        .or_else(|| std::env::var("STEAM_API_KEY").ok());
+    let api_key = get_api_key_from_keyring().or_else(|| std::env::var("STEAM_API_KEY").ok());
     if api_key.is_none() {
         log::warn!("Steam API key not set. Search functionality will be limited.");
     }
@@ -144,6 +143,13 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -230,7 +236,8 @@ pub fn run() {
                         tokio::time::sleep(interval).await;
                         // Only re-detect when we don't already own a runtime.
                         if !wm.is_using_native_runtime() {
-                            let _ = wm.detect_running_wallpaper();
+                            let manager = Arc::clone(&wm);
+                            let _ = tauri::async_runtime::spawn_blocking(move || manager.detect_running_wallpaper()).await;
                         }
                     }
                 });

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -146,7 +147,20 @@ impl WallpaperConfig {
 
         let content = serde_json::to_string_pretty(self).context("Failed to serialize config")?;
 
-        fs::write(&config_path, content).context("Failed to write config file")?;
+        let temp_path = config_path.with_extension("json.tmp");
+        let mut temp =
+            fs::File::create(&temp_path).context("Failed to create temporary config file")?;
+        temp.write_all(content.as_bytes())
+            .context("Failed to write temporary config file")?;
+        temp.sync_all()
+            .context("Failed to sync temporary config file")?;
+        drop(temp);
+        fs::rename(&temp_path, &config_path).context("Failed to atomically replace config file")?;
+        if let Some(parent) = config_path.parent() {
+            fs::File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .context("Failed to sync config directory")?;
+        }
 
         log::info!("Saved wallpaper config to {:?}", config_path);
         Ok(())

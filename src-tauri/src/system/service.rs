@@ -174,21 +174,21 @@ if [ -z "$MONITOR" ]; then
     MONITOR="DP-2"
 fi
 
-# Build command arguments
-ARGS="--screen-root $MONITOR --bg $WALLPAPER --fps $FPS"
+# Build command arguments as an array so paths with spaces remain one argument.
+ARGS=(--screen-root "$MONITOR" --bg "$WALLPAPER" --fps "$FPS")
 
 if [ "$AUDIO_ENABLED" = "true" ]; then
-    ARGS="$ARGS --volume $VOLUME"
+    ARGS+=(--volume "$VOLUME")
 else
-    ARGS="$ARGS --silent"
+    ARGS+=(--silent)
 fi
 
 if [ "$MOUSE_ENABLED" = "false" ]; then
-    ARGS="$ARGS --disable-mouse"
+    ARGS+=(--disable-mouse)
 fi
 
-echo "Running with: $LWE_PATH $ARGS"
-exec $LWE_PATH $ARGS
+echo "Running with: $LWE_PATH ${{ARGS[*]}}"
+exec "$LWE_PATH" "${{ARGS[@]}}"
 "#,
             config_file = config_path.display(),
             settings_file = settings_path.display(),
@@ -204,8 +204,8 @@ exec $LWE_PATH $ARGS
             .output()?;
 
         // Get XDG_RUNTIME_DIR for the current user (typically /run/user/<uid>)
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| String::from("/run/user/1000"));
+        let runtime_dir =
+            std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| String::from("/run/user/1000"));
 
         // NOTE: HYPRLAND_INSTANCE_SIGNATURE is intentionally NOT baked in - it's
         // per-session and changes on every login, so a captured value would be
@@ -242,8 +242,7 @@ WantedBy=default.target
             runtime_dir = runtime_dir,
         );
 
-        fs::write(&service_path, service_content)
-            .context("Failed to write service file")?;
+        fs::write(&service_path, service_content).context("Failed to write service file")?;
 
         log::info!("Service file created at: {:?}", service_path);
 
@@ -370,7 +369,10 @@ WantedBy=default.target
     /// Get service status
     pub fn get_service_status() -> ServiceStatus {
         ServiceStatus {
-            installed: Self::get_service_path().ok().map(|p| p.exists()).unwrap_or(false),
+            installed: Self::get_service_path()
+                .ok()
+                .map(|p| p.exists())
+                .unwrap_or(false),
             enabled: Self::is_service_enabled(),
             running: Self::is_service_running(),
         }
