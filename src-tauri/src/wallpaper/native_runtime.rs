@@ -210,8 +210,13 @@ pub(super) async fn send_command(socket_path: &Path, json_line: &str) -> Result<
 /// Search order:
 /// 1. `MURAL_RUNTIME_PATH` environment variable (for dev overrides)
 /// 2. Sibling of the current executable (production install)
-/// 3. `mural-runtime` in PATH
+/// 3. `<prefix>/lib/mural/mural-runtime` (standard install layout)
+/// 4. `mural-runtime` in PATH
 pub(super) fn find_mural_runtime() -> Result<PathBuf> {
+    find_mural_runtime_from(std::env::current_exe().ok().as_deref())
+}
+
+fn find_mural_runtime_from(exe: Option<&Path>) -> Result<PathBuf> {
     // 1. Explicit env override
     if let Ok(p) = std::env::var("MURAL_RUNTIME_PATH") {
         let path = PathBuf::from(p);
@@ -220,15 +225,22 @@ pub(super) fn find_mural_runtime() -> Result<PathBuf> {
         }
     }
 
-    // 2. Sibling of current executable
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe {
+        // 2. Sibling of current executable
         let sibling = exe.with_file_name("mural-runtime");
         if sibling.exists() {
             return Ok(sibling);
         }
+
+        // 3. Standard installed layout: <prefix>/lib/mural/mural-runtime.
+        if let Some(exe_dir) = exe.parent() {
+            if let Ok(installed) = exe_dir.join("../lib/mural/mural-runtime").canonicalize() {
+                return Ok(installed);
+            }
+        }
     }
 
-    // 3. PATH
+    // 4. PATH
     if let Ok(out) = Command::new("which").arg("mural-runtime").output() {
         if out.status.success() {
             let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
@@ -239,7 +251,7 @@ pub(super) fn find_mural_runtime() -> Result<PathBuf> {
     }
 
     Err(anyhow!(
-        "mural-runtime not found. Set MURAL_RUNTIME_PATH or place it alongside the app binary."
+        "mural-runtime not found. Set MURAL_RUNTIME_PATH or install it in lib/mural or alongside the app binary."
     ))
 }
 
@@ -264,6 +276,20 @@ mod tests {
         let j = set_property_json("speed", &json!(1.5));
         let v: Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["value"], 1.5);
+    }
+
+    #[test]
+    fn test_find_mural_runtime_installed_layout() {
+        let root = std::env::temp_dir().join(format!("mural-runtime-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("bin/mural");
+        let runtime = root.join("lib/mural/mural-runtime");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(&runtime, "").unwrap();
+        assert_eq!(find_mural_runtime_from(Some(&exe)).unwrap(), runtime.canonicalize().unwrap());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

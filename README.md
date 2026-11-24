@@ -29,6 +29,37 @@ A live wallpaper manager for Linux using [linux-wallpaperengine](https://github.
 - 📟 **System Tray** - Quick access controls from tray icon
 - 💾 **SQLite Database** - Local library with metadata and collections
 
+## 📦 Install layout
+
+`just install` builds both binaries and installs to `~/.local` by default (use
+`just install PREFIX=/path` to override):
+
+- `bin/mural`
+- `lib/mural/mural-runtime`
+- `lib/mural/webext/libmuralwebext.so`
+- `share/applications/mural.desktop` and hicolor application icons
+
+The runtime resolves its web extension from `MURAL_WEBEXT_DIR`, then these
+installed paths, before falling back to its development build output. Remove
+these files with `just uninstall PREFIX=/path`.
+
+### Flatpak
+
+`packaging/flatpak/com.mural.app.yml` targets GNOME 47, whose Platform provides
+GTK3 WebKitGTK 4.1. Before an offline Flatpak build, run `just flatpak-sources`;
+it requires `flatpak-cargo-generator` and `flatpak-node-generator` to vendor
+Cargo and npm sources.
+
+The Flatpak uses `flatpak-spawn --host` for host integrations. Host binaries
+that cannot run directly in the sandbox are: `linux-wallpaperengine`, SteamCMD
+(via `steamcmd-rs`), `systemctl`, `pgrep`, `xrandr`, `mpv`, `setsid`, `xdotool`,
+`xprop`, `pactl`, `parec`, `ffmpeg`, `glslangValidator`, and `xdg-open`; `sh`
+and `which` only work for sandbox-visible programs. `gsettings` can use the
+runtime's schemas. The in-tree helper currently wraps the launch/control paths
+for linux-wallpaperengine (`setsid`), `systemctl`, `pgrep`, `xrandr`, and `mpv`;
+SteamCMD remains a `steamcmd-rs` integration and needs an upstream host-spawn
+adapter before downloads work inside Flatpak.
+
 ## 📋 Requirements
 
 ### Essential

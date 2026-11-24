@@ -30,6 +30,14 @@ fn main() -> Result<()> {
     env_logger::init();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--print-webext-dir") {
+        println!("{}", runtime::resolve_webext_dir()?.display());
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--monitor <index>] [--preview]\n       mural-runtime --print-webext-dir");
+        return Ok(());
+    }
     if args.len() < 2 || args[1].starts_with('-') {
         eprintln!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--monitor <index>]");
         std::process::exit(1);

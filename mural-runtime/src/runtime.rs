@@ -6,6 +6,90 @@ use anyhow::{bail, Context, Result};
 use glib::Priority;
 use gtk::prelude::*;
 use std::path::{Path, PathBuf};
+
+const WEBEXT_LIBRARY: &str = "libmuralwebext.so";
+
+/// Resolve the web-extension directory for both installed and development builds.
+/// Installed layouts intentionally take precedence over the build output so a
+/// relocated application does not retain a stale absolute `OUT_DIR` path.
+pub(crate) fn resolve_webext_dir_for(
+    exe: Option<&Path>,
+    env_dir: Option<PathBuf>,
+    compiled_dir: &Path,
+) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = env_dir {
+        candidates.push(("MURAL_WEBEXT_DIR", dir));
+    }
+    if let Some(exe) = exe {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(("installed lib", exe_dir.join("../lib/mural/webext")));
+            candidates.push(("installed sibling", exe_dir.join("webext")));
+        }
+    }
+    candidates.push(("build output", compiled_dir.to_path_buf()));
+
+    for (source, dir) in &candidates {
+        if dir.join(WEBEXT_LIBRARY).is_file() {
+            log::info!("[runtime] using web-extension dir ({source}): {}", dir.display());
+            return Ok(dir.clone());
+        }
+    }
+
+    let searched = candidates
+        .iter()
+        .map(|(_, dir)| dir.join(WEBEXT_LIBRARY).display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    bail!("WebKit web extension `{WEBEXT_LIBRARY}` was not found. Searched: {searched}")
+}
+
+pub(crate) fn resolve_webext_dir() -> Result<PathBuf> {
+    resolve_webext_dir_for(
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("MURAL_WEBEXT_DIR").map(PathBuf::from),
+        Path::new(env!("MURAL_WEBEXT_DIR")),
+    )
+}
+
+#[cfg(test)]
+mod webext_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mural-runtime-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolves_installed_lib_layout_before_build_output() {
+        let root = temp_dir("webext");
+        let exe = root.join("bin/mural-runtime");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let installed = root.join("lib/mural/webext");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join(WEBEXT_LIBRARY), "").unwrap();
+        let fallback = root.join("out");
+        std::fs::create_dir_all(&fallback).unwrap();
+        std::fs::write(fallback.join(WEBEXT_LIBRARY), "").unwrap();
+        assert_eq!(resolve_webext_dir_for(Some(&exe), None, &fallback).unwrap(), installed);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn environment_override_wins_and_missing_dirs_error() {
+        let root = temp_dir("webext-env");
+        let env_dir = root.join("override");
+        std::fs::create_dir_all(&env_dir).unwrap();
+        std::fs::write(env_dir.join(WEBEXT_LIBRARY), "").unwrap();
+        assert_eq!(resolve_webext_dir_for(None, Some(env_dir.clone()), &root).unwrap(), env_dir);
+        assert!(resolve_webext_dir_for(None, None, &root.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
 use webkit2gtk::WebView;
 use webkit2gtk::WebViewExt;
 
@@ -256,11 +340,9 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     // context.
     {
         use webkit2gtk::WebContextExt;
-        let webext_dir = std::env::var("MURAL_WEBEXT_DIR")
-            .unwrap_or_else(|_| env!("MURAL_WEBEXT_DIR").to_string());
+        let webext_dir = resolve_webext_dir()?;
         if let Some(ctx) = webkit2gtk::WebContext::default() {
             ctx.set_web_extensions_directory(&webext_dir);
-            log::info!("[runtime] web-extension dir: {webext_dir}");
         } else {
             log::error!("[runtime] no default WebContext; audio/media injection will not work");
         }

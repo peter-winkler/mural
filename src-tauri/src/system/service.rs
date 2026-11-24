@@ -3,6 +3,7 @@ use directories::BaseDirs;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use crate::system::host_command;
 
 const SERVICE_NAME: &str = "linux-wallpaperengine";
 
@@ -254,7 +255,7 @@ WantedBy=default.target
 
     /// Enable the service (auto-start on login)
     pub fn enable_service() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "enable", &format!("{}.service", SERVICE_NAME)])
             .output()
             .context("Failed to enable service")?;
@@ -270,7 +271,7 @@ WantedBy=default.target
 
     /// Disable the service
     pub fn disable_service() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "disable", &format!("{}.service", SERVICE_NAME)])
             .output()
             .context("Failed to disable service")?;
@@ -286,7 +287,7 @@ WantedBy=default.target
 
     /// Start the service
     pub fn start_service() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "start", &format!("{}.service", SERVICE_NAME)])
             .output()
             .context("Failed to start service")?;
@@ -302,7 +303,7 @@ WantedBy=default.target
 
     /// Stop the service
     pub fn stop_service() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "stop", &format!("{}.service", SERVICE_NAME)])
             .output()
             .context("Failed to stop service")?;
@@ -319,7 +320,7 @@ WantedBy=default.target
     /// Restart the service (used when wallpaper changes)
     #[allow(dead_code)]
     pub fn restart_service() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "restart", &format!("{}.service", SERVICE_NAME)])
             .output()
             .context("Failed to restart service")?;
@@ -335,7 +336,7 @@ WantedBy=default.target
 
     /// Reload systemd daemon
     fn reload_daemon() -> Result<()> {
-        let output = Command::new("systemctl")
+        let output = host_command::command("systemctl")
             .args(&["--user", "daemon-reload"])
             .output()
             .context("Failed to reload systemd daemon")?;
@@ -350,7 +351,7 @@ WantedBy=default.target
 
     /// Check if service is enabled
     pub fn is_service_enabled() -> bool {
-        Command::new("systemctl")
+        host_command::command("systemctl")
             .args(&["--user", "is-enabled", &format!("{}.service", SERVICE_NAME)])
             .output()
             .map(|output| output.status.success())
@@ -359,7 +360,7 @@ WantedBy=default.target
 
     /// Check if service is running
     pub fn is_service_running() -> bool {
-        Command::new("systemctl")
+        host_command::command("systemctl")
             .args(&["--user", "is-active", &format!("{}.service", SERVICE_NAME)])
             .output()
             .map(|output| output.status.success())

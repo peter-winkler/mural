@@ -13,6 +13,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use super::manifest::{MuralManifest, VideoFit};
+use crate::system::host_command;
 
 // ── Public API ────────────────────────────────────────────────────────────────
 

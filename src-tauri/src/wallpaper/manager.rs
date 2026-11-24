@@ -16,7 +16,7 @@ use super::manifest::{is_mural_wallpaper, MuralManifest, WallpaperType};
 use super::mpv::MpvProcess;
 use super::native_runtime::NativeRuntimeClient;
 use super::{scene_harness, shader_harness};
-use crate::system::SystemService;
+use crate::system::{host_command, SystemService};
 
 /// Which renderer should handle a given wallpaper directory.
 #[derive(Debug, Clone, PartialEq)]
@@ -400,7 +400,7 @@ impl WallpaperManager {
             .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
         let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
-        let mut cmd = Command::new("setsid");
+        let mut cmd = host_command::command("setsid");
         cmd.arg(&self.linux_wallpaperengine_path)
             .args(&args)
             .env("DISPLAY", display)
@@ -815,6 +815,7 @@ impl WallpaperManager {
     pub fn detect_running_wallpaper(&self) -> Result<Option<String>> {
         // Check for a running mural-runtime process first.
         // Command line: mural-runtime <wallpaper_dir> [--monitor N]
+        // mural-runtime is bundled with the app, so look in our own (sandbox) PID namespace.
         let mr_output = Command::new("pgrep").args(["-a", "mural-runtime"]).output();
         if let Ok(out) = mr_output {
             if out.status.success() {
@@ -857,7 +858,7 @@ impl WallpaperManager {
         }
 
         // Use pgrep to find linux-wallpaperengine processes
-        let output = Command::new("pgrep")
+        let output = host_command::command("pgrep")
             .arg("-a") // Show full command line
             .arg("linux-wallpaper")
             .output()
@@ -1105,7 +1106,7 @@ impl WallpaperManager {
         }
         args.push(video_path.to_string_lossy().to_string());
 
-        let mut child = Command::new("mpv")
+        let mut child = host_command::command("mpv")
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

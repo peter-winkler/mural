@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mural
+Comment=Live wallpaper manager
+Exec=mural
+Icon=mural
+Categories=Utility;Graphics;
+Terminal=false

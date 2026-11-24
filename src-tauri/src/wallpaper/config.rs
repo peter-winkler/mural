@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
+use crate::system::host_command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallpaperConfig {
@@ -170,7 +171,7 @@ impl WallpaperConfig {
     pub fn get_available_monitors() -> Vec<MonitorInfo> {
         let mut monitors = Vec::new();
 
-        if let Ok(output) = Command::new("xrandr").arg("--listmonitors").output() {
+        if let Ok(output) = host_command::command("xrandr").arg("--listmonitors").output() {
             if let Ok(stdout) = String::from_utf8(output.stdout) {
                 // Parse output format: " 0: +*DP-2 3440/800x1440/335+0+0  DP-2"
                 // The * indicates primary monitor

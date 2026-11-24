@@ -1,3 +1,4 @@
+pub mod host_command;
 pub mod service;
 pub mod theme;
 pub mod tray;

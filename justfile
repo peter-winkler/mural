@@ -18,11 +18,36 @@ dev-safe:
 dev-bridge:
     cd src-tauri && cargo run --no-default-features --features http-bridge
 
-# ── Build ──────────────────────────────────────────────────────────────────────
+# ── Build and install ─────────────────────────────────────────────────────────
 
-# Build production binary
+# Build the native runtime and app without creating a distro bundle.
 build:
-    npm run tauri build
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" cargo build --manifest-path mural-runtime/Cargo.toml --release
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" npx tauri build --no-bundle
+
+# Install ~/.local layout (override with `just install PREFIX=/path`).
+install PREFIX=(env_var("HOME") + "/.local"): build
+    install -d "{{PREFIX}}/bin" "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/share/applications" "{{PREFIX}}/share/icons/hicolor/32x32/apps" "{{PREFIX}}/share/icons/hicolor/128x128/apps" "{{PREFIX}}/share/icons/hicolor/256x256/apps"
+    install -m 755 "${CARGO_TARGET_DIR:-$PWD/target}/release/mural" "{{PREFIX}}/bin/mural"
+    install -m 755 "${CARGO_TARGET_DIR:-$PWD/target}/release/mural-runtime" "{{PREFIX}}/lib/mural/mural-runtime"
+    install -m 644 "$(env -u MURAL_WEBEXT_DIR "${CARGO_TARGET_DIR:-$PWD/target}/release/mural-runtime" --print-webext-dir)/libmuralwebext.so" "{{PREFIX}}/lib/mural/webext/libmuralwebext.so"
+    install -m 644 packaging/mural.desktop "{{PREFIX}}/share/applications/mural.desktop"
+    install -m 644 src-tauri/icons/32x32.png "{{PREFIX}}/share/icons/hicolor/32x32/apps/mural.png"
+    install -m 644 src-tauri/icons/128x128.png "{{PREFIX}}/share/icons/hicolor/128x128/apps/mural.png"
+    install -m 644 src-tauri/icons/icon.png "{{PREFIX}}/share/icons/hicolor/256x256/apps/mural.png"
+
+# Remove files installed by `just install`.
+uninstall PREFIX=(env_var("HOME") + "/.local"):
+    rm -f "{{PREFIX}}/bin/mural" "{{PREFIX}}/lib/mural/mural-runtime" "{{PREFIX}}/lib/mural/webext/libmuralwebext.so" "{{PREFIX}}/share/applications/mural.desktop"
+    rm -f "{{PREFIX}}/share/icons/hicolor/32x32/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/128x128/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/256x256/apps/mural.png"
+    rmdir --ignore-fail-on-non-empty "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/lib/mural" 2>/dev/null || true
+
+# Generate Flatpak Cargo and npm source manifests (requires the generator tools).
+flatpak-sources:
+    @command -v flatpak-cargo-generator >/dev/null || { echo "Install flatpak-cargo-generator to generate packaging/flatpak/cargo-sources.json" >&2; exit 1; }
+    @command -v flatpak-node-generator >/dev/null || { echo "Install flatpak-node-generator to generate packaging/flatpak/node-sources.json" >&2; exit 1; }
+    flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
+    flatpak-node-generator npm package-lock.json -o packaging/flatpak/node-sources.json
 
 # Build debug binary only (no bundling)
 build-debug:
@@ -58,8 +83,7 @@ test-filter name:
 # ── Preview tool ───────────────────────────────────────────────────────────────
 
 # Preview a wallpaper in the browser with live log streaming.
-# Usage: just preview <wallpaper_dir>
-# Example: just preview ~/.local/share/mural/created/群樱守望4k
+# Example: just preview ~/.local/share/mural/created/<name>
 preview wallpaper_dir:
     cd src-tauri && cargo run --bin preview -- {{ wallpaper_dir }}
 

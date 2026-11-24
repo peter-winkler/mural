@@ -1,0 +1,60 @@
+# STATUS: not yet built with flatpak-builder; see the Flatpak task in the release plan.
+app-id: com.mural.app
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node20
+command: mural
+finish-args:
+  - --share=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  - --talk-name=org.mpris.MediaPlayer2.*
+  - --talk-name=org.freedesktop.Flatpak
+  - --filesystem=~/.local/share/Steam:ro
+  - --filesystem=xdg-data/mural
+  - --filesystem=xdg-config/mural
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node20/bin
+  env:
+    # Both crates build into one target dir so the install steps find them.
+    CARGO_TARGET_DIR: /run/build/mural/target
+modules:
+  # gtk-layer-shell (GTK3) is not part of the GNOME runtime.
+  - name: gtk-layer-shell
+    buildsystem: meson
+    config-opts:
+      - -Dexamples=false
+      - -Ddocs=false
+      - -Dtests=false
+      - -Dintrospection=false
+      - -Dvapi=false
+    sources:
+      - type: git
+        url: https://github.com/wmww/gtk-layer-shell.git
+        tag: v0.9.0
+  - name: mural
+    buildsystem: simple
+    build-commands:
+      - npm ci --offline
+      - npm run build
+      - cargo build --manifest-path mural-runtime/Cargo.toml --release --offline
+      # custom-protocol makes the release app load its bundled frontend, not the dev server.
+      - cargo build --manifest-path src-tauri/Cargo.toml --release --offline --features tauri/custom-protocol
+      - install -D -m755 $CARGO_TARGET_DIR/release/mural /app/bin/mural
+      - install -D -m755 $CARGO_TARGET_DIR/release/mural-runtime /app/lib/mural/mural-runtime
+      - install -D -m644 "$($CARGO_TARGET_DIR/release/mural-runtime --print-webext-dir)/libmuralwebext.so" /app/lib/mural/webext/libmuralwebext.so
+      - install -D -m644 packaging/mural.desktop /app/share/applications/mural.desktop
+      - install -D -m644 src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/mural.png
+      - install -D -m644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/mural.png
+      - install -D -m644 src-tauri/icons/icon.png /app/share/icons/hicolor/256x256/apps/mural.png
+    sources:
+      # Run `just flatpak-sources` before a network-isolated build. The
+      # generated Cargo/npm source manifests are intentionally not committed
+      # because their generator output is tool-version specific.
+      - type: dir
+        path: ../..
