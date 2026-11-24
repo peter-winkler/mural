@@ -40,9 +40,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--output <connector>] [--monitor <index>] [--preview]
-       mural-runtime --list-outputs
-       mural-runtime --print-webext-dir");
+        println!("Usage: mural-runtime <wallpaper_dir> [--socket <path>] [--output <connector>] [--monitor <index>] [--preview]\n       mural-runtime --list-outputs\n       mural-runtime --print-webext-dir");
         return Ok(());
     }
     if args.len() < 2 || args[1].starts_with('-') {

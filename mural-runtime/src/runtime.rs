@@ -31,8 +31,9 @@ pub(crate) fn resolve_webext_dir_for(
 
     for (source, dir) in &candidates {
         if dir.join(WEBEXT_LIBRARY).is_file() {
+            let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
             log::info!("[runtime] using web-extension dir ({source}): {}", dir.display());
-            return Ok(dir.clone());
+            return Ok(dir);
         }
     }
 
@@ -75,7 +76,7 @@ mod webext_tests {
         let fallback = root.join("out");
         std::fs::create_dir_all(&fallback).unwrap();
         std::fs::write(fallback.join(WEBEXT_LIBRARY), "").unwrap();
-        assert_eq!(resolve_webext_dir_for(Some(&exe), None, &fallback).unwrap(), installed);
+        assert_eq!(resolve_webext_dir_for(Some(&exe), None, &fallback).unwrap(), installed.canonicalize().unwrap());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -85,7 +86,7 @@ mod webext_tests {
         let env_dir = root.join("override");
         std::fs::create_dir_all(&env_dir).unwrap();
         std::fs::write(env_dir.join(WEBEXT_LIBRARY), "").unwrap();
-        assert_eq!(resolve_webext_dir_for(None, Some(env_dir.clone()), &root).unwrap(), env_dir);
+        assert_eq!(resolve_webext_dir_for(None, Some(env_dir.clone()), &root).unwrap(), env_dir.canonicalize().unwrap());
         assert!(resolve_webext_dir_for(None, None, &root.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -350,7 +351,7 @@ pub fn run(
         use webkit2gtk::WebContextExt;
         let webext_dir = resolve_webext_dir()?;
         if let Some(ctx) = webkit2gtk::WebContext::default() {
-            ctx.set_web_extensions_directory(&webext_dir);
+            ctx.set_web_extensions_directory(&webext_dir.to_string_lossy());
         } else {
             log::error!("[runtime] no default WebContext; audio/media injection will not work");
         }
