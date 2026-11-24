@@ -509,6 +509,16 @@ pub fn run(
         let webview_media = webview.clone();
         let media_ctl = controller.clone();
         let last_track = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        // A (re)loaded page has lost the full object (lyrics included), so treat
+        // the next tick as a track change and resend everything.
+        {
+            let last_track = last_track.clone();
+            webview.connect_load_changed(move |_, event| {
+                if event == webkit2gtk::LoadEvent::Finished {
+                    last_track.borrow_mut().clear();
+                }
+            });
+        }
         glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
             if media_ctl.is_paused() {
                 return glib::ControlFlow::Continue;
@@ -520,6 +530,11 @@ pub fn run(
             if track_changed {
                 *last_track.borrow_mut() = snap.track_id.clone();
             }
+            // Local album art (file://, used by Firefox/Chromium/Spotify) cannot be
+            // loaded from the confined mural-wp:// origin, so publish it through
+            // the scheme's dedicated art route instead.
+            let mut snap = snap;
+            snap.art_url = publish_local_art(&snap.art_url);
             // Fire-and-forget (see run_js): no JSCValue result on the UI process.
             run_js(&webview_media, &build_media_js(&snap, pos, idx, track_changed));
             glib::ControlFlow::Continue
@@ -610,6 +625,10 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
   }};
   if (!window.MuralAudio) {{
     window.MuralAudio = {{ enabled: false, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }};
+  }}
+  if (!window.MuralMedia) {{
+    window.MuralMedia = {{ playing: false, title: '', artist: '', album: '', artUrl: '', trackId: '',
+      position: 0, duration: 0, hasLyrics: false, lyrics: {{ lines: [], index: -1, current: '' }} }};
   }}
 }})();"#
     )
@@ -1093,6 +1112,16 @@ fn register_wallpaper_scheme(wallpaper_dir: &Path) -> Result<()> {
             fail(request, "missing path");
             return;
         };
+        if path.as_str() == ART_ROUTE {
+            match read_current_art() {
+                Some((bytes, mime)) => {
+                    let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+                    request.finish(&stream, -1, Some(mime));
+                }
+                None => fail(request, "no art"),
+            }
+            return;
+        }
         let Some(file) = confined_wallpaper_path(&root, path.as_str()) else {
             log::warn!("[webview] rejected wallpaper URI path: {path}");
             fail(request, "not found");
@@ -1107,6 +1136,75 @@ fn register_wallpaper_scheme(wallpaper_dir: &Path) -> Result<()> {
         request.finish(&stream, -1, Some(wallpaper_mime(&file)));
     });
     Ok(())
+}
+
+/// Scheme path that serves the current track's local album art, and nothing else.
+const ART_ROUTE: &str = "/__mural/art";
+const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The single local file currently exposed through `ART_ROUTE`.
+static CURRENT_ART: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Rewrite a `file://` art URL to the scheme's art route and remember the file.
+/// Other URLs (https, data) pass through untouched.
+fn publish_local_art(art_url: &str) -> String {
+    let Some(path) = art_url.strip_prefix("file://") else {
+        return art_url.to_string();
+    };
+    let path = decode_wallpaper_path(path)
+        .map(|p| Path::new("/").join(p))
+        .unwrap_or_default();
+    let mut cur = CURRENT_ART.lock().unwrap();
+    *cur = Some(path);
+    // A changing query string makes the page refetch when the track changes.
+    let mut h: u64 = 1469598103934665603;
+    for b in art_url.bytes() {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    format!("{WALLPAPER_SCHEME}://wallpaper{ART_ROUTE}?v={h:x}")
+}
+
+/// Read the published art file if it is a real image of reasonable size.
+/// Sniffing magic bytes (MPRIS art files often have no extension) means the
+/// route can never be used to read arbitrary non-image files.
+fn read_current_art() -> Option<(Vec<u8>, &'static str)> {
+    let path = CURRENT_ART.lock().unwrap().clone()?;
+    if std::fs::metadata(&path).ok()?.len() > MAX_ART_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let mime = sniff_image(&bytes)?;
+    Some((bytes, mime))
+}
+
+fn sniff_image(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if b.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::*;
+
+    #[test]
+    fn only_images_are_served_and_urls_are_rewritten() {
+        assert_eq!(sniff_image(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(sniff_image(b"ssh-rsa AAAA"), None);
+        assert_eq!(publish_local_art("https://x/y.jpg"), "https://x/y.jpg");
+        let u = publish_local_art("file:///tmp/cover%20art");
+        assert!(u.starts_with("mural-wp://wallpaper/__mural/art?v="));
+        assert_eq!(*CURRENT_ART.lock().unwrap(), Some(PathBuf::from("/tmp/cover art")));
+    }
 }
 
 #[cfg(test)]
