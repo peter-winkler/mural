@@ -19,6 +19,8 @@ use crate::settings::Settings;
 // (`kill -USR1 $(cat <socket>.pid)` to pause, `-USR2` to resume).
 const SIGUSR1: i32 = 10;
 const SIGUSR2: i32 = 12;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
 
 /// JavaScript installed into every loaded page that lets the runtime stop the
 /// `requestAnimationFrame` render loop while paused (so WebGL drawing — and
@@ -97,6 +99,12 @@ impl PauseController {
                 driver: None,
             })),
         }
+    }
+
+    /// True while any pause reason holds. Audio/media injection is skipped then:
+    /// the page is not rendering, so pushing data into it is wasted work.
+    fn is_paused(&self) -> bool {
+        !self.inner.borrow().reasons.is_empty()
     }
 
     /// Add or remove a pause reason, then reconcile the WebView.
@@ -273,9 +281,14 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
 
     // Create and configure the WebView.
     let webview = WebView::new();
-    setup_webview(&webview, monitor_index);
+    setup_webview(&webview, monitor_index, &entry_url);
+    install_web_bootstrap(&webview, &wallpaper_dir);
     webview.load_uri(&entry_url);
     window.add(&webview);
+
+    // The wallpaper is not a file viewer: refuse drops on the toplevel too, so a
+    // file or link dragged over the desktop is never accepted by the runtime.
+    window.drag_dest_unset();
 
     // Pause arbitration: install the render-control shim once each page finishes
     // loading, then reconcile any pause state that accumulated before load.
@@ -368,6 +381,7 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     let audio_handle = if audio_enabled {
         let (snapshot, handle) = crate::audio::start(None);
         let webview_audio = webview.clone();
+        let audio_ctl = controller.clone();
         let log_tick = std::rc::Rc::new(std::cell::Cell::new(0u32));
         glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
             let snap = snapshot.lock().unwrap().clone();
@@ -380,6 +394,9 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
                 );
             }
             log_tick.set(tick.wrapping_add(1));
+            if audio_ctl.is_paused() {
+                return glib::ControlFlow::Continue;
+            }
             // Fire-and-forget: no result callback (see run_js) so the UI process
             // never marshals a JSCValue and can't deadlock on the JSC heap.
             run_js(&webview_audio, &build_audio_js(&snap));
@@ -399,8 +416,12 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
     if media_enabled {
         let snapshot = crate::media::start();
         let webview_media = webview.clone();
+        let media_ctl = controller.clone();
         let last_track = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            if media_ctl.is_paused() {
+                return glib::ControlFlow::Continue;
+            }
             let snap = snapshot.lock().unwrap().clone();
             let pos = snap.current_position();
             let idx = snap.current_lyric_index(pos);
@@ -411,6 +432,18 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
             // Fire-and-forget (see run_js): no JSCValue result on the UI process.
             run_js(&webview_media, &build_media_js(&snap, pos, idx, track_changed));
             glib::ControlFlow::Continue
+        });
+    }
+
+    // SIGTERM/SIGINT (systemctl stop, the app's kill path, Ctrl-C) must run the
+    // same cleanup as an IPC stop: quit the main loop so the tail below stops
+    // audio capture and removes the socket and PID files. Without this, the
+    // default signal action exits immediately and leaves both files behind.
+    for sig in [SIGTERM, SIGINT] {
+        glib::unix_signal_add_local(sig, move || {
+            log::info!("[runtime] signal {sig}: shutting down");
+            gtk::main_quit();
+            glib::ControlFlow::Break
         });
     }
 
@@ -439,7 +472,84 @@ pub fn run(wallpaper_dir: PathBuf, socket_path: PathBuf, pid_path: PathBuf, moni
 
 // ── WebView setup ─────────────────────────────────────────────────────────────
 
-fn setup_webview(webview: &WebView, _monitor_index: u32) {
+/// Build the document-start bootstrap for `type: "web"` wallpapers.
+///
+/// Shader and scene wallpapers run inside generated harness pages that define
+/// `window.MuralConfig` / `window.MuralAudio` themselves. A web wallpaper is the
+/// author's own HTML loaded verbatim, so without this nothing defined the
+/// documented APIs: `MuralConfig` was undefined and `MuralAudio` only appeared
+/// if the page happened to create it, which silently killed audio reactivity.
+///
+/// Property values come from the `default` of each property in `mural.json`,
+/// which is where the app persists the user's current values.
+fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
+    let mut props = serde_json::Map::new();
+    if let Some(defs) = manifest.get("properties").and_then(|p| p.as_object()) {
+        for (name, def) in defs {
+            if let Some(v) = def.get("default") {
+                props.insert(name.clone(), v.clone());
+            }
+        }
+    }
+    let props_json = serde_json::Value::Object(props).to_string();
+    format!(
+        r#"(function () {{
+  if (window.__muralBootstrapped) return;
+  window.__muralBootstrapped = true;
+  var props = {props_json};
+  var listeners = {{}};
+  window.MuralConfig = {{
+    properties: props,
+    onPropertyChange: function (name, cb) {{
+      (listeners[name] = listeners[name] || []).push(cb);
+      return function () {{
+        listeners[name] = (listeners[name] || []).filter(function (f) {{ return f !== cb; }});
+      }};
+    }}
+  }};
+  // Default hook: idempotent, no listeners. Pages may replace or wrap it.
+  var baseSet = function (name, value) {{ props[name] = value; }};
+  window.__muralSetProperty = baseSet;
+  window.__muralApplyProperty = function (name, value) {{
+    props[name] = value;
+    (listeners[name] || []).forEach(function (f) {{ try {{ f(value); }} catch (e) {{ console.error(e); }} }});
+    if (typeof window.__muralSetProperty === 'function' && window.__muralSetProperty !== baseSet) {{
+      window.__muralSetProperty(name, value);
+    }}
+  }};
+  if (!window.MuralAudio) {{
+    window.MuralAudio = {{ enabled: false, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }};
+  }}
+}})();"#
+    )
+}
+
+/// Register the web-wallpaper bootstrap as a document-start user script so it
+/// runs before any page script, on every (re)load. User scripts are installed
+/// by WebKit in the web process, so this does not touch the UI-process JSC heap.
+fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
+    use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime};
+    let Ok(text) = std::fs::read_to_string(wallpaper_dir.join("mural.json")) else { return };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    if manifest["type"].as_str().unwrap_or("web") != "web" {
+        return;
+    }
+    let Some(ucm) = webview.user_content_manager() else {
+        log::error!("[runtime] no UserContentManager; MuralConfig will be unavailable");
+        return;
+    };
+    let script = UserScript::new(
+        &build_web_bootstrap_js(&manifest),
+        UserContentInjectedFrames::TopFrame,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
+    log::info!("[runtime] installed web bootstrap (MuralConfig/MuralAudio)");
+}
+
+fn setup_webview(webview: &WebView, _monitor_index: u32, entry_url: &str) {
     use webkit2gtk::SettingsExt;
 
     // Allow file:// URLs to access local resources, and enable WebGL.
@@ -455,6 +565,51 @@ fn setup_webview(webview: &WebView, _monitor_index: u32) {
         log::error!("[webview] Load failed for '{}': {}", uri, err);
         false
     });
+
+    // ── Refuse dropped files and links ────────────────────────────────────────
+    //
+    // WebKitWebView installs itself as a GTK drag destination, so dropping a
+    // file or URL onto the desktop made the wallpaper navigate to it and
+    // "preview" it — replacing the wallpaper until reload. Two layers stop it:
+    //
+    // 1. Remove the widget's drag destination entirely, so the drop is never
+    //    accepted in the first place and falls through to the desktop.
+    // 2. Refuse any navigation away from the wallpaper entry URL as a backstop
+    //    (covers link clicks, window.open, and any drop path GTK still lets
+    //    through). In-page navigation to the same document stays allowed.
+    webview.drag_dest_unset();
+    webview.connect_drag_drop(|_, _, _, _, _| true); // handled: do nothing
+    webview.connect_drag_motion(|_, ctx, _, _, time| {
+        ctx.drag_status(gtk::gdk::DragAction::empty(), time);
+        true
+    });
+
+    let entry = entry_url.to_string();
+    webview.connect_decide_policy(move |_, decision, decision_type| {
+        use webkit2gtk::{
+            NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, URIRequestExt,
+        };
+        match decision_type {
+            PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
+                let uri = decision
+                    .clone()
+                    .downcast::<webkit2gtk::NavigationPolicyDecision>()
+                    .ok()
+                    .and_then(|d| d.navigation_action())
+                    .and_then(|a| a.request())
+                    .and_then(|r| r.uri())
+                    .map(|s| s.to_string());
+                let Some(uri) = uri else { return false };
+                if uri == entry || uri.starts_with(&format!("{entry}#")) {
+                    return false; // allow the wallpaper itself
+                }
+                log::warn!("[webview] blocked navigation to '{uri}' (drops/links are ignored)");
+                decision.ignore();
+                true
+            }
+            _ => false,
+        }
+    });
 }
 
 // ── IPC message dispatch ──────────────────────────────────────────────────────
@@ -466,9 +621,15 @@ fn handle_ipc(webview: &WebView, _window: &gtk::Window, controller: &PauseContro
         }
 
         IpcRequest::SetProperty { name, value } => {
+            // Web wallpapers get `__muralApplyProperty` from the bootstrap (updates
+            // MuralConfig, fires onPropertyChange listeners, then any page-defined
+            // `__muralSetProperty`). Shader/scene harnesses define their own
+            // `__muralSetProperty`, which already does all of that.
             let js = format!(
-                "if (typeof window.__muralSetProperty === 'function') \
-                 window.__muralSetProperty({}, {});",
+                "(function(n, v) {{ \
+                   if (typeof window.__muralApplyProperty === 'function') window.__muralApplyProperty(n, v); \
+                   else if (typeof window.__muralSetProperty === 'function') window.__muralSetProperty(n, v); \
+                 }})({}, {});",
                 serde_json::to_string(&name).unwrap(),
                 value
             );
@@ -489,7 +650,10 @@ fn handle_ipc(webview: &WebView, _window: &gtk::Window, controller: &PauseContro
                 .join(",");
 
             let js = format!(
-                "if (window.MuralAudio) {{ \
+                "if (!window.MuralAudio || !window.MuralAudio.bands) {{ \
+           window.MuralAudio = {{ enabled: true, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }}; \
+         }} \
+         {{ \
                    window.MuralAudio.enabled = true; \
                    window.MuralAudio.bass = {bass}; \
                    window.MuralAudio.mid = {mid}; \
@@ -573,7 +737,10 @@ fn read_power_state() -> (bool, Option<u32>) {
 fn build_audio_js(snap: &AudioSnapshot) -> String {
     let bands_js = snap.bands.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
     format!(
-        "if (window.MuralAudio) {{ \
+        "if (!window.MuralAudio || !window.MuralAudio.bands) {{ \
+           window.MuralAudio = {{ enabled: true, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }}; \
+         }} \
+         {{ \
            window.MuralAudio.enabled = true; \
            window.MuralAudio.bass = {bass}; \
            window.MuralAudio.mid = {mid}; \

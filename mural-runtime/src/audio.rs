@@ -55,14 +55,35 @@ pub fn start(device_name: Option<String>) -> (Arc<Mutex<AudioSnapshot>>, AudioHa
 
     let snap_clone = Arc::clone(&snapshot);
     std::thread::spawn(move || {
-        let source = match device_name.or_else(auto_select_monitor) {
-            Some(s) => s,
-            None => {
-                log::warn!("[audio] No monitor source found — audio reactivity disabled");
-                return;
+        // Supervisor: (re)start capture until asked to stop. parec can die (PipeWire
+        // restart, device unplugged) and the default sink can change (headphones
+        // plugged in); either way capture is restarted against a fresh source
+        // instead of leaving the wallpaper deaf until the next launch.
+        let follow_default = device_name.is_none();
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            let source = match device_name.clone().or_else(auto_select_monitor) {
+                Some(s) => s,
+                None => {
+                    log::warn!("[audio] No monitor source found — retrying");
+                    if wait_or_stop(&rx, std::time::Duration::from_secs(5)) {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            match run_parec_loop(&snap_clone, &rx, &source, follow_default) {
+                CaptureExit::Stopped => return,
+                CaptureExit::SourceChanged => backoff = std::time::Duration::from_secs(1),
+                CaptureExit::Died => {
+                    log::warn!("[audio] parec exited; restarting in {:?}", backoff);
+                    if wait_or_stop(&rx, backoff) {
+                        return;
+                    }
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+                }
             }
-        };
-        run_parec_loop(snap_clone, rx, &source);
+        }
     });
 
     (snapshot, AudioHandle { stop_tx: tx })
@@ -70,29 +91,97 @@ pub fn start(device_name: Option<String>) -> (Arc<Mutex<AudioSnapshot>>, AudioHa
 
 // ── Monitor source detection ──────────────────────────────────────────────────
 
+/// Pick the capture source: `MURAL_AUDIO_SOURCE` if set, else the monitor of the
+/// default sink (what the user actually hears), else the first monitor source.
+/// Taking the first monitor blindly picks virtual buses (mic mixes, taps) that
+/// carry no music, which silently kills audio reactivity.
 fn auto_select_monitor() -> Option<String> {
+    if let Ok(s) = std::env::var("MURAL_AUDIO_SOURCE") {
+        if !s.trim().is_empty() {
+            return Some(s.trim().to_string());
+        }
+    }
     let out = Command::new("pactl")
         .args(["list", "sources", "short"])
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let monitors: Vec<String> = listing
         .lines()
-        .filter(|l| l.contains(".monitor"))
         .filter_map(|l| l.split_whitespace().nth(1))
+        .filter(|n| n.ends_with(".monitor"))
         .map(|s| s.to_string())
-        .next()
+        .collect();
+    let default_monitor = Command::new("pactl")
+        .arg("get-default-sink")
+        .output()
+        .ok()
+        .map(|o| format!("{}.monitor", String::from_utf8_lossy(&o.stdout).trim()));
+    pick_monitor(&monitors, default_monitor.as_deref())
+}
+
+fn pick_monitor(monitors: &[String], default_monitor: Option<&str>) -> Option<String> {
+    if let Some(d) = default_monitor {
+        if monitors.iter().any(|m| m == d) {
+            return Some(d.to_string());
+        }
+    }
+    monitors.first().cloned()
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::pick_monitor;
+
+    #[test]
+    fn prefers_default_sink_monitor_over_first() {
+        let m = vec!["gaming_media.monitor".to_string(), "speakers.monitor".to_string()];
+        assert_eq!(pick_monitor(&m, Some("speakers.monitor")).as_deref(), Some("speakers.monitor"));
+    }
+
+    #[test]
+    fn falls_back_to_first_when_default_missing() {
+        let m = vec!["a.monitor".to_string()];
+        assert_eq!(pick_monitor(&m, Some("gone.monitor")).as_deref(), Some("a.monitor"));
+        assert_eq!(pick_monitor(&[], None), None);
+    }
 }
 
 // ── parec capture loop ────────────────────────────────────────────────────────
 
+enum CaptureExit {
+    Stopped,
+    Died,
+    SourceChanged,
+}
+
+/// Sleep up to `d`, returning true if a stop was requested meanwhile.
+fn wait_or_stop(stop_rx: &std::sync::mpsc::Receiver<()>, d: std::time::Duration) -> bool {
+    !matches!(
+        stop_rx.recv_timeout(d),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
 fn run_parec_loop(
-    snapshot: Arc<Mutex<AudioSnapshot>>,
-    stop_rx: std::sync::mpsc::Receiver<()>,
+    snapshot: &Arc<Mutex<AudioSnapshot>>,
+    stop_rx: &std::sync::mpsc::Receiver<()>,
     source: &str,
-) {
+    follow_default: bool,
+) -> CaptureExit {
+    use std::os::unix::process::CommandExt;
     log::info!("[audio] Capturing from: {}", source);
 
-    let mut child = match Command::new("parec")
+    let mut cmd = Command::new("parec");
+    // If the runtime is SIGKILLed, the kernel takes parec down with it instead of
+    // leaving an orphan capturing audio forever.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut child = match cmd
         .args([
             "--format=float32le",
             "--rate=48000",
@@ -108,7 +197,7 @@ fn run_parec_loop(
         Ok(c) => c,
         Err(e) => {
             log::error!("[audio] Failed to spawn parec: {}", e);
-            return;
+            return CaptureExit::Died;
         }
     };
 
@@ -117,7 +206,8 @@ fn run_parec_loop(
         None => {
             log::error!("[audio] parec stdout unavailable");
             let _ = child.kill();
-            return;
+            let _ = child.wait();
+            return CaptureExit::Died;
         }
     };
 
@@ -125,6 +215,8 @@ fn run_parec_loop(
 
     let sample_buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(FFT_SIZE * 4)));
     let buf_write = Arc::clone(&sample_buf);
+    let eof = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let eof_w = Arc::clone(&eof);
 
     // Dedicated reader thread pushes PCM samples into the ring buffer.
     std::thread::spawn(move || {
@@ -132,7 +224,10 @@ fn run_parec_loop(
         let mut raw = [0u8; CHUNK];
         loop {
             match stdout.read(&mut raw) {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => {
+                    eof_w.store(true, std::sync::atomic::Ordering::Relaxed);
+                    break;
+                }
                 Ok(n) => {
                     let samples: Vec<f32> = raw[..n]
                         .chunks_exact(4)
@@ -153,9 +248,22 @@ fn run_parec_loop(
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(FFT_SIZE);
 
-    loop {
+    let mut last_source_check = std::time::Instant::now();
+    let exit = loop {
         if stop_rx.try_recv().is_ok() {
-            break;
+            break CaptureExit::Stopped;
+        }
+        if eof.load(std::sync::atomic::Ordering::Relaxed) {
+            break CaptureExit::Died;
+        }
+        if follow_default && last_source_check.elapsed() >= std::time::Duration::from_secs(3) {
+            last_source_check = std::time::Instant::now();
+            if let Some(now) = auto_select_monitor() {
+                if now != source {
+                    log::info!("[audio] Default output changed: {} -> {}", source, now);
+                    break CaptureExit::SourceChanged;
+                }
+            }
         }
 
         // Analyse only the most recent window each tick. The previous code
@@ -184,11 +292,14 @@ fn run_parec_loop(
         }
 
         std::thread::sleep(std::time::Duration::from_millis(16));
-    }
+    };
+
 
     let _ = child.kill();
+    let _ = child.wait(); // reap: never leave a zombie parec behind
     *snapshot.lock().unwrap() = AudioSnapshot::default();
     log::info!("[audio] Capture stopped");
+    exit
 }
 
 // ── FFT analysis ─────────────────────────────────────────────────────────────

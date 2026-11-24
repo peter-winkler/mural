@@ -1213,6 +1213,7 @@ dependencies = [
  "glib",
  "gtk",
  "gtk-layer-shell",
+ "libc",
  "log",
  "rustfft",
  "serde",
