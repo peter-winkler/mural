@@ -14,3 +14,5 @@ bucket_name = "mural-wallpapers"
 
 [vars]
 ENVIRONMENT = "production"
+# Set PUBLISH_TOKENS with `wrangler secret put PUBLISH_TOKENS`.
+# Set PUBLISH_ORIGIN to the exact browser publisher origin if applicable.

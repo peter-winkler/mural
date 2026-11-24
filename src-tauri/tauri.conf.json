@@ -19,13 +19,15 @@
       }
     ],
     "security": {
-      "csp": null,
+      "csp": "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* https: data: blob:; media-src 'self' asset: http://asset.localhost http://127.0.0.1:* https: blob:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* ws://localhost:1420 https://api.steampowered.com https://steamcommunity.com; frame-src 'self' asset: http://asset.localhost http://127.0.0.1:*; font-src 'self' data:",
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "/home/**",
-          "/tmp/**",
-          "**"
+          "$DATA/mural/**",
+          "$HOME/.local/share/Steam/steamapps/workshop/**",
+          "$HOME/.steam/steam/steamapps/workshop/**",
+          "$HOME/.steam/steamcmd/steamapps/workshop/**",
+          "$APPCACHE/**"
         ]
       }
     },
