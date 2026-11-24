@@ -92,15 +92,15 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
 
 /// Build HTML `<video>` and `<img>` elements for media layers.
 ///
-/// Paths are resolved to absolute filesystem paths so that the harness works
-/// regardless of base URL (Tauri asset:// iframe or mural-runtime file://).
+/// Paths remain relative to the harness so they work in Tauri's asset:// iframe
+/// and the confined mural-wp:// wallpaper scheme.
 fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> String {
     let mut out = String::new();
     for layer in &manifest.layers {
         match layer.layer_type {
             LayerType::Video => {
                 let rel = layer.src.as_deref().unwrap_or("video.mp4");
-                let src = wallpaper_dir.join(rel).to_string_lossy().into_owned();
+                let src = rel.to_string();
                 let loop_attr  = if layer.loop_video { "loop" }  else { "" };
                 let muted_attr = if layer.muted      { "muted" } else { "" };
                 out.push_str(&format!(
@@ -112,7 +112,7 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
             }
             LayerType::Image => {
                 let rel = layer.src.as_deref().unwrap_or("image.png");
-                let src = wallpaper_dir.join(rel).to_string_lossy().into_owned();
+                let src = rel.to_string();
                 out.push_str(&format!(
                     "<img id=\"mural-img-{id}\" src=\"{src}\" style=\"display:none\" \
                      onerror=\"console.error('mural: failed to load image [{id}]:', this.src)\">\n",
@@ -124,7 +124,7 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
         // Channel static textures (iChannel1-3 for shader effect auxiliary files).
         for (ch, val) in &layer.inputs {
             if val.contains('.') {
-                let src = wallpaper_dir.join(val).to_string_lossy().into_owned();
+                let src = val.to_string();
                 out.push_str(&format!(
                     "<img id=\"mural-chan-{id}-{ch}\" src=\"{src}\" style=\"display:none\" \
                      onerror=\"console.error('mural: failed to load channel tex [{id}-ch{ch}]:', this.src)\">\n",
@@ -137,7 +137,7 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
         if layer.layer_type == LayerType::Particle {
             if let Some(ref cfg) = layer.particle_config {
                 if let Some(ref sprite) = cfg.sprite {
-                    let src = wallpaper_dir.join(sprite).to_string_lossy().into_owned();
+                    let src = sprite.to_string();
                     out.push_str(&format!(
                         "<img id=\"mural-sprite-{id}\" src=\"{src}\" style=\"display:none\" \
                          onerror=\"console.error('mural: failed to load particle sprite [{id}]:', this.src)\">\n",
@@ -162,7 +162,7 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
             LayerType::Video => {
                 // Video files are too large to inline; use absolute path.
                 let rel = layer.src.as_deref().unwrap_or("video.mp4");
-                let src = wallpaper_dir.join(rel).to_string_lossy().into_owned();
+                let src = rel.to_string();
                 let loop_attr  = if layer.loop_video { "loop" }  else { "" };
                 let muted_attr = if layer.muted      { "muted" } else { "" };
                 out.push_str(&format!(

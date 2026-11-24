@@ -218,7 +218,7 @@
     artPendingUrl = url;
     var img = new Image();
     // Remote artwork (Spotify CDN etc.) must be fetched CORS-clean to be
-    // texture-uploadable; local file:// art is same-origin under the runtime's
+    // texture-uploadable; wallpaper art is same-origin under the runtime's mural-wp://
     // universal-file-access and needs no crossOrigin hint.
     if (/^https?:/i.test(url)) img.crossOrigin = "anonymous";
     img.onload = function () {

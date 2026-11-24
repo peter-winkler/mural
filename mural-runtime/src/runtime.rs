@@ -314,6 +314,7 @@ pub fn run(
     log::info!("[runtime] Loading: {}", entry_url);
 
     gtk::init().context("Failed to initialize GTK")?;
+    register_wallpaper_scheme(&wallpaper_dir)?;
 
     // Channel for IPC thread → GTK main thread communication.
     #[allow(deprecated)]
@@ -641,12 +642,13 @@ fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
 fn setup_webview(webview: &WebView, _monitor_index: u32, entry_url: &str) {
     use webkit2gtk::SettingsExt;
 
-    // Allow file:// URLs to access local resources, and enable WebGL.
+    // Wallpaper content is untrusted. It is served by mural-wp://, whose handler
+    // canonicalizes every requested path under this wallpaper's directory.
     let settings = WebViewExt::settings(webview).unwrap_or_else(webkit2gtk::Settings::new);
     settings.set_enable_javascript(true);
     settings.set_enable_webgl(true);
-    settings.set_allow_file_access_from_file_urls(true);
-    settings.set_allow_universal_access_from_file_urls(true);
+    settings.set_allow_file_access_from_file_urls(false);
+    settings.set_allow_universal_access_from_file_urls(false);
     webview.set_settings(&settings);
 
     // Log load failures.
@@ -954,7 +956,7 @@ fn run_js(webview: &WebView, script: &str) {
 
 // ── Entry URL resolution ──────────────────────────────────────────────────────
 
-/// Determine the file:// URL to load in the WebView from the wallpaper directory.
+/// Determine the mural-wp:// URL to load in the WebView from the wallpaper directory.
 ///
 /// - `type: "shader"` → load pre-generated `__mural_harness.html`
 /// - `type: "web"`    → load the `entry` field from mural.json
@@ -1013,5 +1015,131 @@ fn resolve_entry_url(wallpaper_dir: &Path) -> Result<String> {
         }
     };
 
-    Ok(format!("file://{}", entry_path.display()))
+    let relative = entry_path
+        .strip_prefix(wallpaper_dir)
+        .context("wallpaper entry escaped its directory")?;
+    Ok(wallpaper_uri(relative))
+}
+
+const WALLPAPER_SCHEME: &str = "mural-wp";
+
+fn wallpaper_uri(relative: &Path) -> String {
+    // Entries originate in mural.json and may contain spaces. Percent-encode
+    // conservatively; the scheme request handler decodes this exact subset.
+    let path = relative.to_string_lossy().replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+    format!("{WALLPAPER_SCHEME}://wallpaper/{path}")
+}
+
+fn decode_wallpaper_path(path: &str) -> Option<PathBuf> {
+    let mut bytes = Vec::with_capacity(path.len());
+    let input = path.trim_start_matches('/').as_bytes();
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'%' && i + 3 <= input.len() {
+            let hex = std::str::from_utf8(&input[i + 1..i + 3]).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            bytes.push(input[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let path = PathBuf::from(text);
+    (!path.is_absolute() && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))).then_some(path)
+}
+
+fn confined_wallpaper_path(root: &Path, request_path: &str) -> Option<PathBuf> {
+    let relative = decode_wallpaper_path(request_path)?;
+    if let Some(candidate) = root.join(&relative).canonicalize().ok().filter(|c| c.starts_with(root)) {
+        return Some(candidate);
+    }
+    // Harnesses generated before mural-wp:// embed absolute paths, which arrive
+    // as `/home/.../wallpaper/x.png`. Accept them only if they still resolve
+    // inside this wallpaper, so old harnesses keep working until regenerated.
+    let candidate = Path::new("/").join(&relative).canonicalize().ok()?;
+    candidate.starts_with(root).then_some(candidate)
+}
+
+fn wallpaper_mime(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html", "css" => "text/css", "js" | "mjs" => "text/javascript",
+        "json" => "application/json", "wasm" => "application/wasm", "glsl" | "frag" | "vert" => "text/plain",
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp",
+        "mp4" => "video/mp4", "webm" => "video/webm", "mp3" => "audio/mpeg", "ogg" => "audio/ogg",
+        "woff2" => "font/woff2", _ => "application/octet-stream",
+    }
+}
+
+/// Register a per-runtime, same-origin scheme before creating the WebView.
+/// Canonicalization rejects traversal and symlinks that escape the wallpaper.
+fn register_wallpaper_scheme(wallpaper_dir: &Path) -> Result<()> {
+    use webkit2gtk::{SecurityManagerExt, URISchemeRequestExt, WebContextExt};
+
+    let root = wallpaper_dir.canonicalize()
+        .with_context(|| format!("Failed to canonicalize wallpaper directory '{}'", wallpaper_dir.display()))?;
+    let context = webkit2gtk::WebContext::default().context("No default WebContext")?;
+    let security = context.security_manager().context("No WebKit security manager")?;
+    security.register_uri_scheme_as_secure(WALLPAPER_SCHEME);
+    security.register_uri_scheme_as_cors_enabled(WALLPAPER_SCHEME);
+    context.register_uri_scheme(WALLPAPER_SCHEME, move |request| {
+        // Every request must be finished, or the page waits on it forever.
+        let fail = |request: &webkit2gtk::URISchemeRequest, msg: &str| {
+            let mut err = glib::Error::new(gtk::gio::IOErrorEnum::NotFound, msg);
+            request.finish_error(&mut err);
+        };
+        let Some(path) = request.path() else {
+            fail(request, "missing path");
+            return;
+        };
+        let Some(file) = confined_wallpaper_path(&root, path.as_str()) else {
+            log::warn!("[webview] rejected wallpaper URI path: {path}");
+            fail(request, "not found");
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&file) else {
+            log::warn!("[webview] failed to read wallpaper resource: {}", file.display());
+            fail(request, "unreadable");
+            return;
+        };
+        let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+        request.finish(&stream, -1, Some(wallpaper_mime(&file)));
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod wallpaper_scheme_tests {
+    use super::*;
+
+    #[test]
+    fn confines_paths_and_rejects_symlink_escapes() {
+        let root = std::env::temp_dir().join(format!("mural-scheme-{}", std::process::id()));
+        let outside = root.with_extension("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ok.html"), "ok").unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+        assert_eq!(confined_wallpaper_path(&root, "/ok.html"), Some(root.join("ok.html").canonicalize().unwrap()));
+        assert!(confined_wallpaper_path(&root, "/../outside").is_none());
+        // Legacy absolute paths: inside the root is allowed, outside is not.
+        let abs = root.join("ok.html").canonicalize().unwrap();
+        assert_eq!(confined_wallpaper_path(&root, abs.to_str().unwrap()), Some(abs.clone()));
+        assert!(confined_wallpaper_path(&root, outside.to_str().unwrap()).is_none());
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+            assert!(confined_wallpaper_path(&root, "/escape").is_none());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn decodes_trailing_escape_and_round_trips() {
+        assert_eq!(decode_wallpaper_path("/a%20b.html"), Some(PathBuf::from("a b.html")));
+        assert_eq!(decode_wallpaper_path("/x%23"), Some(PathBuf::from("x#")));
+        let uri = wallpaper_uri(Path::new("dir/my file#1.html"));
+        let path = uri.strip_prefix("mural-wp://wallpaper").unwrap();
+        assert_eq!(decode_wallpaper_path(path), Some(PathBuf::from("dir/my file#1.html")));
+        assert!(decode_wallpaper_path("/../etc/passwd").is_none());
+    }
 }
