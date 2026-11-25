@@ -94,6 +94,11 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   textures: 32/40 match, mean scene similarity 0.85. What remains in scenes
   is mostly SceneScript (e.g. time-of-day driven shader values).
 
+- SceneScript shader values (2feed79): mean scene similarity 0.85. Scenes
+  driven by the time of day (`engine.timeOfDay`) only compare fairly against
+  a Wallpaper Engine capture taken in the same part of the day; re-run the
+  wallpiper pass when in doubt (the capture time is the PNG's mtime).
+
 ## Bisecting one wallpaper
 
 `we_bisect.py` finds the layer (or effect) where a conversion stops matching:
