@@ -70,6 +70,7 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         preview: preview_name,
         audio: false,
         audio_gain: None,
+        scene_size: None,
         media: false,
         properties,
         loop_video: true,

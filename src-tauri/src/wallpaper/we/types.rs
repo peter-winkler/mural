@@ -118,6 +118,9 @@ pub struct WeObject {
     pub scale: serde_json::Value,
     #[serde(default)]
     pub angles: serde_json::Value,
+    /// Pixel size of an image object ("w h"); drawn `size × scale` large.
+    #[serde(default)]
+    pub size: serde_json::Value,
     pub effects: Option<Vec<WeEffect>>,
     pub text: Option<serde_json::Value>,
     pub particle: Option<serde_json::Value>,

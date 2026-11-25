@@ -158,6 +158,7 @@ mod tests {
             preview: None,
             audio: false,
             audio_gain: None,
+            scene_size: None,
             media: false,
             properties: HashMap::new(),
             loop_video: true,

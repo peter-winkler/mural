@@ -32,6 +32,15 @@
 
   // Custom vertex shader sources keyed by layer ID (overrides VERT_XFORM per layer)
   var VERTEX_SOURCES = {{VERTEX_SOURCES_JSON}};
+  // Authored scene size [w, h] (converted WE scenes), or null. Layers are laid
+  // out in scene coordinates stretched to the screen; the final blit crops so
+  // the scene covers the screen at its own aspect, as Wallpaper Engine does.
+  var SCENE_SIZE = {{SCENE_SIZE_JSON}};
+  function sceneUvScale(w, h) {
+    if (!SCENE_SIZE || !SCENE_SIZE[0] || !SCENE_SIZE[1] || !w || !h) return [1, 1];
+    var r = (w / h) / (SCENE_SIZE[0] / SCENE_SIZE[1]);
+    return r > 1 ? [1, 1 / r] : [r, 1];
+  }
 
   // Property metadata: "layerId.key" -> { name: "uName", type: "float"|"vec3"|"int", options?: [...] }
   var PROP_META = {{PROPERTY_UNIFORM_MAP}};
@@ -181,9 +190,10 @@
     "#version 300 es",
     "precision mediump float;",
     "uniform sampler2D uTex;",
+    "uniform vec2 uUvScale;",  // scene-aspect cover crop (1,1 = none)
     "in vec2 vUv;",
     "out vec4 fragColor;",
-    "void main(){vec4 c=texture(uTex,vUv);fragColor=vec4(c.rgb,1.0);}"
+    "void main(){vec4 c=texture(uTex,(vUv-0.5)*uUvScale+0.5);fragColor=vec4(c.rgb,1.0);}"
   ].join("\n");
 
   // Solid color layer
@@ -370,7 +380,7 @@
   // ── Fixed programs ───────────────────────────────────────────────────────────
 
   var compProg  = makeFixed(FRAG_COMP,  ["uBase","uLayer","uMask","uOpacity","uBlend","uHasMask"]);
-  var blitProg  = makeFixed(FRAG_BLIT,  ["uTex"]);
+  var blitProg  = makeFixed(FRAG_BLIT,  ["uTex","uUvScale"]);
   var colorProg = makeLayer(FRAG_COLOR, ["uColor"]);
   var texProg   = makeLayer(FRAG_TEX,   ["uTex","uSrcAspect","uCanAspect","uFitMode","uSprCols","uSprRows","uSprFrame"]);
 
@@ -1797,6 +1807,8 @@
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, readTex);
     gl.uniform1i(blitProg.uTex, 0);
+    var _uvs = sceneUvScale(W, H);
+    gl.uniform2f(blitProg.uUvScale, _uvs[0], _uvs[1]);
     drawQuad();
 
     _frameCount++;

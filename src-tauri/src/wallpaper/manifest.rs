@@ -96,7 +96,8 @@ pub struct LayerTransform {
     /// Scale relative to fullscreen.  [1.0, 1.0] = fullscreen, [0.5, 0.5] = quarter area.
     #[serde(default = "default_scale")]
     pub scale: [f64; 2],
-    /// Clockwise rotation in degrees.  Default: 0.
+    /// Rotation in degrees, counter-clockwise (as the scene harness applies it).
+    /// Default: 0.
     #[serde(default)]
     pub rotation: f64,
     /// Pivot point within the layer's own quad, [0, 1].  Default: [0.5, 0.5] (centre).
@@ -564,6 +565,11 @@ pub struct MuralManifest {
     /// `MuralAudio.raw` always carries the fixed-gain levels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_gain: Option<AudioGainMode>,
+    /// Authored size [w, h] of a scene's coordinate space (converted Wallpaper
+    /// Engine scenes). The scene covers the screen at this aspect ratio,
+    /// cropping the excess; absent = layers stretch to the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_size: Option<[f64; 2]>,
     /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
     /// uniforms): MPRIS metadata, album art, and synced lyrics.
     #[serde(default)]

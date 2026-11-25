@@ -26,9 +26,11 @@ pub fn parse_we_vec3(v: &serde_json::Value) -> Option<[f64; 3]> {
 
 /// Convert WE object transform to Mural normalised [0,1] transform.
 ///
-/// WE coordinate system: origin at TOP-LEFT (0,0), Y increases downward.
-/// `origin` values are absolute pixel positions on the canvas (e.g. the centre
-/// of a 1920×1080 canvas is "960.0 540.0 0.0").
+/// WE coordinate system: origin at BOTTOM-LEFT (0,0), Y increases upward
+/// (verified against Wallpaper Engine renders: an object at y = 0.72·height
+/// appears in the upper part of the screen). `origin` values are absolute pixel
+/// positions on the canvas (e.g. the centre of a 1920×1080 canvas is
+/// "960.0 540.0 0.0").
 ///
 /// Mural coordinate system: origin at BOTTOM-LEFT (0,0), Y increases upward.
 pub fn we_transform_to_mural(
@@ -42,17 +44,51 @@ pub fn we_transform_to_mural(
     let [sx, sy, _] = parse_we_vec3(scale).unwrap_or([1.0, 1.0, 1.0]);
     let [_, _, rz]  = parse_we_vec3(angles).unwrap_or([0.0, 0.0, 0.0]);
 
-    // Normalise pixel position to [0,1] and flip Y (WE top-left → Mural bottom-left).
+    // Normalise pixel position to [0,1]; both systems are y-up.
     let nx = ox / canvas_w;
-    let ny = 1.0 - (oy / canvas_h);
+    let ny = oy / canvas_h;
 
-    // WE Z-angle: positive = counter-clockwise. Mural: positive = clockwise.
+    // WE stores the Z angle in radians, counter-clockwise positive (y-up).
+    // Mural's rotation is in degrees and the harness applies it the same way
+    // (a standard rotation matrix in y-up clip space).
     LayerTransform {
         origin:   [nx, ny],
         scale:    [sx.max(0.0001), sy.max(0.0001)],
-        rotation: -rz,
+        rotation: rz.to_degrees(),
         anchor:   [0.5, 0.5],
     }
+}
+
+/// Parse a WE `size` ("w h", or an array of two numbers) in scene pixels.
+pub fn parse_we_size(v: &serde_json::Value) -> Option<[f64; 2]> {
+    let v = v.get("value").unwrap_or(v); // property-bound form
+    let parts: Vec<f64> = match v {
+        serde_json::Value::String(s) => s.split_whitespace().filter_map(|p| p.parse().ok()).collect(),
+        serde_json::Value::Array(a) => a.iter().filter_map(|x| x.as_f64()).collect(),
+        _ => return None,
+    };
+    (parts.len() >= 2 && parts[0] > 0.0 && parts[1] > 0.0).then(|| [parts[0], parts[1]])
+}
+
+/// Like [`we_transform_to_mural`], but for an object with a pixel `size`.
+/// WE draws such an object `size × scale` pixels large; Mural's `scale` is
+/// relative to the full canvas, so it becomes `size × scale / canvas`.
+/// Returns `None` when the object has no usable size.
+pub fn we_sized_transform(
+    origin: &serde_json::Value,
+    scale: &serde_json::Value,
+    angles: &serde_json::Value,
+    size: &serde_json::Value,
+    canvas_w: f64,
+    canvas_h: f64,
+) -> Option<LayerTransform> {
+    let [w, h] = parse_we_size(size)?;
+    let mut t = we_transform_to_mural(origin, scale, angles, canvas_w, canvas_h);
+    t.scale = [
+        (t.scale[0] * w / canvas_w).max(0.0001),
+        (t.scale[1] * h / canvas_h).max(0.0001),
+    ];
+    Some(t)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -92,16 +128,16 @@ mod tests {
 
     #[test]
     fn test_we_transform_offset() {
-        // Object at x=480, y=0 (top-left area) on 1920×1080 canvas
+        // Object at x=480, y=0 (bottom edge) on 1920×1080 canvas
         let t = we_transform_to_mural(
             &serde_json::json!("480.0 0.0 0.0"),
             &serde_json::Value::Null,
             &serde_json::Value::Null,
             1920.0, 1080.0,
         );
-        // nx = 480/1920 = 0.25, ny = 1 - 0/1080 = 1.0 (top of Mural canvas)
+        // nx = 480/1920 = 0.25, ny = 0/1080 = 0.0 (bottom of the Mural canvas)
         assert!((t.origin[0] - 0.25).abs() < 1e-9);
-        assert!((t.origin[1] - 1.0).abs() < 1e-9);
+        assert!(t.origin[1].abs() < 1e-9);
     }
 
     #[test]
@@ -109,10 +145,22 @@ mod tests {
         let t = we_transform_to_mural(
             &serde_json::Value::Null,
             &serde_json::Value::Null,
-            &serde_json::json!("0.0 0.0 45.0"),
+            &serde_json::json!("0.0 0.0 0.78539816"),
             1920.0, 1080.0,
         );
-        // WE Z-angle +45° → Mural -45° (sign flip)
-        assert!((t.rotation - (-45.0)).abs() < 1e-9);
+        // WE Z angle is radians: π/4 → 45° (same direction)
+        assert!((t.rotation - 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sized_transform_scales_relative_to_canvas() {
+        let v = |s: &str| serde_json::Value::String(s.into());
+        let t = we_sized_transform(&v("960 540 0"), &v("2 1 1"), &serde_json::Value::Null,
+            &v("4.0 4.0"), 1920.0, 1080.0).unwrap();
+        assert!((t.scale[0] - 8.0 / 1920.0).abs() < 1e-12 && (t.scale[1] - 4.0 / 1080.0).abs() < 1e-12);
+        let full = we_sized_transform(&v("960 540 0"), &v("1 1 1"), &serde_json::Value::Null,
+            &v("1920 1080"), 1920.0, 1080.0).unwrap();
+        assert!((full.scale[0] - 1.0).abs() < 1e-12 && (full.scale[1] - 1.0).abs() < 1e-12);
+        assert!(parse_we_size(&serde_json::Value::Null).is_none());
     }
 }

@@ -87,6 +87,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
         match obj_type {
             WeObjectType::Image => {
+                let mut image_layer_idx: Option<usize> = None;
                 // Warn if this object's visibility is property-driven.
                 check_prop_visibility(&obj.visible, &obj_name, &mut warnings);
 
@@ -101,13 +102,20 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                         &mut warnings,
                     ) {
                         Ok(Some(src_name)) => {
-                            let transform = we_transform_to_mural(
+                            // With a pixel size, the texture is stretched into a
+                            // size×scale box (not fit to the canvas).
+                            let sized = super::transform::we_sized_transform(
+                                &obj.origin, &obj.scale, &obj.angles, &obj.size,
+                                canvas_w, canvas_h,
+                            );
+                            let fit = if sized.is_some() { VideoFit::Stretch } else { VideoFit::Cover };
+                            let transform = sized.unwrap_or_else(|| we_transform_to_mural(
                                 &obj.origin,
                                 &obj.scale,
                                 &obj.angles,
                                 canvas_w,
                                 canvas_h,
-                            );
+                            ));
                             let layer = LayerDef {
                                 id: layer_id.clone(),
                                 name: obj_name.clone(),
@@ -118,7 +126,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 blend_mode: BlendMode::Normal,
                                 properties: HashMap::new(),
                                 loop_video: true,
-                                fit: VideoFit::Cover,
+                                fit,
                                 muted: false,
                                 color: None,
                                 transform,
@@ -133,6 +141,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 passes: vec![],
                             };
                             obj_layer_ids.push(layer_id.clone());
+                            image_layer_idx = Some(layers.len());
                             layers.push(layer);
                         }
                         Ok(None) => {
@@ -155,6 +164,11 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 if let Some(effects) = &obj.effects {
                     let mut prev_layer_id = layer_id.clone();
                     for effect in effects {
+                        // Hidden effects (`"visible": false`, or a property
+                        // whose default is off) are not applied by WE.
+                        if !we_visible(&effect.visible) {
+                            continue;
+                        }
                         if let Some(effect_file) = &effect.file {
                             let eff_fallback = {
                                 let p = Path::new(effect_file.as_str());
@@ -239,6 +253,16 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 layers.push(eff_layer);
                             }
                         }
+                    }
+                }
+                // Effects run in the object's own texture space (as in WE): the
+                // image and intermediate effects stay full-canvas so masks line
+                // up, and the object's placement moves to the last effect.
+                if let Some(img) = image_layer_idx {
+                    let last = layers.len() - 1;
+                    if last > img {
+                        let placed = std::mem::take(&mut layers[img].transform);
+                        layers[last].transform = placed;
                     }
                 }
             }
@@ -338,6 +362,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         preview: preview_name,
         audio: false,
         audio_gain: None,
+        scene_size: Some([canvas_w, canvas_h]),
         media: false,
         properties,
         loop_video: true,
@@ -954,6 +979,7 @@ mod tests {
             origin: serde_json::json!("960.0 540.0 0.0"),
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
+            size: serde_json::Value::Null,
             effects: None,
             text: Some(text_val),
             particle: None,
@@ -1083,6 +1109,7 @@ mod tests {
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
+            size: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: None,
@@ -1103,6 +1130,7 @@ mod tests {
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
+            size: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: None,
@@ -1123,6 +1151,7 @@ mod tests {
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
+            size: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: Some(serde_json::json!({})),

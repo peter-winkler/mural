@@ -263,6 +263,8 @@ export interface MuralManifest {
   audio: boolean;
   /** MuralAudio scaling: 'auto' (default, volume-independent) or 'fixed'. */
   audio_gain?: AudioGainMode;
+  /** Authored scene size [w, h]; the scene covers the screen at this aspect (converted WE scenes). */
+  scene_size?: [number, number];
   /** Opt into now-playing media injection (window.MuralMedia + iMedia* uniforms). */
   media?: boolean;
   properties: PropertyMap;

@@ -42,7 +42,8 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{SHADER_SOURCES_JSON}}",  &shader_sources)
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
-        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources);
+        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources)
+        .replace("{{SCENE_SIZE_JSON}}",      &scene_size_json(manifest));
 
     Ok(html)
 }
@@ -69,6 +70,13 @@ pub fn prepare_scene_wallpaper(manifest: &MuralManifest, wallpaper_dir: &Path) -
 ///
 /// Use this for embedded preview (`srcdoc` iframe) — no network requests needed.
 /// Video layers still reference the absolute path (too large to inline).
+fn scene_size_json(manifest: &MuralManifest) -> String {
+    manifest
+        .scene_size
+        .map(|[w, h]| format!("[{w}, {h}]"))
+        .unwrap_or_else(|| "null".into())
+}
+
 pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
     let media_elements = build_media_elements_inline(manifest, wallpaper_dir);
     let layer_config   = build_layer_config_json(manifest)?;
@@ -83,7 +91,8 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{SHADER_SOURCES_JSON}}",  &shader_sources)
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
-        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources);
+        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources)
+        .replace("{{SCENE_SIZE_JSON}}",      &scene_size_json(manifest));
 
     Ok(html)
 }
@@ -745,6 +754,7 @@ mod tests {
             preview:        None,
             audio:          false,
             audio_gain: None,
+            scene_size: None,
             media:          false,
             properties:     HashMap::new(),
             loop_video:     true,
@@ -1267,6 +1277,7 @@ void main() {
             preview:      None,
             audio:        false,
             audio_gain: None,
+            scene_size: None,
             media:        false,
             properties:   std::collections::HashMap::new(),
             loop_video:   true,
@@ -1430,6 +1441,7 @@ void main() {
             preview:        None,
             audio:          false,
             audio_gain: None,
+            scene_size: None,
             media:          false,
             properties:     HashMap::new(),
             loop_video:     true,
@@ -1565,6 +1577,7 @@ void main() {
             preview:        None,
             audio:          false,
             audio_gain: None,
+            scene_size: None,
             media:          false,
             properties:     HashMap::new(),
             loop_video:     true,
