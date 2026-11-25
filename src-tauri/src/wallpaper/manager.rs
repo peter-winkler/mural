@@ -403,6 +403,11 @@ impl WallpaperManager {
         let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
         let mut cmd = host_command::command("setsid");
+        // `env` (exec'd by setsid, then exec'ing lwe) keeps the PID and works
+        // through flatpak-spawn, where Command::env would not reach the host.
+        if let Some(cef) = self.lwe_cef_preload(wallpaper_path.as_ref()) {
+            cmd.arg("env").arg(format!("LD_PRELOAD={cef}"));
+        }
         cmd.arg(self.lwe_path()?)
             .args(&args)
             .env("DISPLAY", display)
@@ -1012,6 +1017,27 @@ impl WallpaperManager {
             .unwrap_or_else(|_| "linux-wallpaperengine".to_string())
     }
 
+    /// `libcef.so` to preload for linux-wallpaperengine when `wallpaper` is a
+    /// Wallpaper Engine "web" project. lwe's bundled CEF aborts at startup
+    /// with "close symbol missing" otherwise (seen with linux-wallpaperengine-git
+    /// r643: every web wallpaper failed; with the preload they render).
+    /// `MURAL_LWE_CEF_PRELOAD` overrides the lookup; set it empty to disable.
+    pub(crate) fn lwe_cef_preload(&self, wallpaper: &Path) -> Option<String> {
+        if !is_workshop_web_project(wallpaper) {
+            return None;
+        }
+        if let Ok(v) = std::env::var("MURAL_LWE_CEF_PRELOAD") {
+            return (!v.is_empty()).then_some(v);
+        }
+        let lwe = self.lwe_path().ok()?;
+        let beside = std::fs::canonicalize(&lwe)
+            .unwrap_or(lwe)
+            .with_file_name("libcef.so");
+        std::iter::once(beside.to_string_lossy().into_owned())
+            .chain(LWE_CEF_CANDIDATES.iter().map(|s| s.to_string()))
+            .find(|c| host_file_exists(c))
+    }
+
     /// linux-wallpaperengine's path, looked up again if it was missing at
     /// startup (so installing it does not require restarting Mural).
     fn lwe_path(&self) -> Result<PathBuf> {
@@ -1076,7 +1102,8 @@ impl WallpaperManager {
         let fps = config.fps;
         drop(config);
 
-        let args = vec![
+        let lwe = self.lwe_path()?.to_string_lossy().into_owned();
+        let mut args = vec![
             "--window".to_string(),
             "1280x720".to_string(),
             "--bg".to_string(),
@@ -1086,11 +1113,13 @@ impl WallpaperManager {
             "--silent".to_string(),
         ];
 
-        self.spawn_detached(
-            &self.lwe_path()?.to_string_lossy(),
-            &args,
-            "lwe-preview",
-        )
+        match self.lwe_cef_preload(path) {
+            Some(cef) => {
+                args.splice(0..0, [format!("LD_PRELOAD={cef}"), lwe]);
+                self.spawn_detached("env", &args, "lwe-preview")
+            }
+            None => self.spawn_detached(&lwe, &args, "lwe-preview"),
+        }
     }
 
     /// Spawn MPV in a normal 1280×720 window for video preview.
@@ -1264,9 +1293,54 @@ impl Drop for WallpaperManager {
     }
 }
 
+/// Where lwe packages put the CEF runtime (AUR linux-wallpaperengine[-git]
+/// installs to /opt/linux-wallpaperengine behind a /usr/bin wrapper script).
+pub(crate) const LWE_CEF_CANDIDATES: &[&str] = &[
+    "/opt/linux-wallpaperengine/libcef.so",
+    "/usr/lib/linux-wallpaperengine/libcef.so",
+    "/usr/local/lib/linux-wallpaperengine/libcef.so",
+];
+
+/// Whether `dir` is a Wallpaper Engine project whose `project.json` type is "web".
+fn is_workshop_web_project(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')).ok())
+        .and_then(|v| v.get("type")?.as_str().map(|t| t.eq_ignore_ascii_case("web")))
+        .unwrap_or(false)
+}
+
+/// File existence on the host (inside Flatpak the sandbox cannot see /opt).
+fn host_file_exists(path: &str) -> bool {
+    if host_command::is_flatpak() {
+        host_command::command("test")
+            .arg("-f")
+            .arg(path)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        Path::new(path).is_file()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_workshop_web_projects() {
+        let dir = std::env::temp_dir().join(format!("mural-webproj-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pj = dir.join("project.json");
+        std::fs::write(&pj, "\u{feff}{\"type\": \"Web\", \"file\": \"index.html\"}").unwrap();
+        assert!(is_workshop_web_project(&dir));
+        std::fs::write(&pj, r#"{"type": "scene"}"#).unwrap();
+        assert!(!is_workshop_web_project(&dir));
+        std::fs::remove_file(&pj).unwrap();
+        assert!(!is_workshop_web_project(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn test_find_wallpaperengine() {

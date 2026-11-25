@@ -166,12 +166,21 @@ if [ "$MOUSE_ENABLED" = "false" ]; then
     ARGS+=(--disable-mouse)
 fi
 
+# Wallpaper Engine "web" wallpapers: lwe's bundled CEF aborts at startup with
+# "close symbol missing" unless libcef.so is preloaded.
+if grep -qiE '"type"[[:space:]]*:[[:space:]]*"web"' "$WALLPAPER/project.json" 2>/dev/null; then
+    for CEF in "$(dirname "$(readlink -f "$LWE_PATH")")/libcef.so" {cef_candidates}; do
+        if [ -f "$CEF" ]; then export LD_PRELOAD="$CEF"; break; fi
+    done
+fi
+
 echo "Running with: $LWE_PATH ${{ARGS[*]}}"
 exec "$LWE_PATH" "${{ARGS[@]}}"
 "#,
             config_file = config_path.display(),
             settings_file = settings_path.display(),
             lwe_path = linux_wallpaperengine_path,
+            cef_candidates = crate::wallpaper::manager::LWE_CEF_CANDIDATES.join(" "),
             mural_runtime_cmd = host_command::runtime_launch_prefix(&mural_runtime_path)
                 .iter()
                 .map(|w| host_command::shell_quote(w))
