@@ -49,15 +49,23 @@ def kind(o: dict) -> str:
     return "other"
 
 
+def scene_names(project: dict) -> tuple[str, str]:
+    """(package file, scene json inside it): the project's `file` names the
+    scene json (e.g. gifscene.json), and the package is named after it."""
+    scene = project.get("file") or "scene.json"
+    return Path(scene).stem + ".pkg", scene
+
+
 def write_variant(src: Path, dst: Path, version: str, files: dict, scene: dict,
                   project: dict, label: str) -> None:
+    pkg_name, scene_name = scene_names(project)
     dst.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():  # everything but the package and project, by link
-        if f.name not in ("scene.pkg", "project.json") and not (dst / f.name).exists():
+        if f.name not in (pkg_name, "project.json") and not (dst / f.name).exists():
             (dst / f.name).symlink_to(f)
     files = dict(files)
-    files["scene.json"] = json.dumps(scene).encode()
-    write_pkg(dst / "scene.pkg", version, files)
+    files[scene_name] = json.dumps(scene).encode()
+    write_pkg(dst / pkg_name, version, files)
     proj = dict(project, title=f"{project.get('title', src.name)} [{label}]")
     (dst / "project.json").write_text(json.dumps(proj))
 
@@ -65,9 +73,10 @@ def write_variant(src: Path, dst: Path, version: str, files: dict, scene: dict,
 def cmd_build(a) -> None:
     src = Path(a.workshop) / a.id
     out = Path(a.out)
-    version, files = read_pkg(src / "scene.pkg")
-    scene = json.loads(files["scene.json"])
     project = json.loads((src / "project.json").read_text(encoding="utf-8-sig"))
+    pkg_name, scene_name = scene_names(project)
+    version, files = read_pkg(src / pkg_name)
+    scene = json.loads(files[scene_name])
     objs = scene["objects"]
     variants = []
 
