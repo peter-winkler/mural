@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.mural.app</id>
+  <name>Mural</name>
+  <summary>Live wallpaper manager</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <!-- project_license: add once the project license is chosen. -->
+  <description>
+    <p>
+      Browse, download and run animated wallpapers: Mural's own web, shader and
+      video wallpapers, and Steam Workshop wallpapers through
+      linux-wallpaperengine. Wallpapers can react to music and show what is
+      playing.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.mural.app.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+</component>

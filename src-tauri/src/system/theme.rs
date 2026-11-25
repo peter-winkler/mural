@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Command;
 
 /// Represents the colors extracted from a GTK theme
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +57,7 @@ impl Default for GtkThemeColors {
 
 /// Get the current GTK theme name from gsettings
 pub fn get_gtk_theme_name() -> Result<String> {
-    let output = Command::new("gsettings")
+    let output = crate::system::host_command::command("gsettings")
         .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
         .output()
         .context("Failed to execute gsettings")?;

@@ -18,7 +18,6 @@ use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 
 const CONTAINER_IMAGE: &str = "docker.io/steamcmd/steamcmd:latest";
 const CACHE_VOLUME: &str = "steamcmd-cache";
@@ -98,7 +97,7 @@ impl PodmanSession {
     /// Create a new Podman session
     pub async fn new(config: PodmanConfig) -> Result<Self> {
         // Verify podman is available
-        let output = Command::new(&config.podman_path)
+        let output = crate::host::command(&config.podman_path, None)
             .arg("--version")
             .output()
             .await
@@ -138,7 +137,7 @@ impl PodmanSession {
 
     /// Check if the container image exists locally
     pub async fn is_image_available(&self) -> bool {
-        Command::new(&self.config.podman_path)
+        crate::host::command(&self.config.podman_path, None)
             .args(["image", "exists", &self.config.image])
             .status()
             .await
@@ -150,7 +149,7 @@ impl PodmanSession {
     pub async fn pull_image(&self) -> Result<()> {
         log::info!("Pulling container image: {}", self.config.image);
 
-        let output = Command::new(&self.config.podman_path)
+        let output = crate::host::command(&self.config.podman_path, None)
             .args(["pull", &self.config.image])
             .output()
             .await
@@ -175,7 +174,7 @@ impl PodmanSession {
 
     /// Check if the persistent container is running
     async fn is_container_running(&self) -> bool {
-        Command::new(&self.config.podman_path)
+        crate::host::command(&self.config.podman_path, None)
             .args(["container", "inspect", "-f", "{{.State.Running}}", &self.config.container_name])
             .output()
             .await
@@ -185,7 +184,7 @@ impl PodmanSession {
 
     /// Stop and remove any existing container
     async fn cleanup_container(&self) {
-        let _ = Command::new(&self.config.podman_path)
+        let _ = crate::host::command(&self.config.podman_path, None)
             .args(["rm", "-f", &self.config.container_name])
             .output()
             .await;
@@ -205,7 +204,7 @@ impl PodmanSession {
         log::info!("Starting persistent steamcmd container...");
 
         // Start container with sleep infinity so it stays alive
-        let status = Command::new(&self.config.podman_path)
+        let status = crate::host::command(&self.config.podman_path, None)
             .args([
                 "run", "-d",
                 "--name", &self.config.container_name,
@@ -253,7 +252,7 @@ impl PodmanSession {
 
         log::info!("Executing steamcmd: {:?}", cmd_args);
 
-        let mut child = Command::new(&self.config.podman_path)
+        let mut child = crate::host::command(&self.config.podman_path, None)
             .args(&cmd_args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -466,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_podman_available() {
-        let result = Command::new("podman")
+        let result = tokio::process::Command::new("podman")
             .arg("--version")
             .output()
             .await;

@@ -27,27 +27,39 @@ build:
 
 # Install into ~/.local, or another prefix: `just install /usr/local`.
 install PREFIX=(env_var("HOME") + "/.local"): build
-    install -d "{{PREFIX}}/bin" "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/share/applications" "{{PREFIX}}/share/icons/hicolor/32x32/apps" "{{PREFIX}}/share/icons/hicolor/128x128/apps" "{{PREFIX}}/share/icons/hicolor/256x256/apps"
+    install -d "{{PREFIX}}/bin" "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/share/applications" "{{PREFIX}}/share/icons/hicolor/32x32/apps" "{{PREFIX}}/share/icons/hicolor/128x128/apps" "{{PREFIX}}/share/icons/hicolor/512x512/apps"
     install -m 755 "${CARGO_TARGET_DIR:-$PWD/target}/release/mural" "{{PREFIX}}/bin/mural"
     install -m 755 "${CARGO_TARGET_DIR:-$PWD/target}/release/mural-runtime" "{{PREFIX}}/lib/mural/mural-runtime"
     install -m 644 "$(env -u MURAL_WEBEXT_DIR "${CARGO_TARGET_DIR:-$PWD/target}/release/mural-runtime" --print-webext-dir)/libmuralwebext.so" "{{PREFIX}}/lib/mural/webext/libmuralwebext.so"
     install -m 644 packaging/mural.desktop "{{PREFIX}}/share/applications/mural.desktop"
     install -m 644 src-tauri/icons/32x32.png "{{PREFIX}}/share/icons/hicolor/32x32/apps/mural.png"
     install -m 644 src-tauri/icons/128x128.png "{{PREFIX}}/share/icons/hicolor/128x128/apps/mural.png"
-    install -m 644 src-tauri/icons/icon.png "{{PREFIX}}/share/icons/hicolor/256x256/apps/mural.png"
+    install -m 644 src-tauri/icons/icon.png "{{PREFIX}}/share/icons/hicolor/512x512/apps/mural.png"
 
 # Remove files installed by `just install`.
 uninstall PREFIX=(env_var("HOME") + "/.local"):
     rm -f "{{PREFIX}}/bin/mural" "{{PREFIX}}/lib/mural/mural-runtime" "{{PREFIX}}/lib/mural/webext/libmuralwebext.so" "{{PREFIX}}/share/applications/mural.desktop"
-    rm -f "{{PREFIX}}/share/icons/hicolor/32x32/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/128x128/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/256x256/apps/mural.png"
+    rm -f "{{PREFIX}}/share/icons/hicolor/32x32/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/128x128/apps/mural.png" "{{PREFIX}}/share/icons/hicolor/512x512/apps/mural.png"
     rmdir --ignore-fail-on-non-empty "{{PREFIX}}/lib/mural/webext" "{{PREFIX}}/lib/mural" 2>/dev/null || true
 
-# Generate Flatpak Cargo and npm source manifests (requires the generator tools).
+# Regenerate the Flatpak offline source manifests (run after any lockfile change).
+# Uses flatpak-builder-tools from git via uv; both Cargo.lock files are merged.
 flatpak-sources:
-    @command -v flatpak-cargo-generator >/dev/null || { echo "Install flatpak-cargo-generator to generate packaging/flatpak/cargo-sources.json" >&2; exit 1; }
-    @command -v flatpak-node-generator >/dev/null || { echo "Install flatpak-node-generator to generate packaging/flatpak/node-sources.json" >&2; exit 1; }
-    flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
-    flatpak-node-generator npm package-lock.json -o packaging/flatpak/node-sources.json
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tools="${XDG_CACHE_HOME:-$HOME/.cache}/mural/flatpak-builder-tools"
+    [ -d "$tools" ] || git clone -q --depth 1 https://github.com/flatpak/flatpak-builder-tools.git "$tools"
+    tmp=$(mktemp -d)
+    for c in mural-runtime src-tauri; do
+        uv run -q --with 'aiohttp>=3.9.5' --with PyYAML --with tomlkit python "$tools/cargo/flatpak-cargo-generator.py" "$c/Cargo.lock" -o "$tmp/$c.json"
+    done
+    python3 -c 'import json,sys; seen=set(); out=[s for f in sys.argv[1:] for s in json.load(open(f)) if not (json.dumps(s,sort_keys=True) in seen or seen.add(json.dumps(s,sort_keys=True)))]; json.dump(out,open("packaging/flatpak/cargo-sources.json","w"),indent=1)' "$tmp"/mural-runtime.json "$tmp"/src-tauri.json
+    (cd "$tools/node" && uv run -q --with . flatpak-node-generator npm "{{justfile_directory()}}/package-lock.json" -o "{{justfile_directory()}}/packaging/flatpak/node-sources.json") >/dev/null
+    rm -rf "$tmp"
+
+# Build and install the Flatpak for the current user (build dirs live outside the repo).
+flatpak:
+    flatpak-builder --user --install --force-clean --state-dir="${XDG_CACHE_HOME:-$HOME/.cache}/mural/flatpak-builder" "${XDG_CACHE_HOME:-$HOME/.cache}/mural/flatpak-build" packaging/flatpak/com.mural.app.yml
 
 # Build debug binary only (no bundling)
 build-debug:

@@ -10,7 +10,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use super::manifest::{MuralManifest, VideoFit};
 use crate::system::host_command;
@@ -47,13 +47,6 @@ impl MpvProcess {
             args
         );
 
-        // Collect env vars before the setsid shell command
-        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
-        let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
-        let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
-        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
-
         let args_str = args
             .iter()
             .map(|a| shell_quote(a))
@@ -61,19 +54,14 @@ impl MpvProcess {
             .join(" ");
 
         let shell_cmd = format!(
-            "DISPLAY={disp} WAYLAND_DISPLAY={wayl} XDG_RUNTIME_DIR={xdg} \
-             HYPRLAND_INSTANCE_SIGNATURE={hypr} \
-             setsid mpv {args} </dev/null >/dev/null 2>&1 &",
-            disp = shell_quote(&display),
-            wayl = shell_quote(&wayland),
-            xdg = shell_quote(&xdg_runtime),
-            hypr = shell_quote(&hyprland_sig),
+            "{env}setsid mpv {args} </dev/null >/dev/null 2>&1 &",
+            env = host_command::session_env_assignments(),
             args = args_str,
         );
 
         log::debug!("[mpv] Shell command: {}", shell_cmd);
 
-        let child = Command::new("sh")
+        let child = host_command::command("sh")
             .args(["-c", &shell_cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -151,7 +139,7 @@ fn mpv_window_title(manifest: &MuralManifest) -> String {
 /// Set `_NET_WM_WINDOW_TYPE_DESKTOP` and `_NET_WM_STATE_BELOW` on the MPV window.
 fn apply_desktop_hints(window_title: &str) -> Result<()> {
     // Find the window by its title
-    let output = Command::new("xdotool")
+    let output = host_command::command("xdotool")
         .args(["search", "--name", window_title])
         .output()
         .context("xdotool not found — install xdotool for X11 desktop positioning")?;
@@ -174,7 +162,7 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
     log::info!("[mpv] Applying desktop hints to window {}", window_id);
 
     // _NET_WM_WINDOW_TYPE = DESKTOP
-    Command::new("xprop")
+    host_command::command("xprop")
         .args([
             "-id", &window_id,
             "-f", "_NET_WM_WINDOW_TYPE", "32a",
@@ -184,7 +172,7 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
         .ok();
 
     // _NET_WM_STATE = BELOW
-    Command::new("xprop")
+    host_command::command("xprop")
         .args([
             "-id", &window_id,
             "-f", "_NET_WM_STATE", "32a",
@@ -200,11 +188,7 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
 
 /// Verify MPV is available in PATH.
 fn find_mpv() -> Result<()> {
-    Command::new("which")
-        .arg("mpv")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
+    host_command::which("mpv")
         .ok_or_else(|| anyhow!("mpv not found in PATH. Install mpv to play video wallpapers."))?;
     Ok(())
 }
@@ -220,17 +204,6 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-fn read_uid() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("Uid:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|u| u.parse().ok())
-        })
-        .unwrap_or(1000)
-}
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

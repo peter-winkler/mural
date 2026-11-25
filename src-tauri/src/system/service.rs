@@ -12,8 +12,10 @@ pub struct SystemService;
 impl SystemService {
     /// Get the systemd user service file path
     fn get_service_path() -> Result<PathBuf> {
-        let base_dirs = BaseDirs::new().context("Failed to get base directories")?;
-        let config_dir = base_dirs.config_dir();
+        // The unit is read by the *host's* systemd, so it must live in the
+        // host config dir even when we run inside Flatpak.
+        let config_dir =
+            host_command::host_config_dir().context("Failed to get host config directory")?;
         let systemd_dir = config_dir.join("systemd/user");
 
         Ok(systemd_dir.join(format!("{}.service", SERVICE_NAME)))
@@ -62,30 +64,7 @@ impl SystemService {
 
     /// Locate the mural-runtime binary for embedding in the service wrapper.
     fn find_mural_runtime() -> Option<PathBuf> {
-        // 1. Explicit env override (dev)
-        if let Ok(p) = std::env::var("MURAL_RUNTIME_PATH") {
-            let path = PathBuf::from(p);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        // 2. Sibling of current executable (production install)
-        if let Ok(exe) = std::env::current_exe() {
-            let sibling = exe.with_file_name("mural-runtime");
-            if sibling.exists() {
-                return Some(sibling);
-            }
-        }
-        // 3. PATH
-        if let Ok(out) = Command::new("which").arg("mural-runtime").output() {
-            if out.status.success() {
-                let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
-                if path.exists() {
-                    return Some(path);
-                }
-            }
-        }
-        None
+        crate::wallpaper::native_runtime::find_mural_runtime().ok()
     }
 
     /// Create the systemd service file for linux-wallpaperengine
@@ -113,7 +92,8 @@ impl SystemService {
 WALLPAPER_CONFIG="{config_file}"
 SETTINGS_FILE="{settings_file}"
 LWE_PATH="{lwe_path}"
-MURAL_RUNTIME_PATH="{mural_runtime_path}"
+# Command that starts mural-runtime (re-enters the sandbox for Flatpak installs).
+MURAL_RUNTIME=({mural_runtime_cmd})
 
 # Read wallpaper path
 if [ ! -f "$WALLPAPER_CONFIG" ]; then
@@ -129,8 +109,8 @@ fi
 
 # ── Mural native wallpaper (mural-runtime) ────────────────────────────────────
 if [ -f "$WALLPAPER/mural.json" ]; then
-    if [ ! -x "$MURAL_RUNTIME_PATH" ]; then
-        echo "mural-runtime not found at $MURAL_RUNTIME_PATH" >&2
+    if ! command -v "${{MURAL_RUNTIME[0]}}" >/dev/null 2>&1; then
+        echo "mural-runtime not found: ${{MURAL_RUNTIME[0]}}" >&2
         exit 1
     fi
 
@@ -140,11 +120,11 @@ if [ -f "$WALLPAPER/mural.json" ]; then
     fi
 
     if [ -n "$MONITOR_NAME" ] && [ "$MONITOR_NAME" != "null" ]; then
-        echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER --output $MONITOR_NAME"
-        exec "$MURAL_RUNTIME_PATH" "$WALLPAPER" --output "$MONITOR_NAME"
+        echo "Starting mural-runtime: ${{MURAL_RUNTIME[*]}} $WALLPAPER --output $MONITOR_NAME"
+        exec "${{MURAL_RUNTIME[@]}}" "$WALLPAPER" --output "$MONITOR_NAME"
     fi
-    echo "Starting mural-runtime: $MURAL_RUNTIME_PATH $WALLPAPER"
-    exec "$MURAL_RUNTIME_PATH" "$WALLPAPER"
+    echo "Starting mural-runtime: ${{MURAL_RUNTIME[*]}} $WALLPAPER"
+    exec "${{MURAL_RUNTIME[@]}}" "$WALLPAPER"
 fi
 
 # ── linux-wallpaperengine (lwe) ───────────────────────────────────────────────
@@ -192,7 +172,11 @@ exec "$LWE_PATH" "${{ARGS[@]}}"
             config_file = config_path.display(),
             settings_file = settings_path.display(),
             lwe_path = linux_wallpaperengine_path,
-            mural_runtime_path = mural_runtime_path,
+            mural_runtime_cmd = host_command::runtime_launch_prefix(&mural_runtime_path)
+                .iter()
+                .map(|w| host_command::shell_quote(w))
+                .collect::<Vec<_>>()
+                .join(" "),
         );
 
         fs::write(&wrapper_script_path, wrapper_content)?;

@@ -777,7 +777,7 @@ uniform float g_Daytime;\n";
         if std::fs::write(&tmp, full_src).is_err() {
             return (false, "write temp failed".into());
         }
-        let out = Command::new("glslangValidator")
+        let out = crate::system::host_command::command("glslangValidator")
             .args(["-S", "frag", tmp.to_str().unwrap()])
             .output();
         std::fs::remove_file(&tmp).ok();

@@ -96,6 +96,7 @@ pub mod podman;
 pub mod script;
 mod session;
 pub mod workshop;
+mod host;
 
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};

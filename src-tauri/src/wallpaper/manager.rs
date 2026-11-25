@@ -114,7 +114,9 @@ pub struct WallpaperManager {
     current_wallpaper: Arc<Mutex<Option<String>>>,
     detected_pid: Arc<Mutex<Option<i32>>>, // PID of externally detected process
     config: Arc<Mutex<WallpaperConfig>>,
-    linux_wallpaperengine_path: PathBuf,
+    /// linux-wallpaperengine, if installed. Optional: Mural-native wallpapers
+    /// (web/shader/scene/video) do not need it, only Workshop wallpapers do.
+    linux_wallpaperengine_path: Option<PathBuf>,
     /// Warnings from the current wallpaper
     warnings: Arc<Mutex<HashSet<WallpaperWarning>>>,
     /// Whether wallpaper is currently managed by systemd service
@@ -134,7 +136,13 @@ pub struct WallpaperManager {
 
 impl WallpaperManager {
     pub fn new() -> Result<Self> {
-        let linux_wallpaperengine_path = Self::find_linux_wallpaperengine()?;
+        let linux_wallpaperengine_path = match Self::find_linux_wallpaperengine() {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::warn!("{e} Workshop wallpapers will not play until it is installed.");
+                None
+            }
+        };
 
         // Check if service is currently running (e.g., on app startup after login)
         let service_running = SystemService::is_service_running();
@@ -177,16 +185,10 @@ impl WallpaperManager {
             }
         }
 
-        // Try to find in PATH
-        if let Ok(output) = Command::new("which").arg("linux-wallpaperengine").output() {
-            if output.status.success() {
-                let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let path = PathBuf::from(path_str);
-                if path.exists() {
-                    log::info!("Found linux-wallpaperengine in PATH: {:?}", path);
-                    return Ok(path);
-                }
-            }
+        // Try to find in the (host) PATH
+        if let Some(path) = host_command::which("linux-wallpaperengine") {
+            log::info!("Found linux-wallpaperengine in PATH: {:?}", path);
+            return Ok(path);
         }
 
         Err(anyhow!(
@@ -401,7 +403,7 @@ impl WallpaperManager {
         let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
 
         let mut cmd = host_command::command("setsid");
-        cmd.arg(&self.linux_wallpaperengine_path)
+        cmd.arg(self.lwe_path()?)
             .args(&args)
             .env("DISPLAY", display)
             .env("WAYLAND_DISPLAY", wayland)
@@ -1003,10 +1005,20 @@ impl WallpaperManager {
     }
 
     /// Get the path to linux-wallpaperengine binary
+    /// Falls back to the bare name (resolved on `PATH` when the wrapper runs).
     pub fn get_linux_wallpaperengine_path(&self) -> String {
-        self.linux_wallpaperengine_path
-            .to_string_lossy()
-            .to_string()
+        self.lwe_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "linux-wallpaperengine".to_string())
+    }
+
+    /// linux-wallpaperengine's path, looked up again if it was missing at
+    /// startup (so installing it does not require restarting Mural).
+    fn lwe_path(&self) -> Result<PathBuf> {
+        match &self.linux_wallpaperengine_path {
+            Some(p) => Ok(p.clone()),
+            None => Self::find_linux_wallpaperengine(),
+        }
     }
 
     /// Start a preview window for a wallpaper.
@@ -1075,7 +1087,7 @@ impl WallpaperManager {
         ];
 
         self.spawn_detached(
-            &self.linux_wallpaperengine_path.to_string_lossy(),
+            &self.lwe_path()?.to_string_lossy(),
             &args,
             "lwe-preview",
         )
@@ -1174,32 +1186,21 @@ impl WallpaperManager {
 
     /// Spawn a fully-detached child process (fire-and-forget).
     fn spawn_detached(&self, binary: &str, args: &[String], label: &str) -> Result<()> {
-        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
-        let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
-        let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
-            .unwrap_or_else(|_| format!("/run/user/{}", get_current_uid()));
-        let hyprland_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default();
-
         let args_str = args
             .iter()
-            .map(|a| {
-                if a.contains(' ') || a.contains('\'') || a.contains('"') {
-                    format!("'{}'", a.replace('\'', "'\\''"))
-                } else {
-                    a.clone()
-                }
-            })
+            .map(|a| host_command::shell_quote(a))
             .collect::<Vec<_>>()
             .join(" ");
 
         let shell_cmd = format!(
-            "DISPLAY='{}' WAYLAND_DISPLAY='{}' XDG_RUNTIME_DIR='{}' HYPRLAND_INSTANCE_SIGNATURE='{}' setsid '{}' {} </dev/null >/dev/null 2>&1 &",
-            display, wayland, xdg_runtime, hyprland_sig, binary, args_str
+            "{env}setsid {bin} {args_str} </dev/null >/dev/null 2>&1 &",
+            env = host_command::session_env_assignments(),
+            bin = host_command::shell_quote(binary),
         );
 
         log::info!("[{}] {}", label, shell_cmd);
 
-        let mut child = Command::new("sh")
+        let mut child = host_command::command("sh")
             .args(["-c", &shell_cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

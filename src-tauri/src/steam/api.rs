@@ -231,6 +231,18 @@ impl WorkshopClient {
             .await
             .context("Failed to send search request")?;
 
+        let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(anyhow::anyhow!(if self.get_api_key().await.is_none() {
+                "Workshop search needs a Steam Web API key (Settings > Steam API Key)".to_string()
+            } else {
+                format!("Steam rejected the API key (HTTP {status}); check it in Settings")
+            }));
+        }
+        if !status.is_success() {
+            return Err(anyhow::anyhow!("Steam Workshop search failed: HTTP {status}"));
+        }
+
         let json: serde_json::Value = response
             .json()
             .await

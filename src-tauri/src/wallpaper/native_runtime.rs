@@ -213,7 +213,7 @@ pub(super) async fn send_command(socket_path: &Path, json_line: &str) -> Result<
 /// 2. Sibling of the current executable (production install)
 /// 3. `<prefix>/lib/mural/mural-runtime` (standard install layout)
 /// 4. `mural-runtime` in PATH
-pub(super) fn find_mural_runtime() -> Result<PathBuf> {
+pub(crate) fn find_mural_runtime() -> Result<PathBuf> {
     find_mural_runtime_from(std::env::current_exe().ok().as_deref())
 }
 

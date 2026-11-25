@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 
 use crate::output::{parse_auth_state, parse_download_state, AuthState, DownloadState};
@@ -45,9 +45,8 @@ impl Session {
         log::info!("Install directory: {:?}", install_dir);
 
         // Start SteamCMD process
-        let mut cmd = Command::new(&steamcmd_path);
-        cmd.current_dir(steamcmd_dir)
-            .stdin(Stdio::piped())
+        let mut cmd = crate::host::command(&steamcmd_path, Some(steamcmd_dir));
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
