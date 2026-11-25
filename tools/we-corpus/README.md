@@ -86,6 +86,10 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   (radians passed as degrees). Fixed in fa6e4f0: 27/40 match, mean scene
   similarity 0.51 → 0.67.
 
+- Further bisects (colour-texture formats, particle alpha, material
+  uniforms without a `g_` prefix, hidden objects' effects, dotted texture
+  names): 31/40 match, mean scene similarity 0.79.
+
 ## Bisecting one wallpaper
 
 `we_bisect.py` finds the layer (or effect) where a conversion stops matching:
