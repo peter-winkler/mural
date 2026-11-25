@@ -10,6 +10,7 @@ import {
   SettingsGroup,
   SettingsGroupItem,
 } from "./settings-section";
+import { WallpiperSection } from "./wallpiper-section";
 import {
   Gauge,
   Volume2,
@@ -1084,6 +1085,9 @@ export function SettingsView({ isActive }: SettingsViewProps) {
             auto-start to launch it automatically when you log in.
           </p>
         </SettingsSection>
+
+        {/* wallpiper renderer prerequisites (diagnostics only) */}
+        <WallpiperSection />
       </div>
     </div>
   );

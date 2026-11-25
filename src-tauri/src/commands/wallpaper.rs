@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::wallpaper::wallpiper::{self, WallpiperStatus};
+
 use crate::system::SystemService;
 use crate::wallpaper::{
     detect_wallpaper_kind, is_mural_wallpaper, MonitorInfo, MuralManifest, WallpaperConfig,
@@ -248,4 +250,12 @@ pub async fn reload_wallpaper(state: State<'_, AppState>) -> Result<(), String> 
 #[tauri::command]
 pub async fn is_using_native_runtime(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.wallpaper_manager.is_using_native_runtime())
+}
+
+/// Read-only prerequisite report for the optional wallpiper renderer.
+#[tauri::command]
+pub async fn get_wallpiper_status() -> Result<WallpiperStatus, String> {
+    tauri::async_runtime::spawn_blocking(wallpiper::check_prerequisites)
+        .await
+        .map_err(|e| format!("wallpiper check task failed: {e}"))
 }

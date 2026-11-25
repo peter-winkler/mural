@@ -121,6 +121,23 @@ export interface ServiceStatus {
   running: boolean;
 }
 
+/** Result of one wallpiper prerequisite probe. */
+export type WallpiperCheckStatus = 'ok' | 'warn' | 'fail' | 'info';
+
+export interface WallpiperCheck {
+  id: string;
+  label: string;
+  status: WallpiperCheckStatus;
+  detail: string;
+  hint: string | null;
+}
+
+/** Read-only readiness report for the optional wallpiper renderer. */
+export interface WallpiperStatus {
+  ready: boolean;
+  checks: WallpiperCheck[];
+}
+
 // ============================================================================
 // Workshop API Commands
 // ============================================================================
@@ -413,6 +430,11 @@ export async function stopService(): Promise<void> {
 
 export async function getServiceStatus(): Promise<ServiceStatus> {
   return apiCall('get_service_status');
+}
+
+/** Check whether the host could run the wallpiper renderer (nothing is started). */
+export async function getWallpiperStatus(): Promise<WallpiperStatus> {
+  return apiCall('get_wallpiper_status');
 }
 
 // ============================================================================

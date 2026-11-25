@@ -722,6 +722,17 @@ async fn handle_check_steamcmd_installation() -> Result<Json<bool>, ErrorRespons
     Ok(Json(auth.is_steamcmd_available()))
 }
 
+#[cfg(feature = "http-bridge")]
+async fn handle_get_wallpiper_status(
+) -> Result<Json<crate::wallpaper::wallpiper::WallpiperStatus>, ErrorResponse> {
+    tokio::task::spawn_blocking(crate::wallpaper::wallpiper::check_prerequisites)
+        .await
+        .map(Json)
+        .map_err(|e| ErrorResponse {
+            error: format!("wallpiper check task failed: {}", e),
+        })
+}
+
 // Create the HTTP router
 #[cfg(feature = "http-bridge")]
 pub fn create_router(state: Arc<AppState>) -> Router {
@@ -830,6 +841,11 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/check_steamcmd_installation",
             post(handle_check_steamcmd_installation),
+        )
+        // Renderer diagnostics
+        .route(
+            "/api/get_wallpiper_status",
+            post(handle_get_wallpiper_status),
         )
         .layer(cors)
         .with_state(state)

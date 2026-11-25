@@ -197,6 +197,21 @@ Enable systemd service for auto-start on login:
 3. Click "Enable Service"
 4. Wallpaper will start automatically on next login
 
+### Wallpaper Engine renderer (wallpiper) prerequisites
+
+Settings → "Wallpaper Engine renderer (wallpiper)" runs a read-only check of
+what [wallpiper](https://github.com/ejalxndr/wallpiper) would need to run
+the real Wallpaper Engine under Proton: its binaries, the desktop portal,
+Steam root, Wallpaper Engine install, Proton build, prefix, GPU render node and
+whether `wallpiperd` is running. Nothing is started or installed; the renderer
+is not wired into Mural yet.
+
+`wallpiperd`/`wallpiperctl` are looked up in `MURAL_WALLPIPER_DIR` (for example
+a wallpiper checkout's `build/release`), then `PATH`, `~/.local/lib/wallpiper`,
+`/usr/lib/wallpiper` and `/usr/local/lib/wallpiper`. wallpiper's own
+`WALLPIPER_*` overrides (`WALLPIPER_PORTAL`, `WALLPIPER_STEAM_ROOT`,
+`WALLPIPER_PROTON_BIN`, `WALLPIPER_WE_EXE`, `WALLPIPER_TEMP_DIR`) are honoured.
+
 ## 📁 Project Structure
 
 ```

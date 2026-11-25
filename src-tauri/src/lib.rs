@@ -310,6 +310,8 @@ pub fn run() {
             commands::update_wallpaper_config,
             commands::get_wallpaper_config,
             commands::get_available_monitors,
+            // wallpiper renderer diagnostics
+            commands::get_wallpiper_status,
             // Preview
             commands::start_preview,
             commands::stop_preview,

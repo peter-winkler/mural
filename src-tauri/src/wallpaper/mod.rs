@@ -7,6 +7,7 @@ pub mod pkg;
 pub mod scene_harness;
 pub mod shader_harness;
 pub mod tex;
+pub mod wallpiper;
 pub mod we;
 
 pub use config::{MonitorInfo, WallpaperConfig};
