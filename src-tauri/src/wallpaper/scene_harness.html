@@ -787,6 +787,7 @@
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
             gl.generateMipmap(gl.TEXTURE_2D);
             gl.bindTexture(gl.TEXTURE_2D, null);
+            tex._w = img.naturalWidth; tex._h = img.naturalHeight; // g_TextureNResolution
           }
           if (img.complete && img.naturalWidth) uploadChanTex();
           else img.addEventListener("load", uploadChanTex);
@@ -1568,6 +1569,10 @@
       gl.bindTexture(gl.TEXTURE_2D, defaultChanTex);
       gl.uniform1i(info.uChannel[_dc], 2 + _dc);
     }
+    // Never leave g_TextureNResolution at (0,0): shaders divide by it.
+    for (var _dr = 0; _dr < 4; _dr++) {
+      if (info.uTexRes[_dr] != null) gl.uniform2f(info.uTexRes[_dr], W, H);
+    }
   }
 
   function _bindChannelInputs(info, layer, explicitInputs) {
@@ -1593,7 +1598,7 @@
           gl.activeTexture(gl.TEXTURE2 + _ci);
           gl.bindTexture(gl.TEXTURE_2D, _cst2[_cch]);
           _applyInputConfig(layer, String(_ci));
-          if (info.uTexRes[_ci] != null) gl.uniform2f(info.uTexRes[_ci], W, H);
+          if (info.uTexRes[_ci] != null) gl.uniform2f(info.uTexRes[_ci], _cst2[_cch]._w || W, _cst2[_cch]._h || H);
           gl.uniform1i(info.uChannel[_ci], 2 + _ci);
         }
       }

@@ -596,7 +596,23 @@ impl TypeFixer {
     }
 
     pub(super) fn run(tu: &mut TranslationUnit) -> usize {
+        Self::run_with_globals(tu, &[])
+    }
+
+    /// Like [`run`](Self::run), with extra globals declared outside the
+    /// translation unit (harness-declared property uniforms): `(name, glsl type)`.
+    pub(super) fn run_with_globals(tu: &mut TranslationUnit, extra: &[(String, String)]) -> usize {
         let mut f = TypeFixer::new();
+        for (name, ty) in extra {
+            let t = match ty.as_str() {
+                "float" => Ty::Float(1), "vec2" => Ty::Float(2), "vec3" => Ty::Float(3), "vec4" => Ty::Float(4),
+                "int" => Ty::Int(1), "ivec2" => Ty::Int(2), "ivec3" => Ty::Int(3), "ivec4" => Ty::Int(4),
+                "bool" => Ty::Bool(1),
+                "mat2" => Ty::Mat(2), "mat3" => Ty::Mat(3), "mat4" => Ty::Mat(4),
+                _ => continue,
+            };
+            f.s.stack[0].insert(name.clone(), (t, false));
+        }
         // Pass 1: function signatures and `#define NAME <number>` constants.
         for ed in tu.0 .0.iter() {
             match ed {

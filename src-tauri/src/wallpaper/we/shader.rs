@@ -126,6 +126,7 @@ pub fn convert_we_glsl_ctx(
     // 3. Process line-by-line: skip known WE-only lines, remap identifiers
     let mut out: Vec<String> = Vec::new();
     let mut extracted_props: HashMap<String, PropertyDef> = HashMap::new();
+    let mut property_uniform_types: Vec<(String, String)> = Vec::new();
     let mut baked_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     // State for stripping functions that the preamble already provides.
     let mut skip_fn_depth: i32 = 0;   // >0 = inside a function body being skipped
@@ -202,6 +203,11 @@ pub fn convert_we_glsl_ctx(
                 } else {
                     prop
                 };
+                // The harness declares this uniform (typed by the property
+                // kind); tell the type-fix pass, which only sees the body.
+                if let Some(ty) = prop.glsl_type() {
+                    property_uniform_types.push((name.clone(), ty.to_string()));
+                }
                 extracted_props.insert(name, prop);
                 continue;
             }
@@ -275,7 +281,7 @@ pub fn convert_we_glsl_ctx(
     };
 
     // Fix GLSL ES 1.00 strict int/float type mismatches.
-    let body = match try_ast_int_float_fix(&body) {
+    let body = match try_ast_int_float_fix(&body, &property_uniform_types) {
         Some(ast_fixed) => fix_int_float_arithmetic(&ast_fixed),
         None => fix_int_float_arithmetic(&body),
     };
@@ -896,10 +902,8 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
     let glsl_type = parts[1];
     let name = parts[2].trim_end_matches(';').trim();
 
-    if !name.starts_with("g_") {
-        return None;
-    }
-
+    // Any annotated uniform is a material constant, whatever its prefix:
+    // workshop shaders also use `u_Scale` and the like.
     if glsl_type.starts_with("sampler") {
         return None;
     }
@@ -1945,7 +1949,7 @@ fn hoist_body_directives(src: &str) -> String {
     out.join("\n")
 }
 
-fn try_ast_int_float_fix(body: &str) -> Option<String> {
+fn try_ast_int_float_fix(body: &str, extra_globals: &[(String, String)]) -> Option<String> {
     let no_comments = strip_glsl_comments(body);
     let normalized = hoist_body_directives(&no_comments.replace("\r\n", "\n"));
 
@@ -1966,7 +1970,7 @@ fn try_ast_int_float_fix(body: &str) -> Option<String> {
     let mut fixer = IntFloatFixer;
     tu.visit_mut(&mut fixer);
     // Then make WE's implicit conversions explicit (type-aware; see typefix.rs).
-    super::typefix::TypeFixer::run(&mut tu);
+    super::typefix::TypeFixer::run_with_globals(&mut tu, extra_globals);
 
     let mut output = String::new();
     glsl::transpiler::glsl::show_translation_unit(&mut output, &tu);
@@ -2451,6 +2455,27 @@ float x = g_Strength;"#;
             panic!("Expected Slider property, got {:?}", props.get("g_Strength"));
         }
         assert!(!issues.iter().any(|i| i.contains("g_Strength")), "{:?}", issues);
+    }
+
+    #[test]
+    fn test_material_uniform_without_g_prefix_extracted() {
+        // Workshop shaders name material constants freely (u_Scale); left as a
+        // bare uniform it reads 0 and `x / u_Scale` blacks out the layer.
+        let src = r#"uniform float u_Scale; // {"material":"Scale","default":2,"range":[-10,10]}
+float x = 1.0 / u_Scale;"#;
+        let (out, props, _) = convert_we_glsl(src);
+        assert!(!out.contains("uniform float u_Scale;"), "{}", out);
+        assert!(props.contains_key("u_Scale"), "{:?}", props);
+    }
+
+    #[test]
+    fn test_property_uniform_types_reach_type_fix() {
+        // WE truncates vec2 → float implicitly; the type-fix pass needs to know
+        // `u_speed` (a harness-declared property) is a float to fix it.
+        let src = r#"uniform float u_speed; // {"material":"speed","default":0.5}
+void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
+        let (out, _, _) = convert_we_glsl(src);
+        assert!(out.contains("u_speed).x"), "{}", out);
     }
 
     #[test]
