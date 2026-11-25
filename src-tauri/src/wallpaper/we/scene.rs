@@ -118,12 +118,14 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             ));
                             let layer = LayerDef {
                                 property_scripts: Default::default(),
+                                property_animations: Default::default(),
+                                opacity_animation: obj.alpha.animation.clone(),
                                 id: layer_id.clone(),
                                 name: obj_name.clone(),
                                 layer_type: LayerType::Image,
                                 src: Some(src_name),
                                 visible: we_visible(&obj.visible),
-                                opacity: obj.alpha.unwrap_or(1.0),
+                                opacity: obj.alpha.value.unwrap_or(1.0),
                                 blend_mode: BlendMode::Normal,
                                 properties: HashMap::new(),
                                 loop_video: true,
@@ -235,6 +237,8 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                         .unwrap_or(BlendMode::Normal),
                                     properties: first_pass.properties.clone(),
                                     property_scripts: first_pass.property_scripts.clone(),
+                                    property_animations: first_pass.property_animations.clone(),
+                                    opacity_animation: None,
                                     loop_video: true,
                                     fit: VideoFit::Cover,
                                     muted: false,
@@ -268,6 +272,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                         // Likewise the object's alpha: the image layer is only an
                         // input to its effects; the last effect is what is drawn.
                         layers[last].opacity = std::mem::replace(&mut layers[img].opacity, 1.0);
+                        layers[last].opacity_animation = layers[img].opacity_animation.take();
                     }
                 }
             }
@@ -327,7 +332,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                     &layer_id,
                     &obj_name,
                     &obj.visible,
-                    obj.alpha,
+                    obj.alpha.value,
                     canvas_w,
                     canvas_h,
                     &mut warnings,
@@ -724,6 +729,8 @@ pub fn extract_shader_layer(
     let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
     let mut property_scripts = super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
     property_scripts.retain(|k, _| extracted_props.contains_key(k));
+    let property_animations =
+        super::shader::animated_material_uniforms(&shader_src, &glsl_ctx, &extracted_props);
 
     let glsl_filename = format!("{}.glsl", layer_id);
     let glsl_path = dest.join(&glsl_filename);
@@ -794,6 +801,8 @@ pub fn extract_shader_layer(
         blend_mode: BlendMode::Normal,
         properties: extracted_props,
         property_scripts,
+        property_animations,
+        opacity_animation: None,
         loop_video: true,
         fit: VideoFit::Cover,
         muted: false,
@@ -944,6 +953,8 @@ pub fn convert_text_object(
 
     Some(LayerDef {
         property_scripts: Default::default(),
+        property_animations: Default::default(),
+        opacity_animation: None,
         id: layer_id.to_string(),
         name: obj_name.to_string(),
         layer_type: LayerType::Text,
@@ -1011,7 +1022,7 @@ mod tests {
             name: Some("Label".into()),
             image: None,
             visible: serde_json::Value::Bool(true),
-            alpha: Some(0.9),
+            alpha: crate::wallpaper::we::types::WeScalar::fixed(0.9),
             origin: serde_json::json!("960.0 540.0 0.0"),
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -1035,7 +1046,7 @@ mod tests {
         }));
         let mut warnings = Vec::new();
         let layer = convert_text_object(
-            &obj, "obj-99", "Label", &obj.visible, obj.alpha,
+            &obj, "obj-99", "Label", &obj.visible, obj.alpha.value,
             1920.0, 1080.0, &mut warnings,
         ).expect("should produce a layer");
         assert_eq!(layer.layer_type, LayerType::Text);
@@ -1141,7 +1152,7 @@ mod tests {
             name: Some("bg".into()),
             image: Some("models/bg.json".into()),
             visible: serde_json::Value::Null,
-            alpha: None,
+            alpha: Default::default(),
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -1162,7 +1173,7 @@ mod tests {
             name: Some("rain".into()),
             image: None,
             visible: serde_json::Value::Null,
-            alpha: None,
+            alpha: Default::default(),
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -1183,7 +1194,7 @@ mod tests {
             name: Some("sparks".into()),
             image: None,
             visible: serde_json::Value::Null,
-            alpha: None,
+            alpha: Default::default(),
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,

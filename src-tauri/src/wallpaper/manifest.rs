@@ -237,6 +237,54 @@ fn default_one() -> u32 { 1 }
 ///
 /// When a `LayerDef` has a non-empty `passes` field, the layer renders multiple
 /// shader programs in sequence. Pass 0 uses `LayerDef::src`; passes 1..N use
+/// How a keyframe track continues past its last frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackMode {
+    /// Play once, then hold the last value.
+    Single,
+    /// Restart from frame 0 after `length` frames.
+    #[default]
+    Loop,
+    /// Play forwards, then backwards, and so on.
+    Mirror,
+}
+
+/// A keyframe's curve handle, relative to the keyframe: `[frames, value]`.
+pub type KeyframeHandle = [f64; 2];
+
+/// One keyframe of one channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub frame: f64,
+    pub value: f64,
+    /// Incoming curve handle; absent means a straight segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<KeyframeHandle>,
+    /// Outgoing curve handle; absent means a straight segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<KeyframeHandle>,
+}
+
+/// A keyframe animation of a value (converted Wallpaper Engine timelines).
+/// A segment between two keyframes is a cubic Bézier through their handles,
+/// or a straight line where both handles are absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyframeTrack {
+    /// Frames per second of the track's frame numbers.
+    pub fps: f64,
+    /// Length of one cycle in frames.
+    pub length: f64,
+    #[serde(default)]
+    pub mode: TrackMode,
+    /// Loop mode: interpolate from the last keyframe back to the first,
+    /// instead of holding the last value until the cycle restarts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap: bool,
+    /// One keyframe list per component (1 for a number, 3 for a colour).
+    pub channels: Vec<Vec<Keyframe>>,
+}
+
 /// `ShaderPass::src`. The output of each pass is fed as `iChannel0` into the
 /// next pass (unless overridden via `inputs`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +309,10 @@ pub struct ShaderPass {
     /// [`LayerDef::property_scripts`].
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub property_scripts: HashMap<String, String>,
+    /// Properties driven by a keyframe track: see
+    /// [`LayerDef::property_animations`].
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub property_animations: HashMap<String, KeyframeTrack>,
 }
 
 /// A group of related layers that map to a single WE scene object.
@@ -351,6 +403,13 @@ pub struct LayerDef {
     /// default is its starting value. Converted WE scenes only.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub property_scripts: HashMap<String, String>,
+    /// Properties animated by a keyframe track, keyed like `properties`
+    /// (colours have three channels, 0–1). Converted WE scenes only.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub property_animations: HashMap<String, KeyframeTrack>,
+    /// Keyframe track for `opacity` (one channel), replacing it while it plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity_animation: Option<KeyframeTrack>,
     /// Loop the video (video layers only).
     #[serde(default = "default_true")]
     pub loop_video: bool,

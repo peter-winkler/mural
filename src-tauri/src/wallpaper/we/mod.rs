@@ -3,6 +3,7 @@
 //! Provides a single public entry point, `convert_wallpaper`, plus a rich set
 //! of sub-modules that handle each step of the conversion pipeline.
 
+pub mod animation;
 pub mod assets;
 pub mod blend;
 pub mod effects;

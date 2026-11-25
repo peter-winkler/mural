@@ -204,6 +204,16 @@ Layered scenes produced by the Wallpaper Engine converter use two extra fields:
   (`thisScene.getLayer`, `thisLayer`) is stubbed, so a script that depends on it
   keeps its value. A script that throws is stopped and its property keeps its
   last value.
+- `property_animations` (on a shader layer or pass): property key → keyframe
+  track; `opacity_animation` (on a layer): a one-channel track for `opacity`.
+  A track is `{fps, length, mode, wrap, channels}`: `length` is in frames,
+  `mode` is `single` (play once and hold), `loop` or `mirror` (ping-pong),
+  `wrap` (loop only) interpolates from the last keyframe back to the first,
+  and `channels` holds one keyframe list per component (three for a colour,
+  0–1). A keyframe is `{frame, value, back?, front?}`; the optional handles are
+  `[frames, value]` offsets, and a segment is a cubic Bézier through them, or a
+  straight line where both are absent. Animations apply before scripts, so a
+  script sees the animated value.
 
 ---
 

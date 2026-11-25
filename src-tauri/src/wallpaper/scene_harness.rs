@@ -284,6 +284,9 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             },
             "parallax": layer.parallax,
         });
+        if let Some(a) = &layer.opacity_animation {
+            entry["opacityAnim"] = serde_json::to_value(a)?;
+        }
 
         // iChannel inputs: split into FBO layer-ID refs and static file refs.
         // Layer IDs never contain dots; filenames always do (e.g. ".png").
@@ -501,7 +504,8 @@ fn build_property_uniform_map(manifest: &MuralManifest) -> String {
             continue;
         }
         // Helper closure to push one property entry.
-        let mut push = |ns: &str, key: &str, prop: &PropertyDef, script: Option<&String>| {
+        let mut push = |ns: &str, key: &str, prop: &PropertyDef, script: Option<&String>,
+                        anim: Option<&crate::wallpaper::manifest::KeyframeTrack>| {
             let glsl_type = match prop.glsl_type() {
                 Some(t) => t,
                 None    => return,
@@ -525,22 +529,25 @@ fn build_property_uniform_map(manifest: &MuralManifest) -> String {
             let script_field = script
                 .map(|s| format!(", \"script\": {}", serde_json::to_string(s).unwrap()))
                 .unwrap_or_default();
+            let anim_field = anim
+                .map(|a| format!(", \"anim\": {}", serde_json::to_string(a).unwrap()))
+                .unwrap_or_default();
             entries.push(format!(
-                "  {}: {{ \"name\": {}, \"type\": {}{}{} }}",
-                ns_key, name_json, type_json, options_field, script_field
+                "  {}: {{ \"name\": {}, \"type\": {}{}{}{} }}",
+                ns_key, name_json, type_json, options_field, script_field, anim_field
             ));
         };
 
         // Layer-level properties → "layerId.key"
         for (key, prop) in &layer.properties {
-            push(&layer.id, key, prop, layer.property_scripts.get(key));
+            push(&layer.id, key, prop, layer.property_scripts.get(key), layer.property_animations.get(key));
         }
 
         // Per-pass properties → "layerId:passN.key" (N is 1-indexed, matching srcKey)
         for (i, pass) in layer.passes.iter().enumerate() {
             let pass_ns = format!("{}:pass{}", layer.id, i + 1);
             for (key, prop) in &pass.properties {
-                push(&pass_ns, key, prop, pass.property_scripts.get(key));
+                push(&pass_ns, key, prop, pass.property_scripts.get(key), pass.property_animations.get(key));
             }
         }
     }
@@ -774,6 +781,8 @@ mod tests {
     fn shader_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:              id.to_string(),
             name:            id.to_string(),
             layer_type:      LayerType::Shader,
@@ -802,6 +811,8 @@ mod tests {
     fn color_layer(id: &str, hex: &str) -> LayerDef {
         LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:              id.to_string(),
             name:            id.to_string(),
             layer_type:      LayerType::Color,
@@ -830,6 +841,8 @@ mod tests {
     fn image_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:              id.to_string(),
             name:            id.to_string(),
             layer_type:      LayerType::Image,
@@ -858,6 +871,8 @@ mod tests {
     fn video_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:              id.to_string(),
             name:            id.to_string(),
             layer_type:      LayerType::Video,
@@ -1021,6 +1036,8 @@ mod tests {
         let mut manifest = empty_scene();
         let mut layer = LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:              "img".to_string(),
             name:            "Image".to_string(),
             layer_type:      LayerType::Image,
@@ -1498,6 +1515,8 @@ void main() {
         // Clock text layer — dynamic (re-renders every frame for live time)
         let mut clock_layer = LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:            "clock".to_string(),
             name:          "Clock".to_string(),
             layer_type:    LayerType::Text,
@@ -1539,6 +1558,8 @@ void main() {
         // Date + weekday below the clock
         let date_layer = LayerDef {
             property_scripts: Default::default(),
+            property_animations: Default::default(),
+            opacity_animation: None,
             id:            "date".to_string(),
             name:          "Date".to_string(),
             layer_type:    LayerType::Text,

@@ -195,6 +195,10 @@ export interface LayerDef {
   properties?: PropertyMap;
   /** SceneScript source per property key; the script's update(value) drives it each frame (converted WE scenes). */
   property_scripts?: Record<string, string>;
+  /** Keyframe track per property key (converted WE scenes). */
+  property_animations?: Record<string, KeyframeTrack>;
+  /** Keyframe track for opacity (converted WE scenes). */
+  opacity_animation?: KeyframeTrack;
   /** Loop the video (video layers only). */
   loop_video?: boolean;
   /** Fit mode for video/image layers. */
@@ -239,6 +243,8 @@ export interface ShaderPass {
   properties?: PropertyMap;
   /** SceneScript source per property key (see LayerDef.property_scripts). */
   property_scripts?: Record<string, string>;
+  /** Keyframe track per property key (see LayerDef.property_animations). */
+  property_animations?: Record<string, KeyframeTrack>;
 }
 
 // ─── Layer groups ─────────────────────────────────────────────────────────────
@@ -384,4 +390,15 @@ export async function getNativeWallpaperProperties(
   wallpaperPath: string
 ): Promise<PropertyValues> {
   return apiCall("get_native_wallpaper_properties", { wallpaper_path: wallpaperPath });
+}
+
+/** A keyframe animation (docs/mural-format.md, "Converted Wallpaper Engine scenes"). */
+export interface KeyframeTrack {
+  fps: number;
+  /** Cycle length in frames. */
+  length: number;
+  mode?: "single" | "loop" | "mirror";
+  wrap?: boolean;
+  /** One keyframe list per component. */
+  channels: { frame: number; value: number; back?: [number, number]; front?: [number, number] }[][];
 }

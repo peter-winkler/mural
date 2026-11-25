@@ -15,14 +15,29 @@ pub fn we_value_to_f64(v: &serde_json::Value) -> Option<f64> {
     }
 }
 
-/// Serde adapter: deserialize an `Option<f64>` that tolerates the property-bound
-/// `{"user","value"}` map form WE uses for animatable scalars (e.g. `alpha`).
-fn de_we_opt_f64<'de, D>(de: D) -> Result<Option<f64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let v = serde_json::Value::deserialize(de)?;
-    Ok(we_value_to_f64(&v))
+/// A WE scalar that may be fixed, property-bound (`{"user", "value"}`) or a
+/// timeline animation (`{"animation", "value"}`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeScalar {
+    /// The fixed, bound-default or animation-start value.
+    pub value: Option<f64>,
+    pub animation: Option<crate::wallpaper::manifest::KeyframeTrack>,
+}
+
+impl WeScalar {
+    pub fn fixed(v: f64) -> Self {
+        WeScalar { value: Some(v), animation: None }
+    }
+}
+
+impl<'de> Deserialize<'de> for WeScalar {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(de)?;
+        Ok(WeScalar {
+            value: we_value_to_f64(&v),
+            animation: super::animation::parse_we_animation(&v).filter(|t| t.channels.len() == 1),
+        })
+    }
 }
 
 /// The result of a successful WE→Mural conversion.
@@ -107,9 +122,9 @@ pub struct WeObject {
     #[serde(default = "serde_json::Value::default")]
     pub visible: serde_json::Value,
     // `alpha` is normally a number, but WE also property-binds it as
-    // `{"user": "<prop>", "value": <number>}` — accept either form.
-    #[serde(default, deserialize_with = "de_we_opt_f64")]
-    pub alpha: Option<f64>,
+    // `{"user": "<prop>", "value": <number>}` or animates it — accept any form.
+    #[serde(default)]
+    pub alpha: WeScalar,
     // WE stores these as space-separated strings: "x y z"
     // They may also be absent (separators, sound-only objects, etc.)
     #[serde(default)]

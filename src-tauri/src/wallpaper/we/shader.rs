@@ -1361,8 +1361,41 @@ fn inline_vertex_varyings(
 /// as uniform name → script source. Scans the fragment and vertex shaders'
 /// annotated uniform declarations to map material names to uniforms.
 pub fn scripted_material_uniforms(frag_src: &str, ctx: &WeGlslContext) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    if !ctx.const_shader_values.values().any(|v| v.get("script").is_some()) {
+    material_uniform_values(frag_src, ctx)
+        .into_iter()
+        .filter_map(|(u, v)| Some((u, v.get("script")?.as_str()?.to_string())))
+        .collect()
+}
+
+/// Uniform name → keyframe track, for material values that are WE timeline
+/// animations. Only tracks whose channel count fits the uniform's property
+/// (1 for a slider, 3 for a colour) are kept; `props` are the extracted ones.
+pub fn animated_material_uniforms(
+    frag_src: &str,
+    ctx: &WeGlslContext,
+    props: &HashMap<String, crate::wallpaper::manifest::PropertyDef>,
+) -> HashMap<String, crate::wallpaper::manifest::KeyframeTrack> {
+    use crate::wallpaper::manifest::PropertyDef;
+    material_uniform_values(frag_src, ctx)
+        .into_iter()
+        .filter_map(|(u, v)| {
+            let track = super::animation::parse_we_animation(v)?;
+            let want = match props.get(&u)? {
+                PropertyDef::Slider { .. } => 1,
+                PropertyDef::Color { .. } => 3,
+                _ => return None,
+            };
+            (track.channels.len() == want).then_some((u, track))
+        })
+        .collect()
+}
+
+/// The scene's material value for each annotated material uniform of the
+/// fragment and vertex shaders that has one (an object: scripted, animated
+/// or user-bound), first declaration wins.
+fn material_uniform_values<'a>(frag_src: &str, ctx: &'a WeGlslContext) -> Vec<(String, &'a JsonValue)> {
+    let mut out: Vec<(String, &JsonValue)> = Vec::new();
+    if !ctx.const_shader_values.values().any(|v| v.is_object()) {
         return out;
     }
     let re = Regex::new(r#"(?m)^\s*uniform\s+\w+\s+(\w+)\s*;\s*//\s*(\{.*\})\s*$"#).unwrap();
@@ -1371,10 +1404,9 @@ pub fn scripted_material_uniforms(frag_src: &str, ctx: &WeGlslContext) -> HashMa
         for c in re.captures_iter(src) {
             let Ok(meta) = serde_json::from_str::<JsonValue>(c[2].trim_end_matches('\r')) else { continue };
             let Some(mat) = meta.get("material").and_then(|v| v.as_str()) else { continue };
-            let script = ctx.const_shader_values.get(mat)
-                .and_then(|v| v.get("script")).and_then(|s| s.as_str());
-            if let Some(script) = script {
-                out.entry(c[1].to_string()).or_insert_with(|| script.to_string());
+            let Some(v) = ctx.const_shader_values.get(mat).filter(|v| v.is_object()) else { continue };
+            if !out.iter().any(|(u, _)| u == &c[1]) {
+                out.push((c[1].to_string(), v));
             }
         }
     }

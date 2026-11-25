@@ -1296,6 +1296,78 @@
     }
   }
 
+  // ── Keyframe tracks: animated property values and layer opacity ────────────
+  // A track (manifest KeyframeTrack) has fps, length (frames), mode
+  // (single|loop|mirror), wrap and one keyframe list per channel. Segments are
+  // cubic Béziers through the keyframes' [frames, value] handles, straight
+  // where both handles are absent.
+  var KeyframeTracks = (function () {
+    function segment(a, b, f) {
+      var d = b.frame - a.frame;
+      if (d <= 0) return b.value;
+      if (!a.front && !b.back) return a.value + (b.value - a.value) * (f - a.frame) / d;
+      var clampX = function (x) { return Math.min(Math.max(x, a.frame), b.frame); };
+      var x1 = a.front ? clampX(a.frame + a.front[0]) : a.frame + d / 3;
+      var y1 = a.front ? a.value + a.front[1] : a.value + (b.value - a.value) / 3;
+      var x2 = b.back ? clampX(b.frame + b.back[0]) : b.frame - d / 3;
+      var y2 = b.back ? b.value + b.back[1] : b.value - (b.value - a.value) / 3;
+      function bez(p0, p1, p2, p3, u) {
+        var v = 1 - u; return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3;
+      }
+      // x(u) is monotonic with the handles clamped into the segment: bisect.
+      var lo = 0, hi = 1, u = 0.5;
+      for (var i = 0; i < 24; i++) {
+        u = (lo + hi) / 2;
+        if (bez(a.frame, x1, x2, b.frame, u) < f) lo = u; else hi = u;
+      }
+      return bez(a.value, y1, y2, b.value, u);
+    }
+    function channelAt(keys, f, tr) {
+      var n = keys.length, first = keys[0], last = keys[n - 1];
+      if (n === 1) return first.value;
+      var wrap = tr.wrap && tr.mode === "loop";
+      if (f <= first.frame) {
+        if (!wrap) return first.value;
+        return segment({ frame: last.frame - tr.length, value: last.value, front: last.front }, first, f);
+      }
+      if (f >= last.frame) {
+        if (!wrap) return last.value;
+        return segment(last, { frame: first.frame + tr.length, value: first.value, back: first.back }, f);
+      }
+      for (var i = 1; i < n; i++) if (f <= keys[i].frame) return segment(keys[i - 1], keys[i], f);
+      return last.value;
+    }
+    function frameAt(tr, t) {
+      var f = t * tr.fps, L = tr.length;
+      if (tr.mode === "single") return Math.min(f, L);
+      if (tr.mode === "mirror") { var m = f % (2 * L); return m > L ? 2 * L - m : m; }
+      return f % L;
+    }
+    function evaluate(tr, t) {
+      var f = frameAt(tr, t);
+      return tr.channels.map(function (keys) { return channelAt(keys, f, tr); });
+    }
+    function hex(c) {
+      var h = function (x) { x = Math.round(Math.min(Math.max(x, 0), 1) * 255); return (x < 16 ? "0" : "") + x.toString(16); };
+      return "#" + h(c[0]) + h(c[1]) + h(c[2]);
+    }
+    var props = [], layers = [];
+    for (var key in PROP_META) if (PROP_META[key].anim) props.push(key);
+    LAYERS.forEach(function (l) { if (l.opacityAnim) layers.push(l); });
+    return {
+      evaluate: evaluate,
+      tick: function (t) {
+        props.forEach(function (key) {
+          var m = PROP_META[key], v = evaluate(m.anim, t);
+          PROP_VALS[key] = m.type === "vec3" ? hex(v) : v[0];
+        });
+        layers.forEach(function (l) {
+          l.opacity = Math.min(Math.max(evaluate(l.opacityAnim, t)[0], 0), 1);
+        });
+      }
+    };
+  }());
+
   // ── SceneScript: script-driven property values (converted WE scenes) ──────────
   // A PROP_META entry with a "script" is a Wallpaper Engine SceneScript module
   // whose update(value) returns the property's value each frame. Only what
@@ -1931,6 +2003,7 @@
     var t  = (ts - t0) / 1000.0;
     var dt = Math.min((ts - prevTs) / 1000.0, 0.1); // cap at 100ms to avoid physics explosion
     prevTs = ts;
+    KeyframeTracks.tick(t);
     SceneScript.tick(t, dt, W, H);
 
     // Asymmetric envelope: fast attack (30ms), slow decay (300ms).
