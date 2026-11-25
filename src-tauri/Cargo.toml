@@ -23,6 +23,10 @@ path = "src/bin/preview.rs"
 name = "verify_render"
 path = "src/bin/verify_render.rs"
 
+[[bin]]
+name = "we_convert"
+path = "src/bin/we_convert.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
