@@ -143,6 +143,8 @@ pub fn extract_effect_pipeline(
         };
 
         let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
+        let mut property_scripts = super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
+        property_scripts.retain(|k, _| extracted_props.contains_key(k));
 
         // Generate file ID: base for single-pass, base-pass0 etc for multi-pass
         let pass_id = if num_passes == 1 {
@@ -233,6 +235,7 @@ pub fn extract_effect_pipeline(
             inputs,
             input_configs,
             properties: extracted_props,
+            property_scripts,
         });
     }
 

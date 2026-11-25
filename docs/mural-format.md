@@ -187,6 +187,24 @@ GLSL type mapping per property type:
 | `select` | `uniform int` (index into `options` array) |
 | `text` | not injected as uniform |
 
+### Converted Wallpaper Engine scenes
+
+Layered scenes produced by the Wallpaper Engine converter use two extra fields:
+
+- `scene_size` (top level, `[w, h]`): the authored size of the scene's
+  coordinate space. The scene covers the screen at this aspect ratio, cropping
+  the excess, instead of being stretched to the screen.
+- `property_scripts` (on a shader layer or one of its `passes`): property key →
+  SceneScript source. The property's default is its starting value; each frame
+  the script's `update(value)` returns the new value (`init(value)` runs once
+  first). Colours are passed as `Vec3` (0–1), toggles as booleans. Scripts get a
+  subset of Wallpaper Engine's API: `engine` (`timeOfDay`, `frametime`,
+  `runtime`, `registerAudioBuffers`, timers), `WEMath`, `WEColor`, `Vec2`/`Vec3`,
+  `createScriptProperties` and a page-wide `shared` object. Layer access
+  (`thisScene.getLayer`, `thisLayer`) is stubbed, so a script that depends on it
+  keeps its value. A script that throws is stopped and its property keeps its
+  last value.
+
 ---
 
 ## Runtime Injected APIs

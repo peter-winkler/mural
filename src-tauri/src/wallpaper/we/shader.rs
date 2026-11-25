@@ -1356,6 +1356,31 @@ fn inline_vertex_varyings(
 
 // ── Array-varying (blur tap-coordinate) reconstruction ──────────────────────────
 
+/// Material uniforms whose scene value is a SceneScript
+/// (`constantshadervalues: {"<material>": {"script": "...", "value": v}}`),
+/// as uniform name → script source. Scans the fragment and vertex shaders'
+/// annotated uniform declarations to map material names to uniforms.
+pub fn scripted_material_uniforms(frag_src: &str, ctx: &WeGlslContext) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if !ctx.const_shader_values.values().any(|v| v.get("script").is_some()) {
+        return out;
+    }
+    let re = Regex::new(r#"(?m)^\s*uniform\s+\w+\s+(\w+)\s*;\s*//\s*(\{.*\})\s*$"#).unwrap();
+    let sources = [Some(frag_src), ctx.vertex_src.as_deref()];
+    for src in sources.into_iter().flatten() {
+        for c in re.captures_iter(src) {
+            let Ok(meta) = serde_json::from_str::<JsonValue>(c[2].trim_end_matches('\r')) else { continue };
+            let Some(mat) = meta.get("material").and_then(|v| v.as_str()) else { continue };
+            let script = ctx.const_shader_values.get(mat)
+                .and_then(|v| v.get("script")).and_then(|s| s.as_str());
+            if let Some(script) = script {
+                out.entry(c[1].to_string()).or_insert_with(|| script.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Annotated material uniform declarations of a vertex shader that the
 /// fragment does not declare itself, one per line.
 fn vertex_material_uniforms(vertex_src: &str, frag: &str) -> String {
@@ -1756,6 +1781,9 @@ fn derive_texture_combos(
 }
 
 fn apply_const_shader_value(mut prop: PropertyDef, scene_val: &serde_json::Value) -> PropertyDef {
+    // Scripted ({"script": ..., "value": v}) and user-bound ({"user": ...,
+    // "value": v}) values carry their starting value in "value".
+    let scene_val = scene_val.get("value").unwrap_or(scene_val);
     match &mut prop {
         PropertyDef::Slider { default, .. } => {
             if let Some(v) = scene_val

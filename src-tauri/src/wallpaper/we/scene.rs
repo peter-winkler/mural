@@ -117,6 +117,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 canvas_h,
                             ));
                             let layer = LayerDef {
+                                property_scripts: Default::default(),
                                 id: layer_id.clone(),
                                 name: obj_name.clone(),
                                 layer_type: LayerType::Image,
@@ -233,6 +234,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                         .map(|p| p.blend_mode.clone())
                                         .unwrap_or(BlendMode::Normal),
                                     properties: first_pass.properties.clone(),
+                                    property_scripts: first_pass.property_scripts.clone(),
                                     loop_video: true,
                                     fit: VideoFit::Cover,
                                     muted: false,
@@ -263,6 +265,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                     if last > img {
                         let placed = std::mem::take(&mut layers[img].transform);
                         layers[last].transform = placed;
+                        // Likewise the object's alpha: the image layer is only an
+                        // input to its effects; the last effect is what is drawn.
+                        layers[last].opacity = std::mem::replace(&mut layers[img].opacity, 1.0);
                     }
                 }
             }
@@ -717,6 +722,8 @@ pub fn extract_shader_layer(
         vertex_src: raw_vertex_src,
     };
     let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
+    let mut property_scripts = super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
+    property_scripts.retain(|k, _| extracted_props.contains_key(k));
 
     let glsl_filename = format!("{}.glsl", layer_id);
     let glsl_path = dest.join(&glsl_filename);
@@ -786,6 +793,7 @@ pub fn extract_shader_layer(
         opacity: 1.0,
         blend_mode: BlendMode::Normal,
         properties: extracted_props,
+        property_scripts,
         loop_video: true,
         fit: VideoFit::Cover,
         muted: false,
@@ -935,6 +943,7 @@ pub fn convert_text_object(
     );
 
     Some(LayerDef {
+        property_scripts: Default::default(),
         id: layer_id.to_string(),
         name: obj_name.to_string(),
         layer_type: LayerType::Text,

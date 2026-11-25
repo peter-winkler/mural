@@ -63,13 +63,17 @@
   // not affected.
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
 
-  // ── Error overlay (visible in creator preview for GLSL debugging) ────────────
+  // ── Error overlay (creator preview only, for GLSL debugging) ─────────────────
+  // Never on the desktop: a wallpaper with one broken effect still renders the
+  // rest, and the errors are in the console (MURAL_RUNTIME_CONSOLE=1).
+  var SHOW_ERRORS = {{SHOW_ERRORS}};
   var _errDiv = document.createElement("div");
   _errDiv.style.cssText = "position:fixed;top:0;left:0;right:0;background:rgba(200,0,0,0.85);" +
     "color:#fff;font:11px/1.4 monospace;padding:6px 8px;max-height:40%;overflow-y:auto;" +
     "white-space:pre-wrap;z-index:9999;display:none;pointer-events:none;";
   document.body.appendChild(_errDiv);
   function _showErr(msg) {
+    if (!SHOW_ERRORS) return;
     _errDiv.style.display = "block";
     _errDiv.textContent += msg + "\n";
   }
@@ -421,12 +425,20 @@
 
   // ── Shader layer programs ────────────────────────────────────────────────────
 
-  function propDeclsForLayer(lid) {
-    var out = [];
-    for (var key in PROP_META) {
-      if (key.slice(0, lid.length + 1) === lid + ".") {
-        var m = PROP_META[key];
-        out.push("uniform " + m.type + " " + m.name + ";");
+  // Uniform declarations for the properties of the given namespaces, each
+  // uniform once: a pass program sees both its layer's and its own properties,
+  // which often share names (every bloom pass has its own u_strength).
+  function propDeclsForLayer() {
+    var out = [], seen = {};
+    for (var a = 0; a < arguments.length; a++) {
+      var lid = arguments[a];
+      for (var key in PROP_META) {
+        if (key.slice(0, lid.length + 1) === lid + ".") {
+          var m = PROP_META[key];
+          if (seen[m.name]) continue;
+          seen[m.name] = true;
+          out.push("uniform " + m.type + " " + m.name + ";");
+        }
       }
     }
     return out.join("\n");
@@ -573,9 +585,8 @@
       "uniform float g_Alpha;",
       "uniform float g_UserAlpha;",
       "uniform float g_Daytime;",
-      propDeclsForLayer(propsLayerId),
-      // Pass-specific properties (keyed as "layerId:passN.prop" in PROP_META).
-      propDeclsForLayer(srcKey),
+      // Layer and pass-specific properties ("layerId:passN.prop" in PROP_META).
+      propDeclsForLayer(srcKey, propsLayerId),
       src
     ].join("\n");
     var p = linkWith(VERT_XFORM, frag);
@@ -1285,6 +1296,190 @@
     }
   }
 
+  // ── SceneScript: script-driven property values (converted WE scenes) ──────────
+  // A PROP_META entry with a "script" is a Wallpaper Engine SceneScript module
+  // whose update(value) returns the property's value each frame. Only what
+  // shader-value scripts use is provided: engine (time, audio), WEMath,
+  // WEColor, Vec2/Vec3, createScriptProperties and a shared object. Layer
+  // access (thisScene/thisLayer) is stubbed: such scripts keep their value.
+  var SceneScript = (function () {
+    function Vec2(x, y) {
+      if (!(this instanceof Vec2)) return new Vec2(x, y);
+      if (x && typeof x === "object") { y = x.y; x = x.x; }
+      this.x = +x || 0; this.y = (y === undefined ? this.x : +y) || 0;
+    }
+    function Vec3(x, y, z) {
+      if (!(this instanceof Vec3)) return new Vec3(x, y, z);
+      if (typeof x === "string") { var p = x.trim().split(/\s+/); x = p[0]; y = p[1]; z = p[2]; }
+      if (x && typeof x === "object") { z = x.z; y = x.y; x = x.x; }
+      this.x = +x || 0;
+      this.y = (y === undefined ? this.x : +y) || 0;
+      this.z = (z === undefined ? (y === undefined ? this.x : 0) : +z) || 0;
+    }
+    function vecOps(C, keys) {
+      function op(f) {
+        return function (o) {
+          var r = new C(this), sc = typeof o === "number";
+          keys.forEach(function (k) { r[k] = f(r[k], sc ? o : (o && o[k]) || 0); });
+          return r;
+        };
+      }
+      C.prototype.add = op(function (a, b) { return a + b; });
+      C.prototype.subtract = op(function (a, b) { return a - b; });
+      C.prototype.multiply = op(function (a, b) { return a * b; });
+      C.prototype.divide = op(function (a, b) { return b ? a / b : 0; });
+      C.prototype.copy = function () { return new C(this); };
+      C.prototype.dot = function (o) { var t = this; return keys.reduce(function (s, k) { return s + t[k] * o[k]; }, 0); };
+      C.prototype.length = function () { return Math.sqrt(this.dot(this)); };
+      C.prototype.normalize = function () { var l = this.length(); return l ? this.divide(l) : this.copy(); };
+      C.prototype.mix = function (o, a) { return this.add(new C(o).subtract(this).multiply(a)); };
+      C.prototype.toString = function () { var t = this; return keys.map(function (k) { return t[k]; }).join(" "); };
+    }
+    vecOps(Vec2, ["x", "y"]); vecOps(Vec3, ["x", "y", "z"]);
+    Vec3.prototype.cross = function (o) {
+      return new Vec3(this.y * o.z - this.z * o.y, this.z * o.x - this.x * o.z, this.x * o.y - this.y * o.x);
+    };
+    var WEMath = {
+      PI: Math.PI, TWO_PI: Math.PI * 2, deg2rad: Math.PI / 180, rad2deg: 180 / Math.PI,
+      clamp: function (v, a, b) { return Math.min(Math.max(v, a), b); },
+      mix: function (a, b, t) { return a + (b - a) * t; },
+      lerp: function (a, b, t) { return a + (b - a) * t; },
+      fract: function (v) { return v - Math.floor(v); },
+      sign: Math.sign,
+      smoothStep: function (e0, e1, v) {
+        var x = e1 === e0 ? (v < e0 ? 0 : 1) : Math.min(Math.max((v - e0) / (e1 - e0), 0), 1);
+        return x * x * (3 - 2 * x);
+      }
+    };
+    var WEColor = {
+      rgb2hsv: function (c) {
+        var r = c.x, g = c.y, b = c.z, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0;
+        if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+        h /= 6; if (h < 0) h += 1;
+        return new Vec3(h, mx ? d / mx : 0, mx);
+      },
+      hsv2rgb: function (c) {
+        var h = c.x * 6, s = c.y, v = c.z, i = Math.floor(h), f = h - i;
+        var p = v * (1 - s), q = v * (1 - s * f), u = v * (1 - s * (1 - f));
+        var m = [[v, u, p], [q, v, p], [p, v, u], [p, q, v], [u, p, v], [v, p, q]][((i % 6) + 6) % 6];
+        return new Vec3(m[0], m[1], m[2]);
+      },
+      normalizeColor: function (c) { return new Vec3(c).divide(255); },
+      expandColor: function (c) { return new Vec3(c).multiply(255); }
+    };
+    var audioBufs = [];
+    var engine = {
+      frametime: 0, runtime: 0, timeOfDay: 0, userProperties: {},
+      AUDIO_RESOLUTION_16: 16, AUDIO_RESOLUTION_32: 32, AUDIO_RESOLUTION_64: 64,
+      screenResolution: new Vec2(0, 0), canvasSize: new Vec2(0, 0),
+      isDesktopDevice: function () { return true; }, isMobileDevice: function () { return false; },
+      isWallpaper: function () { return true; }, isScreensaver: function () { return false; },
+      isRunningInEditor: function () { return false; },
+      registerAudioBuffers: function (n) {
+        n = n || 16;
+        var b = { resolution: n, left: new Float32Array(n), right: new Float32Array(n), average: new Float32Array(n) };
+        audioBufs.push(b); return b;
+      },
+      setTimeout: function (f, ms) { return setTimeout(f, ms); },
+      setInterval: function (f, ms) { return setInterval(f, ms); },
+      clearTimeout: function (h) { clearTimeout(h); }, clearInterval: function (h) { clearInterval(h); }
+    };
+    var layerStub = new Proxy({}, { get: function (_, k) { return k === "getParent" ? function () { return null; } : undefined; } });
+    var thisScene = { getLayer: function () { return layerStub; }, getLayerCount: function () { return 0; } };
+    function createScriptProperties() {
+      var props = {};
+      var b = {
+        finish: function () { return props; }
+      };
+      ["addSlider", "addCheckbox", "addCombo", "addColor", "addText", "addTextInput", "addFile", "addDirectory"]
+        .forEach(function (m) { b[m] = function (d) { if (d && d.name) props[d.name] = d.value; return b; }; });
+      return b;
+    }
+    var shared = {};
+    var mods = { WEMath: WEMath, WEColor: WEColor, WEVector: { Vec2: Vec2, Vec3: Vec3 } };
+
+    function compile(src) {
+      var body = String(src)
+        .replace(/^\s*import\s+\*\s+as\s+(\w+)\s+from\s+['"](\w+)['"];?/gm, "var $1 = __mods['$2'] || {};")
+        .replace(/^\s*import\s*\{([^}]*)\}\s*from\s+['"](\w+)['"];?/gm, function (_, names, mod) {
+          return "var {" + names.replace(/\bas\b/g, ":") + "} = __mods['" + mod + "'] || {};";
+        })
+        .replace(/^\s*import\s+[^;]*;?/gm, "")
+        .replace(/\bexport\s+default\s+/g, "")
+        .replace(/\bexport\s+(function|let|var|const|class)\b/g, "$1");
+      var exportsList = "update init applyUserProperties scriptProperties".split(" ");
+      body += "\nreturn {" + exportsList.map(function (n) {
+        return n + ": typeof " + n + " !== 'undefined' ? " + n + " : undefined";
+      }).join(", ") + "};";
+      var f = new Function("engine", "input", "shared", "thisScene", "thisLayer", "createScriptProperties",
+                           "Vec2", "Vec3", "WEMath", "WEColor", "__mods", "console", body);
+      return f(engine, { cursorWorldPosition: new Vec3(0, 0, 0), cursorScreenPosition: new Vec2(0, 0) },
+               shared, thisScene, layerStub, createScriptProperties, Vec2, Vec3, WEMath, WEColor, mods, console);
+    }
+
+    // Property value <-> script value: colours are Vec3 in 0..1, toggles bool.
+    function toScript(meta, v) {
+      if (meta.type === "vec3") { var c = hexToRgb(String(v)); return new Vec3(c[0], c[1], c[2]); }
+      return typeof v === "boolean" ? v : +v;
+    }
+    function fromScript(meta, r, old) {
+      if (r === undefined || r === null) return old;
+      if (meta.type === "vec3") {
+        var c = (typeof r === "object") ? r : new Vec3(r);
+        if (!isFinite(c.x) || !isFinite(c.y) || !isFinite(c.z)) return old;
+        var h = function (x) { x = Math.round(Math.min(Math.max(x, 0), 1) * 255); return (x < 16 ? "0" : "") + x.toString(16); };
+        return "#" + h(c.x) + h(c.y) + h(c.z);
+      }
+      if (typeof r === "object") r = r.x; // a Vec returned for a scalar
+      if (typeof old === "boolean") return !!r;
+      return isFinite(+r) ? +r : old;
+    }
+
+    var running = [];
+    for (var key in PROP_META) {
+      var meta = PROP_META[key];
+      if (!meta.script) continue;
+      try {
+        var mod = compile(meta.script);
+        if (typeof mod.update !== "function") continue;
+        if (typeof mod.init === "function") {
+          var iv = mod.init(toScript(meta, PROP_VALS[key]));
+          PROP_VALS[key] = fromScript(meta, iv, PROP_VALS[key]);
+        }
+        running.push({ key: key, meta: meta, mod: mod });
+      } catch (e) {
+        console.warn("[mural/scene] script for " + key + " failed to load: " + e);
+      }
+    }
+
+    return {
+      count: running.length,
+      tick: function (t, dt, w, h) {
+        if (!running.length) return;
+        var now = new Date();
+        engine.frametime = dt; engine.runtime = t;
+        engine.timeOfDay = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
+        engine.screenResolution = new Vec2(w, h); engine.canvasSize = new Vec2(w, h);
+        var bands = (window.MuralAudio && window.MuralAudio.bands) || [];
+        audioBufs.forEach(function (b) {
+          for (var i = 0; i < b.resolution; i++) {
+            var v = bands.length ? bands[Math.min(bands.length - 1, Math.floor(i * bands.length / b.resolution))] : 0;
+            b.left[i] = b.right[i] = b.average[i] = v;
+          }
+        });
+        for (var i = running.length - 1; i >= 0; i--) {
+          var r = running[i];
+          try {
+            PROP_VALS[r.key] = fromScript(r.meta, r.mod.update(toScript(r.meta, PROP_VALS[r.key])), PROP_VALS[r.key]);
+          } catch (e) {
+            console.warn("[mural/scene] script for " + r.key + " stopped: " + e);
+            running.splice(i, 1);
+          }
+        }
+      }
+    };
+  }());
+
   // ── window.MuralConfig / MuralAudio ──────────────────────────────────────────
 
   var _listeners = {};
@@ -1736,6 +1931,7 @@
     var t  = (ts - t0) / 1000.0;
     var dt = Math.min((ts - prevTs) / 1000.0, 0.1); // cap at 100ms to avoid physics explosion
     prevTs = ts;
+    SceneScript.tick(t, dt, W, H);
 
     // Asymmetric envelope: fast attack (30ms), slow decay (300ms).
     if (window.MuralAudio && window.MuralAudio.enabled) {

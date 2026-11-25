@@ -516,6 +516,7 @@ pub fn convert_particle_object(
     ));
 
     Some(LayerDef {
+        property_scripts: Default::default(),
         id: layer_id.to_string(),
         name: obj_name.to_string(),
         layer_type: LayerType::Particle,

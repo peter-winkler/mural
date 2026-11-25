@@ -403,6 +403,7 @@ pub async fn add_scene_layer(
     };
 
     let layer = LayerDef {
+        property_scripts: Default::default(),
         id,
         name,
         layer_type: ltype,

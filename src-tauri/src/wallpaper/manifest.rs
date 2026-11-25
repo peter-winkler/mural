@@ -257,6 +257,10 @@ pub struct ShaderPass {
     /// Per-pass user-configurable properties.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub properties: HashMap<String, PropertyDef>,
+    /// Properties driven by a script, keyed like `properties`: see
+    /// [`LayerDef::property_scripts`].
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub property_scripts: HashMap<String, String>,
 }
 
 /// A group of related layers that map to a single WE scene object.
@@ -341,6 +345,12 @@ pub struct LayerDef {
     /// User-configurable properties (shader layers only).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub properties: HashMap<String, PropertyDef>,
+    /// Properties whose value a script computes every frame, keyed like
+    /// `properties`. The script is a Wallpaper Engine SceneScript module
+    /// exporting `update(value)` (and optionally `init(value)`); the property's
+    /// default is its starting value. Converted WE scenes only.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub property_scripts: HashMap<String, String>,
     /// Loop the video (video layers only).
     #[serde(default = "default_true")]
     pub loop_video: bool,

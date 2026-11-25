@@ -193,6 +193,8 @@ export interface LayerDef {
   blend_mode: BlendMode;
   /** User-configurable properties (shader layers only). */
   properties?: PropertyMap;
+  /** SceneScript source per property key; the script's update(value) drives it each frame (converted WE scenes). */
+  property_scripts?: Record<string, string>;
   /** Loop the video (video layers only). */
   loop_video?: boolean;
   /** Fit mode for video/image layers. */
@@ -235,6 +237,8 @@ export interface ShaderPass {
   inputs?: Record<number, string>;
   /** Per-pass properties. */
   properties?: PropertyMap;
+  /** SceneScript source per property key (see LayerDef.property_scripts). */
+  property_scripts?: Record<string, string>;
 }
 
 // ─── Layer groups ─────────────────────────────────────────────────────────────
