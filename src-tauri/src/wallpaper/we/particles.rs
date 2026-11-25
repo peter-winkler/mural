@@ -253,9 +253,17 @@ pub fn convert_particle_object(
                 stop.color = format!("#{:02x}{:02x}{:02x}", r, g, b);
             }
         }
-        if (inst_alpha - 1.0).abs() > 0.01 {
+        // alpharandom: each particle's initial alpha is random in [min, max]
+        // (linux-wallpaperengine's defaults: 0.05..1); use the mean.
+        let alpha_init = find_init("alpharandom").map(|e| {
+            let mn = e.get("min").and_then(|v| v.as_f64()).unwrap_or(0.05);
+            let mx = e.get("max").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            (mn + mx) / 2.0
+        }).unwrap_or(1.0);
+        let alpha_scale = inst_alpha * alpha_init;
+        if (alpha_scale - 1.0).abs() > 0.001 {
             for stop in &mut grad {
-                stop.alpha *= inst_alpha;
+                stop.alpha *= alpha_scale;
             }
         }
         // If no gradient from preset but we have a colorn, create a simple two-stop gradient.
@@ -410,11 +418,13 @@ pub fn convert_particle_object(
                 e.get("name").and_then(|n| n.as_str()) == Some(name)
             }))
     };
+    // Absent keys default to 0.5 (fade in over the first half, out over the
+    // second), as in linux-wallpaperengine's parser.
     let fade_in = find_op("alphafade")
-        .and_then(|e| e.get("fadeintime").and_then(|v| v.as_f64()))
+        .map(|e| e.get("fadeintime").and_then(|v| v.as_f64()).unwrap_or(0.5))
         .filter(|&v| v > 0.0);
     let fade_out = find_op("alphafade")
-        .and_then(|e| e.get("fadeouttime").and_then(|v| v.as_f64()))
+        .map(|e| e.get("fadeouttime").and_then(|v| v.as_f64()).unwrap_or(0.5))
         .filter(|&v| v < 1.0);
 
     // Turbulent random velocity from turbulentvelocityrandom initializer.
@@ -548,7 +558,9 @@ fn extract_color_gradient(particle_json: &serde_json::Value) -> Vec<ColorStop> {
             e.get("name").and_then(|n| n.as_str()) == Some("colorrandom")
         }))
     {
-        // Use the average of min/max as the particle color (fade out at end of life)
+        // WE picks one colour in [min, max] per particle and keeps it; the
+        // gradient approximates that spread over the lifetime. Alpha stays
+        // constant: fading is the alphafade operator's job (fade_in/fade_out).
         let min_hex = cr.get("min").and_then(|v| v.as_str())
             .and_then(we_color_to_hex_0_255)
             .unwrap_or_else(|| "#ffffff".to_string());
@@ -557,8 +569,7 @@ fn extract_color_gradient(particle_json: &serde_json::Value) -> Vec<ColorStop> {
             .unwrap_or_else(|| "#ffffff".to_string());
         return vec![
             ColorStop { t: 0.0, color: min_hex, alpha: 1.0 },
-            ColorStop { t: 0.5, color: max_hex.clone(), alpha: 0.8 },
-            ColorStop { t: 1.0, color: max_hex, alpha: 0.0 },
+            ColorStop { t: 1.0, color: max_hex, alpha: 1.0 },
         ];
     }
 
@@ -568,7 +579,7 @@ fn extract_color_gradient(particle_json: &serde_json::Value) -> Vec<ColorStop> {
         .unwrap_or_else(|| "#ffffff".to_string());
     vec![
         ColorStop { t: 0.0, color: color.clone(), alpha: 1.0 },
-        ColorStop { t: 1.0, color, alpha: 0.0 },
+        ColorStop { t: 1.0, color, alpha: 1.0 },
     ]
 }
 
@@ -664,7 +675,7 @@ fn extract_sprite(
     // 1. Try in scene pkg
     if let Ok(Some(bytes)) = pkg.read_file(&tex_pkg_path) {
         let basename2 = format!("{}-sprite", layer_id);
-        if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(&bytes, dest, &basename2, warnings) {
+        if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
             return out.file_name().map(|n| n.to_string_lossy().into_owned());
         }
     }
@@ -674,7 +685,7 @@ fn extract_sprite(
     if local_tex.exists() {
         if let Ok(bytes) = std::fs::read(&local_tex) {
             let basename2 = format!("{}-sprite", layer_id);
-            if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(&bytes, dest, &basename2, warnings) {
+            if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
                 return out.file_name().map(|n| n.to_string_lossy().into_owned());
             }
         }
@@ -688,7 +699,7 @@ fn extract_sprite(
         if global_tex.exists() {
             if let Ok(bytes) = std::fs::read(&global_tex) {
                 let basename2 = format!("{}-sprite", layer_id);
-                if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(&bytes, dest, &basename2, warnings) {
+                if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
                     return out.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }
@@ -699,7 +710,7 @@ fn extract_sprite(
         if global_tex2.exists() && global_tex2 != global_tex {
             if let Ok(bytes) = std::fs::read(&global_tex2) {
                 let basename2 = format!("{}-sprite", layer_id);
-                if let Ok(Some(out)) = crate::wallpaper::tex::extract_tex(&bytes, dest, &basename2, warnings) {
+                if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
                     return out.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }

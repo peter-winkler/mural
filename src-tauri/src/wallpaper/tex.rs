@@ -83,6 +83,30 @@ pub fn extract_tex(
     basename: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<PathBuf>> {
+    extract_tex_as(tex_data, dest_dir, basename, warnings, false)
+}
+
+/// Like [`extract_tex`], for a texture WE draws as *colour* (an image object's
+/// own texture, a particle sprite). WE's `ConvertTexture0Format` reads those
+/// one- and two-channel formats specially: RG88 is luminance+alpha (`rrrg`)
+/// and R8 is an alpha mask over white (`1,1,1,r`). Effect inputs (masks,
+/// normal maps) are sampled raw, so they go through [`extract_tex`] instead.
+pub fn extract_color_tex(
+    tex_data: &[u8],
+    dest_dir: &Path,
+    basename: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<PathBuf>> {
+    extract_tex_as(tex_data, dest_dir, basename, warnings, true)
+}
+
+fn extract_tex_as(
+    tex_data: &[u8],
+    dest_dir: &Path,
+    basename: &str,
+    warnings: &mut Vec<String>,
+    color: bool,
+) -> Result<Option<PathBuf>> {
     let hdr = parse_texv_header(tex_data)?;
 
     if hdr.data_off > tex_data.len() {
@@ -182,10 +206,11 @@ pub fn extract_tex(
             }
             let mut rgba = Vec::with_capacity((sw as usize) * (sh as usize) * 4);
             for chunk in raw[..expected].chunks_exact(2) {
-                rgba.push(chunk[0]); // R
-                rgba.push(chunk[1]); // G
-                rgba.push(0);        // B
-                rgba.push(255);      // A
+                if color {
+                    rgba.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]); // rrrg
+                } else {
+                    rgba.extend_from_slice(&[chunk[0], chunk[1], 0, 255]);
+                }
             }
             image::DynamicImage::ImageRgba8(
                 image::RgbaImage::from_raw(sw, sh, rgba).context("RG88: RgbaImage creation failed")?,
@@ -197,9 +222,16 @@ pub fn extract_tex(
             if raw.len() < expected {
                 bail!("Texture '{}': R8 needs {} bytes, got {}", basename, expected, raw.len());
             }
-            image::DynamicImage::ImageLuma8(
-                image::GrayImage::from_raw(sw, sh, raw[..expected].to_vec()).context("R8: GrayImage creation failed")?,
-            )
+            if color {
+                let la: Vec<u8> = raw[..expected].iter().flat_map(|&a| [255, a]).collect();
+                image::DynamicImage::ImageLumaA8(
+                    image::GrayAlphaImage::from_raw(sw, sh, la).context("R8: GrayAlphaImage creation failed")?,
+                )
+            } else {
+                image::DynamicImage::ImageLuma8(
+                    image::GrayImage::from_raw(sw, sh, raw[..expected].to_vec()).context("R8: GrayImage creation failed")?,
+                )
+            }
         }
 
         // ── DXT block-compressed formats ────────────────────────────────────
@@ -594,6 +626,26 @@ mod tests {
         let out = extract_tex(&data, &dir, "test_r8", &mut w).unwrap().unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         assert_eq!(out.extension().unwrap(), "png");
+    }
+
+    #[test]
+    fn test_color_tex_one_and_two_channel_formats() {
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        // RG88 as colour: luminance + alpha (WE `rrrg`).
+        let data = build_texv(FMT_RG88, 2, 1, FIF_UNKNOWN, 0, 0, &[200, 50, 10, 255]);
+        let out = extract_color_tex(&data, &dir, "test_rg88_color", &mut w).unwrap().unwrap();
+        let im = image::open(&out).unwrap().to_rgba8();
+        assert_eq!(im.get_pixel(0, 0).0, [200, 200, 200, 50]);
+        assert_eq!(im.get_pixel(1, 0).0, [10, 10, 10, 255]);
+        // ...but raw (an effect mask) keeps R and G.
+        let out = extract_tex(&data, &dir, "test_rg88_raw", &mut w).unwrap().unwrap();
+        assert_eq!(image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0, [200, 50, 0, 255]);
+        // R8 as colour: alpha mask over white (WE `1,1,1,r`).
+        let data = build_texv(FMT_R8, 1, 1, FIF_UNKNOWN, 0, 0, &[77]);
+        let out = extract_color_tex(&data, &dir, "test_r8_color", &mut w).unwrap().unwrap();
+        assert_eq!(image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 77]);
+        assert!(w.is_empty(), "unexpected warnings: {w:?}");
     }
 
     #[test]

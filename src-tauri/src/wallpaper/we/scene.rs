@@ -449,7 +449,7 @@ pub fn extract_image_layer(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "texture".to_string())
         );
-        return match crate::wallpaper::tex::extract_tex(&tex_data, dest, &basename, warnings)? {
+        return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)? {
             Some(out_path) => Ok(Some(
                 out_path
                     .file_name()
