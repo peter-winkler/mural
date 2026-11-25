@@ -62,6 +62,7 @@ my-wallpaper/
 | `entry` | string | yes | — | Relative path to main content file |
 | `preview` | string | no | — | Relative path to preview image; generated on first run if absent |
 | `audio` | bool | no | `false` | Opt into audio reactivity injection |
+| `audio_gain` | `"auto"` \| `"fixed"` | no | `"auto"` | How `MuralAudio` levels (and `iAudio*` uniforms) are scaled; see [Audio gain](#audio-gain) |
 | `media` | bool | no | `false` | Opt into now-playing media (`window.MuralMedia` + `iMedia*` uniforms): metadata, album art, synced lyrics |
 | `properties` | object | no | `{}` | User-configurable properties (see below) |
 
@@ -226,13 +227,34 @@ Available from document start for web wallpapers (and in generated harnesses). W
 ```typescript
 interface MuralAudio {
   enabled: boolean;       // true when audio capture is active
-  bass: number;           // 0.0–1.0  RMS energy 20–250 Hz
-  mid: number;            // 0.0–1.0  RMS energy 250–4000 Hz
-  high: number;           // 0.0–1.0  RMS energy 4000–20000 Hz
+  gain: 'auto' | 'fixed'; // scaling applied to the fields below (manifest audio_gain)
+  bass: number;           // 0.0–1.0  energy 20–250 Hz
+  mid: number;            // 0.0–1.0  energy 250–4000 Hz
+  high: number;           // 0.0–1.0  energy 4000–20000 Hz
   amplitude: number;      // 0.0–1.0  overall RMS amplitude
-  bands: Float32Array;    // 32-band FFT, each 0.0–1.0, index 0 = lowest freq
+  bands: number[];        // 32 log-spaced bands, each 0.0–1.0, index 0 = lowest freq
+  raw: {                  // the same levels at fixed gain, whatever `gain` is
+    bass: number; mid: number; high: number; amplitude: number; bands: number[];
+  };
 }
 ```
+
+#### Audio gain
+
+Capture reads the default output's monitor, which carries the *digital*
+level: with the system volume low and an amplifier turned up, music can sit at
+a few percent of full scale. So by default (`"audio_gain": "auto"`) the runtime
+normalises each level against its own recent peak (instant attack, ~4 s
+half-life decay): a song's loud hits reach ~0.9 regardless of volume, quiet
+passages scale up within a few seconds, and digital silence stays at 0.
+`bass`, `mid`, `high` and `amplitude` are normalised independently; the 32
+`bands` share one gain so the spectrum keeps its shape.
+
+Write wallpapers against the auto-gain levels: treat ~0.9 as "a loud beat" and
+use a per-wallpaper sensitivity property for taste, not to compensate for
+volume. Set `"audio_gain": "fixed"` if the visual should track the actual
+loudness (e.g. fade out when the user turns the volume down); `raw` carries
+those fixed-gain levels in either mode.
 
 ### `window.MuralMedia`
 

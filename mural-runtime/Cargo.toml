@@ -36,7 +36,7 @@ serde_json = "1"
 glib = "0.18"
 
 # FFT for audio analysis
-rustfft = "6"
+mural-audio = { path = "../crates/mural-audio" }
 
 # Now-playing media via MPRIS over D-Bus (pure Rust, no playerctl dependency)
 zbus = "4"

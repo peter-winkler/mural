@@ -21,6 +21,19 @@ export interface AudioState {
   amplitude: number;
   /** 32 log-spaced frequency bands (20 Hz – 20 kHz), each 0.0–1.0. */
   bands: number[];
+  /**
+   * The levels above use automatic gain (independent of system volume);
+   * `raw` carries the same levels at fixed gain. See docs/mural-format.md.
+   */
+  raw: AudioLevels;
+}
+
+export interface AudioLevels {
+  bass: number;
+  mid: number;
+  high: number;
+  amplitude: number;
+  bands: number[];
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────

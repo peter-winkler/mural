@@ -19,6 +19,45 @@ pub struct AudioState {
     pub amplitude: f32,
     /// 32 logarithmic frequency bands (20 Hz – 20 kHz), each 0.0–1.0.
     pub bands: Vec<f32>,
+    /// The fields above use automatic gain (volume-independent); these are the
+    /// same levels at fixed gain. See `mural_audio` and docs/mural-format.md.
+    pub raw: AudioLevels,
+}
+
+/// One set of levels, as sent to the frontend.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioLevels {
+    pub bass: f32,
+    pub mid: f32,
+    pub high: f32,
+    pub amplitude: f32,
+    pub bands: Vec<f32>,
+}
+
+impl Default for AudioLevels {
+    fn default() -> Self {
+        Self { bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0, bands: vec![0.0; mural_audio::N_BANDS] }
+    }
+}
+
+impl From<&mural_audio::Levels> for AudioLevels {
+    fn from(l: &mural_audio::Levels) -> Self {
+        Self { bass: l.bass, mid: l.mid, high: l.high, amplitude: l.amplitude, bands: l.bands.to_vec() }
+    }
+}
+
+impl AudioState {
+    /// Store one analysis result (auto-gain levels primary, fixed-gain in `raw`).
+    pub fn set_analysis(&mut self, a: &mural_audio::Analysis) {
+        let n = &a.normalized;
+        self.bass = n.bass;
+        self.mid = n.mid;
+        self.high = n.high;
+        self.amplitude = n.amplitude;
+        self.bands.clear();
+        self.bands.extend_from_slice(&n.bands);
+        self.raw = AudioLevels::from(&a.raw);
+    }
 }
 
 impl Default for AudioState {
@@ -30,6 +69,7 @@ impl Default for AudioState {
             high: 0.0,
             amplitude: 0.0,
             bands: vec![0.0; 32],
+            raw: AudioLevels::default(),
         }
     }
 }

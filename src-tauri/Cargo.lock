@@ -3244,12 +3244,12 @@ dependencies = [
  "keyring",
  "log",
  "lz4_flex",
+ "mural-audio",
  "nix 0.29.0",
  "once_cell",
  "rand 0.8.5",
  "regex",
  "reqwest 0.12.28",
- "rustfft",
  "serde",
  "serde_json",
  "sqlx",
@@ -3269,6 +3269,13 @@ dependencies = [
  "uuid",
  "walkdir",
  "zip",
+]
+
+[[package]]
+name = "mural-audio"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

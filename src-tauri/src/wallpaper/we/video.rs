@@ -43,6 +43,7 @@ pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         entry: entry_name,
         preview: preview_name,
         audio: false,
+        audio_gain: None,
         media: false,
         properties: HashMap::new(),
         loop_video: true,

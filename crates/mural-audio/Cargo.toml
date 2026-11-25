@@ -1,0 +1,9 @@
+[package]
+name = "mural-audio"
+version = "0.1.0"
+edition = "2021"
+description = "MuralAudio analysis (FFT bands + automatic gain) shared by mural-runtime and the Mural app"
+publish = false
+
+[dependencies]
+rustfft = "6"

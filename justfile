@@ -74,6 +74,8 @@ lint:
 
 # Run all Rust tests
 test:
+    cd crates/mural-audio && cargo test
+    cd mural-runtime && cargo test
     cd src-tauri && cargo test
 
 # Run a specific test by name

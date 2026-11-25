@@ -1205,6 +1205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mural-audio"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "mural-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1215,7 +1222,7 @@ dependencies = [
  "gtk-layer-shell",
  "libc",
  "log",
- "rustfft",
+ "mural-audio",
  "serde",
  "serde_json",
  "tokio",

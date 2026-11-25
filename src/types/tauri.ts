@@ -735,6 +735,7 @@ export interface MuralManifest {
   entry: string;
   preview?: string | null;
   audio: boolean;
+  audio_gain?: 'auto' | 'fixed' | null;
   properties: Record<string, PropertyDef>;
   // video fields
   loop_video: boolean;

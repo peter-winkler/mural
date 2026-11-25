@@ -471,6 +471,8 @@ pub fn run(
     // that would cause the smoothed audio values to ratchet upward over time.
     let audio_handle = if audio_enabled {
         let (snapshot, handle) = crate::audio::start(None);
+        let audio_gain = read_manifest_audio_gain(&wallpaper_dir);
+        log::info!("[audio] gain mode: {}", audio_gain.as_str());
         let webview_audio = webview.clone();
         let audio_ctl = controller.clone();
         let log_tick = std::rc::Rc::new(std::cell::Cell::new(0u32));
@@ -481,7 +483,7 @@ pub fn run(
                 // Log actual audio values every ~5 seconds to diagnose reactivity drift.
                 log::info!(
                     "[audio] bass={:.3} mid={:.3} high={:.3} amp={:.3}",
-                    snap.bass, snap.mid, snap.high, snap.amplitude
+                    snap.normalized.bass, snap.normalized.mid, snap.normalized.high, snap.normalized.amplitude
                 );
             }
             log_tick.set(tick.wrapping_add(1));
@@ -490,7 +492,7 @@ pub fn run(
             }
             // Fire-and-forget: no result callback (see run_js) so the UI process
             // never marshals a JSCValue and can't deadlock on the JSC heap.
-            run_js(&webview_audio, &build_audio_js(&snap));
+            run_js(&webview_audio, &build_audio_js(&snap, audio_gain));
             glib::ControlFlow::Continue
         });
         Some(handle)
@@ -624,7 +626,8 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
     }}
   }};
   if (!window.MuralAudio) {{
-    window.MuralAudio = {{ enabled: false, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }};
+    window.MuralAudio = {{ enabled: false, gain: 'auto', bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0),
+      raw: {{ bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }} }};
   }}
   if (!window.MuralMedia) {{
     window.MuralMedia = {{ playing: false, title: '', artist: '', album: '', artUrl: '', trackId: '',
@@ -845,26 +848,92 @@ fn read_power_state() -> (bool, Option<u32>) {
     (on_battery, battery_pct)
 }
 
-fn build_audio_js(snap: &AudioSnapshot) -> String {
-    let bands_js = snap.bands.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+/// How `MuralAudio`'s primary levels are scaled (manifest `audio_gain`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioGain {
+    /// Normalised against the recent peak: independent of system volume.
+    Auto,
+    /// Fixed analysis gain: levels follow the system volume.
+    Fixed,
+}
+
+impl AudioGain {
+    fn from_manifest(v: &serde_json::Value) -> Self {
+        match v["audio_gain"].as_str() {
+            Some("fixed") => Self::Fixed,
+            _ => Self::Auto,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
+fn read_manifest_audio_gain(wallpaper_dir: &Path) -> AudioGain {
+    std::fs::read_to_string(wallpaper_dir.join("mural.json"))
+        .ok()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+        .map(|v| AudioGain::from_manifest(&v))
+        .unwrap_or(AudioGain::Auto)
+}
+
+fn js_array(v: &[f32]) -> String {
+    v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",")
+}
+
+fn build_audio_js(snap: &AudioSnapshot, gain: AudioGain) -> String {
+    let raw = &snap.raw;
+    let primary = match gain {
+        AudioGain::Auto => &snap.normalized,
+        AudioGain::Fixed => raw,
+    };
+    let (bass, mid, high, amp, bands) =
+        (primary.bass, primary.mid, primary.high, primary.amplitude, &primary.bands);
     format!(
-        "if (!window.MuralAudio || !window.MuralAudio.bands) {{ \
-           window.MuralAudio = {{ enabled: true, bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }}; \
-         }} \
-         {{ \
-           window.MuralAudio.enabled = true; \
-           window.MuralAudio.bass = {bass}; \
-           window.MuralAudio.mid = {mid}; \
-           window.MuralAudio.high = {high}; \
-           window.MuralAudio.amplitude = {amp}; \
-           var b = [{bands_js}]; \
-           for (var i = 0; i < 32; i++) window.MuralAudio.bands[i] = b[i] || 0; \
-         }}",
-        bass = snap.bass,
-        mid = snap.mid,
-        high = snap.high,
-        amp = snap.amplitude,
+        "(function(){{var A=window.MuralAudio; \
+           if (!A || !A.bands) {{ A = window.MuralAudio = {{ bands: new Array(32).fill(0) }}; }} \
+           if (!A.raw) A.raw = {{ bands: new Array(32).fill(0) }}; \
+           A.enabled = true; A.gain = '{gain}'; \
+           A.bass = {bass}; A.mid = {mid}; A.high = {high}; A.amplitude = {amp}; \
+           A.raw.bass = {rbass}; A.raw.mid = {rmid}; A.raw.high = {rhigh}; A.raw.amplitude = {ramp}; \
+           var b = [{bands_js}], r = [{raw_js}]; \
+           for (var i = 0; i < 32; i++) {{ A.bands[i] = b[i] || 0; A.raw.bands[i] = r[i] || 0; }} \
+         }})();",
+        gain = gain.as_str(),
+        bands_js = js_array(bands),
+        raw_js = js_array(&raw.bands),
+        rbass = raw.bass,
+        rmid = raw.mid,
+        rhigh = raw.high,
+        ramp = raw.amplitude,
     )
+}
+
+#[cfg(test)]
+mod audio_gain_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_gain_defaults_to_auto() {
+        assert_eq!(AudioGain::from_manifest(&serde_json::json!({})), AudioGain::Auto);
+        assert_eq!(AudioGain::from_manifest(&serde_json::json!({"audio_gain": "bogus"})), AudioGain::Auto);
+        assert_eq!(AudioGain::from_manifest(&serde_json::json!({"audio_gain": "fixed"})), AudioGain::Fixed);
+    }
+
+    #[test]
+    fn fixed_gain_publishes_raw_levels_as_primary() {
+        let mut snap = AudioSnapshot::default();
+        snap.normalized.bass = 0.9;
+        snap.raw.bass = 0.02;
+        let auto = build_audio_js(&snap, AudioGain::Auto);
+        assert!(auto.contains("A.bass = 0.9;") && auto.contains("A.raw.bass = 0.02;") && auto.contains("A.gain = 'auto'"));
+        let fixed = build_audio_js(&snap, AudioGain::Fixed);
+        assert!(fixed.contains("A.bass = 0.02;") && fixed.contains("A.gain = 'fixed'"));
+    }
 }
 
 /// Build the JS that assigns the full `window.MuralMedia` object (incl. the

@@ -180,9 +180,10 @@
   // ── window.MuralAudio ─────────────────────────────────────────────────────────
 
   window.MuralAudio = {
-    enabled: false,
+    enabled: false, gain: "auto",
     bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0,
-    bands: new Float32Array(32)
+    bands: new Float32Array(32),
+    raw: { bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0, bands: new Array(32).fill(0) }
   };
   // Now-playing media (populated by the runtime when manifest "media": true).
   window.MuralMedia = window.MuralMedia || {
@@ -261,6 +262,8 @@
         window.MuralAudio.bands[i] = d.bands[i];
       }
     }
+    window.MuralAudio.gain = d.gain || "auto";
+    if (d.raw) window.MuralAudio.raw = d.raw;
   });
 
   // ── Property uniform helpers ───────────────────────────────────────────────────

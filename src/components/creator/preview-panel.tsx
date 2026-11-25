@@ -77,13 +77,29 @@ export function PreviewPanel({
       try {
         const state = await getAudioState();
         if (!state.enabled) return;
-        iframe.contentWindow.postMessage({ type: "mural-audio", ...state }, "*");
+        // Mirror mural-runtime: the manifest's audio_gain picks which set of
+        // levels is primary; `raw` (fixed gain) is always available.
+        const gain = wallpaper.manifest.audio_gain === "fixed" ? "fixed" : "auto";
+        const primary = gain === "fixed" ? state.raw : state;
+        iframe.contentWindow.postMessage(
+          {
+            type: "mural-audio",
+            gain,
+            bass: primary.bass,
+            mid: primary.mid,
+            high: primary.high,
+            amplitude: primary.amplitude,
+            bands: primary.bands,
+            raw: state.raw,
+          },
+          "*",
+        );
       } catch {
         // non-critical, ignore
       }
     }, 33);
     return () => clearInterval(interval);
-  }, [isActive, wallpaper.manifest.audio, nonce]); // restart when iframe reloads (nonce)
+  }, [isActive, wallpaper.manifest.audio, wallpaper.manifest.audio_gain, nonce]); // restart when iframe reloads (nonce)
 
   // React's `muted` prop doesn't always set the DOM attribute (known React bug).
   // Force it via the ref so autoPlay works without a user gesture.

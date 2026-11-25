@@ -533,6 +533,15 @@ pub struct PropertyGroup {
 }
 
 /// Parsed `mural.json` manifest.
+/// Manifest `audio_gain`: how mural-runtime scales `MuralAudio` levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioGainMode {
+    #[default]
+    Auto,
+    Fixed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MuralManifest {
     pub version: String,
@@ -550,6 +559,11 @@ pub struct MuralManifest {
     pub preview: Option<String>,
     #[serde(default)]
     pub audio: bool,
+    /// How `MuralAudio` levels are scaled: `auto` (default; normalised against
+    /// the recent peak, independent of system volume) or `fixed` (follow volume).
+    /// `MuralAudio.raw` always carries the fixed-gain levels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_gain: Option<AudioGainMode>,
     /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
     /// uniforms): MPRIS metadata, album art, and synced lyrics.
     #[serde(default)]

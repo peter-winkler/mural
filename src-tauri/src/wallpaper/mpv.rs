@@ -251,6 +251,7 @@ mod tests {
             entry: "clip.mp4".to_string(),
             preview: None,
             audio: false,
+            audio_gain: None,
             media: false,
             properties: HashMap::new(),
             loop_video,

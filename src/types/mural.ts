@@ -261,6 +261,8 @@ export interface MuralManifest {
   entry: string;
   preview?: string;
   audio: boolean;
+  /** MuralAudio scaling: 'auto' (default, volume-independent) or 'fixed'. */
+  audio_gain?: AudioGainMode;
   /** Opt into now-playing media injection (window.MuralMedia + iMedia* uniforms). */
   media?: boolean;
   properties: PropertyMap;
@@ -296,16 +298,27 @@ export interface MuralConfig {
 }
 
 /**
- * window.MuralAudio — injected when audio: true in mural.json.
- * Values are updated every animation frame (~16ms).
+ * window.MuralAudio — always defined; updated ~30×/s when audio: true in mural.json.
  */
-export interface MuralAudio {
-  enabled: boolean;
+export type AudioGainMode = 'auto' | 'fixed';
+
+export interface MuralAudioLevels {
   bass: number;       // 0.0–1.0  20–250 Hz
   mid: number;        // 0.0–1.0  250–4000 Hz
   high: number;       // 0.0–1.0  4000–20000 Hz
   amplitude: number;  // 0.0–1.0  overall RMS
-  bands: Float32Array; // 32-band FFT, index 0 = lowest frequency
+  bands: number[];    // 32 log-spaced bands, index 0 = lowest frequency
+}
+
+/**
+ * Primary levels use the manifest's `audio_gain` mode (default 'auto':
+ * normalised to the recent peak, so independent of system volume).
+ * `raw` always carries the fixed-gain levels. See docs/mural-format.md.
+ */
+export interface MuralAudio extends MuralAudioLevels {
+  enabled: boolean;
+  gain: AudioGainMode;
+  raw: MuralAudioLevels;
 }
 
 /** One synced lyric line. */

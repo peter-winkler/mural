@@ -322,6 +322,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         entry: "__scene_harness.html".to_string(),
         preview: preview_name,
         audio: false,
+        audio_gain: None,
         media: false,
         properties,
         loop_video: true,
