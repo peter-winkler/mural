@@ -75,3 +75,9 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   vertex-stage varyings (4), WE's lenient typing (`pow(vec4, float)`,
   int/float mixing, `const` from `texture2D`) and a stray `uniform;`. Five
   render wrongly without any error.
+- After the converter fixes in e0bb1f4/ebdafd3 (vertex-shader inlining, the
+  type-aware conversion pass, presets, package names): 40/40 convert, and
+  shader compile failures across the whole local library fell from 266 to 69
+  of 3630 (`cargo test --release validate_shaders -- --ignored`). The
+  wallpapers that now compile still mostly render wrongly, so the remaining
+  gaps are blending, colour and composition.
