@@ -672,6 +672,11 @@ fn setup_webview(webview: &WebView, _monitor_index: u32, entry_url: &str) {
     settings.set_enable_webgl(true);
     settings.set_allow_file_access_from_file_urls(false);
     settings.set_allow_universal_access_from_file_urls(false);
+    // Debugging aid (e.g. the we-corpus harness): print the page's console,
+    // including shader compile errors, to stdout.
+    if std::env::var_os("MURAL_RUNTIME_CONSOLE").is_some_and(|v| v == "1") {
+        settings.set_enable_write_console_messages_to_stdout(true);
+    }
     webview.set_settings(&settings);
 
     // Log load failures.
