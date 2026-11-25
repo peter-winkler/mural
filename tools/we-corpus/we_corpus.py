@@ -532,9 +532,10 @@ def cmd_report(a) -> None:
             return None
         with Image.open(src) as im:
             im = im.convert("RGB"); im.thumbnail((480, 300))
-            if a.inline:  # one self-contained file (Ward labs cap file counts)
+            if a.inline:  # one self-contained file (Ward labs cap files at 4 MiB)
                 import base64, io
-                buf = io.BytesIO(); im.save(buf, "JPEG", quality=82)
+                im.thumbnail((360, 225))
+                buf = io.BytesIO(); im.save(buf, "JPEG", quality=72)
                 return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
             im.save(rep / "img" / name, quality=82)
         return f"img/{name}"
