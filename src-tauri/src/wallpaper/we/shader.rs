@@ -87,6 +87,25 @@ pub fn convert_we_glsl_ctx(
 
     // 2. Evaluate `#if/#ifdef/#ifndef/#elif/#else/#endif` using those defaults
     let src = evaluate_preprocessor(src, &combos);
+    // Inline the effect's vertex shader so its varyings (v_TexCoordMask,
+    // v_Cycles, …) are computed per pixel with their real types and values,
+    // instead of falling back to the static stubs in the preamble.
+    let src = match ctx
+        .vertex_src
+        .as_deref()
+        .and_then(|v| inline_vertex_varyings(&src, v, &combos))
+    {
+        Some((merged, names)) => {
+            if !names.is_empty() {
+                issues.push(format!(
+                    "vertex shader inlined for varyings: {}",
+                    names.join(", ")
+                ));
+            }
+            merged
+        }
+        None => src,
+    };
     // Remove duplicate function definitions that survive from multiple includes
     // of different files that define the same helpers (e.g. blurl3a).
     // Strip illegal `const` return qualifiers from function definitions
@@ -129,8 +148,10 @@ pub fn convert_we_glsl_ctx(
             continue;
         }
         // Detect start of rotateVec2 function definition (not a call or comment).
-        if !t.starts_with("//") && t.contains("rotateVec2") && t.contains('(')
-            && (t.starts_with("vec2") || t.contains(" rotateVec2("))
+        // Only a definition (`vec2 rotateVec2(`): a call such as
+        // `d = rotateVec2(d, a);` used to match and swallow the rest of the file.
+        if !t.starts_with("//")
+            && Regex::new(r"^vec2\s+rotateVec2\s*\(").unwrap().is_match(t)
         {
             if t.contains('{') {
                 skip_fn_depth = t.chars().filter(|&c| c == '{').count() as i32
@@ -280,7 +301,7 @@ pub fn convert_we_glsl_ctx(
     let mut result = format!("{}\n{}{}{}", WE_COMPAT_PREAMBLE, combo_defs, inject_header, body);
 
     // Upgrade v_TexCoordRipple stub to a proper computed function
-    if body.contains("v_TexCoordRipple") {
+    if uses_word(&body, "v_TexCoordRipple") {
         let ripple_uniforms: &[(&str, &str, &str, f64, f64, f64)] = &[
             ("g_AnimationSpeed", "animationspeed",  "ui_editor_properties_animation_speed",  0.15, 0.0,    0.5),
             ("g_Scale",          "scale",           "ui_editor_properties_ripple_scale",     1.0,  0.0,   10.0),
@@ -356,7 +377,7 @@ vec4 _we_ripple_uv() {
     }
 
     // Upgrade v_Direction stub when the shader uses it
-    if body.contains("v_Direction") {
+    if uses_word(&body, "v_Direction") {
         extracted_props.entry("g_Direction".to_string()).or_insert_with(|| {
             let default = ctx.const_shader_values
                 .get("direction")
@@ -381,7 +402,7 @@ vec4 _we_ripple_uv() {
 
     // Foliage sway: v_Params stub fix
     let has_g_strength = result.contains("g_Strength") || extracted_props.contains_key("g_Strength");
-    if body.contains("v_Params") && has_g_strength {
+    if uses_word(&body, "v_Params") && has_g_strength {
         result = result.replace(
             "#define v_Params             vec4(0.5, 0.5, 0.5, 0.5)",
             "// v_Params for foliage sway: .z = amplitude scale\n\
@@ -389,7 +410,7 @@ vec4 _we_ripple_uv() {
              #define v_Params vec4(vUv.x, vUv.y, g_Strength * g_Strength * 0.03, 0.0)",
         );
     }
-    if body.contains("v_TexCoordNoise") && has_g_strength {
+    if uses_word(&body, "v_TexCoordNoise") && has_g_strength {
         let noise_scale = ctx.const_shader_values
             .get("scale")
             .and_then(|v| v.as_f64())
@@ -519,6 +540,9 @@ out vec4 fragColor;
 #define CAST4(x) vec4(x)
 #define CAST3(x) vec3(x)
 #define CAST2(x) vec2(x)
+#define CAST2X2(x) mat2(x)
+#define CAST3X3(x) mat3(x)
+#define CAST4X4(x) mat4(x)
 // frac → fract (GLSL ES)
 #define frac fract
 // HLSL-style intrinsics used by some WE shaders → GLSL ES equivalents.
@@ -537,6 +561,9 @@ out vec4 fragColor;
 #define iChannel7 iChannel3
 // GLSL ES 3.00 reserved words used as variable names in some WE shaders
 #define sample _we_sample
+#define input _we_input
+// HLSL-style mul as WE defines it (row-vector convention).
+#define mul(x, y) ((y) * (x))
 // Math constants — not defined in GLSL ES (math.h names used by many WE shaders).
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -567,6 +594,109 @@ float saturate(float x) { return clamp(x, 0.0, 1.0); }
 vec2  saturate(vec2  x) { return clamp(x, vec2(0.0),  vec2(1.0));  }
 vec3  saturate(vec3  x) { return clamp(x, vec3(0.0),  vec3(1.0));  }
 vec4  saturate(vec4  x) { return clamp(x, vec4(0.0),  vec4(1.0));  }
+// log10 — HLSL built-in, not in GLSL ES
+float log10(float x) { return log(x) * 0.43429448190325176; }
+vec2  log10(vec2  x) { return log(x) * 0.43429448190325176; }
+vec3  log10(vec3  x) { return log(x) * 0.43429448190325176; }
+vec4  log10(vec4  x) { return log(x) * 0.43429448190325176; }
+// HLSL-style lenient overloads (scalar broadcast, vector truncation, int
+// arguments) for built-ins WE shaders call that way; reached via the macros below.
+float _we_pow(float a, float b) { return pow(a, b); }
+vec2 _we_pow(float a, vec2 b) { return pow(vec2(a), b); }
+vec3 _we_pow(float a, vec3 b) { return pow(vec3(a), b); }
+vec4 _we_pow(float a, vec4 b) { return pow(vec4(a), b); }
+float _we_pow(float a, int b) { return pow(a, float(b)); }
+vec2 _we_pow(vec2 a, float b) { return pow(a, vec2(b)); }
+vec2 _we_pow(vec2 a, vec2 b) { return pow(a, b); }
+vec2 _we_pow(vec2 a, vec3 b) { return pow(a, b.xy); }
+vec2 _we_pow(vec2 a, vec4 b) { return pow(a, b.xy); }
+vec2 _we_pow(vec2 a, int b) { return pow(a, vec2(float(b))); }
+vec3 _we_pow(vec3 a, float b) { return pow(a, vec3(b)); }
+vec2 _we_pow(vec3 a, vec2 b) { return pow(a.xy, b); }
+vec3 _we_pow(vec3 a, vec3 b) { return pow(a, b); }
+vec3 _we_pow(vec3 a, vec4 b) { return pow(a, b.xyz); }
+vec3 _we_pow(vec3 a, int b) { return pow(a, vec3(float(b))); }
+vec4 _we_pow(vec4 a, float b) { return pow(a, vec4(b)); }
+vec2 _we_pow(vec4 a, vec2 b) { return pow(a.xy, b); }
+vec3 _we_pow(vec4 a, vec3 b) { return pow(a.xyz, b); }
+vec4 _we_pow(vec4 a, vec4 b) { return pow(a, b); }
+vec4 _we_pow(vec4 a, int b) { return pow(a, vec4(float(b))); }
+float _we_mix(float a, float b, float t) { return mix(a, b, t); }
+vec2 _we_mix(float a, vec2 b, float t) { return mix(vec2(a), b, t); }
+vec2 _we_mix(float a, vec2 b, vec2 t) { return mix(vec2(a), b, t); }
+vec2 _we_mix(float a, vec2 b, bvec2 t) { return mix(vec2(a), b, t); }
+vec3 _we_mix(float a, vec3 b, float t) { return mix(vec3(a), b, t); }
+vec3 _we_mix(float a, vec3 b, vec3 t) { return mix(vec3(a), b, t); }
+vec3 _we_mix(float a, vec3 b, bvec3 t) { return mix(vec3(a), b, t); }
+vec4 _we_mix(float a, vec4 b, float t) { return mix(vec4(a), b, t); }
+vec4 _we_mix(float a, vec4 b, vec4 t) { return mix(vec4(a), b, t); }
+vec4 _we_mix(float a, vec4 b, bvec4 t) { return mix(vec4(a), b, t); }
+vec2 _we_mix(vec2 a, float b, float t) { return mix(a, vec2(b), t); }
+vec2 _we_mix(vec2 a, float b, vec2 t) { return mix(a, vec2(b), t); }
+vec2 _we_mix(vec2 a, float b, bvec2 t) { return mix(a, vec2(b), t); }
+vec2 _we_mix(vec2 a, vec2 b, float t) { return mix(a, b, t); }
+vec2 _we_mix(vec2 a, vec2 b, vec2 t) { return mix(a, b, t); }
+vec2 _we_mix(vec2 a, vec2 b, bvec2 t) { return mix(a, b, t); }
+vec2 _we_mix(vec2 a, vec3 b, float t) { return mix(a, b.xy, t); }
+vec2 _we_mix(vec2 a, vec3 b, vec2 t) { return mix(a, b.xy, t); }
+vec2 _we_mix(vec2 a, vec3 b, bvec2 t) { return mix(a, b.xy, t); }
+vec2 _we_mix(vec2 a, vec4 b, float t) { return mix(a, b.xy, t); }
+vec2 _we_mix(vec2 a, vec4 b, vec2 t) { return mix(a, b.xy, t); }
+vec2 _we_mix(vec2 a, vec4 b, bvec2 t) { return mix(a, b.xy, t); }
+vec3 _we_mix(vec3 a, float b, float t) { return mix(a, vec3(b), t); }
+vec3 _we_mix(vec3 a, float b, vec3 t) { return mix(a, vec3(b), t); }
+vec3 _we_mix(vec3 a, float b, bvec3 t) { return mix(a, vec3(b), t); }
+vec2 _we_mix(vec3 a, vec2 b, float t) { return mix(a.xy, b, t); }
+vec2 _we_mix(vec3 a, vec2 b, vec2 t) { return mix(a.xy, b, t); }
+vec2 _we_mix(vec3 a, vec2 b, bvec2 t) { return mix(a.xy, b, t); }
+vec3 _we_mix(vec3 a, vec3 b, float t) { return mix(a, b, t); }
+vec3 _we_mix(vec3 a, vec3 b, vec3 t) { return mix(a, b, t); }
+vec3 _we_mix(vec3 a, vec3 b, bvec3 t) { return mix(a, b, t); }
+vec3 _we_mix(vec3 a, vec4 b, float t) { return mix(a, b.xyz, t); }
+vec3 _we_mix(vec3 a, vec4 b, vec3 t) { return mix(a, b.xyz, t); }
+vec3 _we_mix(vec3 a, vec4 b, bvec3 t) { return mix(a, b.xyz, t); }
+vec4 _we_mix(vec4 a, float b, float t) { return mix(a, vec4(b), t); }
+vec4 _we_mix(vec4 a, float b, vec4 t) { return mix(a, vec4(b), t); }
+vec4 _we_mix(vec4 a, float b, bvec4 t) { return mix(a, vec4(b), t); }
+vec2 _we_mix(vec4 a, vec2 b, float t) { return mix(a.xy, b, t); }
+vec2 _we_mix(vec4 a, vec2 b, vec2 t) { return mix(a.xy, b, t); }
+vec2 _we_mix(vec4 a, vec2 b, bvec2 t) { return mix(a.xy, b, t); }
+vec3 _we_mix(vec4 a, vec3 b, float t) { return mix(a.xyz, b, t); }
+vec3 _we_mix(vec4 a, vec3 b, vec3 t) { return mix(a.xyz, b, t); }
+vec3 _we_mix(vec4 a, vec3 b, bvec3 t) { return mix(a.xyz, b, t); }
+vec4 _we_mix(vec4 a, vec4 b, float t) { return mix(a, b, t); }
+vec4 _we_mix(vec4 a, vec4 b, vec4 t) { return mix(a, b, t); }
+vec4 _we_mix(vec4 a, vec4 b, bvec4 t) { return mix(a, b, t); }
+float _we_step(float e, float x) { return step(e, x); }
+vec2 _we_step(float e, vec2 x) { return step(e, x); }
+vec3 _we_step(float e, vec3 x) { return step(e, x); }
+vec4 _we_step(float e, vec4 x) { return step(e, x); }
+vec2 _we_step(vec2 e, float x) { return step(e, vec2(x)); }
+vec2 _we_step(vec2 e, vec2 x) { return step(e, x); }
+vec2 _we_step(vec2 e, vec3 x) { return step(e, x.xy); }
+vec2 _we_step(vec2 e, vec4 x) { return step(e, x.xy); }
+vec3 _we_step(vec3 e, float x) { return step(e, vec3(x)); }
+vec2 _we_step(vec3 e, vec2 x) { return step(e.xy, x); }
+vec3 _we_step(vec3 e, vec3 x) { return step(e, x); }
+vec3 _we_step(vec3 e, vec4 x) { return step(e, x.xyz); }
+vec4 _we_step(vec4 e, float x) { return step(e, vec4(x)); }
+vec2 _we_step(vec4 e, vec2 x) { return step(e.xy, x); }
+vec3 _we_step(vec4 e, vec3 x) { return step(e.xyz, x); }
+vec4 _we_step(vec4 e, vec4 x) { return step(e, x); }
+float _we_mod(float a, float b) { return mod(a, b); }
+vec2 _we_mod(vec2 a, vec2 b) { return mod(a, b); }
+vec2 _we_mod(vec2 a, float b) { return mod(a, b); }
+vec3 _we_mod(vec3 a, vec3 b) { return mod(a, b); }
+vec3 _we_mod(vec3 a, float b) { return mod(a, b); }
+vec4 _we_mod(vec4 a, vec4 b) { return mod(a, b); }
+vec4 _we_mod(vec4 a, float b) { return mod(a, b); }
+int _we_mod(int a, int b) { return a - b * (a / b); }
+float _we_mod(float a, int b) { return mod(a, float(b)); }
+float _we_mod(int a, float b) { return mod(float(a), b); }
+#define pow _we_pow
+#define mix _we_mix
+#define step _we_step
+#define mod _we_mod
 // rotateVec2: from WE common.h — rotates a 2D vector by angle (radians)
 // Must appear before v_TexCoordRipple which is replaced with a function that calls it.
 vec2 rotateVec2(vec2 v, float a) {
@@ -713,7 +843,7 @@ fn is_harness_uniform_decl(line: &str) -> bool {
         }
     }
     const REPLACED: &[&str] = &[
-        "g_Time", "g_Resolution",
+        "g_Time", "g_Resolution", "g_TexelSize",
         "g_ModelViewProjectionMatrix",
         "g_ModelViewProjectionMatrixInverse",
         "g_EffectTextureProjectionMatrix",
@@ -992,6 +1122,218 @@ fn glsl_fmt_f64(v: f64) -> String {
     }
 }
 
+// ── Vertex-shader inlining ──────────────────────────────────────────────────────
+
+/// Merge an effect's vertex shader into its (already preprocessed) fragment
+/// source so the non-array varyings the fragment reads are computed per pixel.
+///
+/// The vertex `main()` becomes `_we_vertex_main()`, called first thing in the
+/// fragment's `main()`; each used varying `v_X` becomes a global `_we_v_X` of its
+/// declared type (renamed in both shaders so the preamble's `#define v_X` stubs
+/// no longer apply). Attributes become locals: `a_TexCoord` = `vUv`, `a_Position`
+/// = the full-screen quad in clip space. Vertex-only uniforms are carried over
+/// (the normal pipeline then turns annotated ones into properties). Effect vertex
+/// shaders compute texture coordinates affinely, so per-pixel evaluation matches
+/// the interpolated values.
+///
+/// Returns the merged source and the inlined varying names, or `None` when the
+/// fragment uses none of the vertex shader's non-array varyings.
+fn inline_vertex_varyings(
+    frag: &str,
+    vertex_src: &str,
+    combos: &HashMap<String, i64>,
+) -> Option<(String, Vec<String>)> {
+    let assets_dir = super::assets::find_we_assets_dir();
+    let (vsrc, _) =
+        super::assets::resolve_includes(vertex_src, std::path::Path::new("."), assets_dir.as_deref());
+    let mut vcombos = parse_combo_defaults(&vsrc);
+    for (k, v) in combos {
+        vcombos.insert(k.clone(), *v);
+    }
+    let vsrc = evaluate_preprocessor(&vsrc, &vcombos);
+
+    let re_varying =
+        Regex::new(r"(?m)^\s*varying\s+(\w+)\s+(\w+)\s*(\[[^\]]*\])?\s*;").unwrap();
+    let frag_code: String = frag
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("varying "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let all_varyings: Vec<(String, String, bool)> = re_varying
+        .captures_iter(&vsrc)
+        .map(|c| (c[1].to_string(), c[2].to_string(), c.get(3).is_some()))
+        .collect();
+    let inlined: Vec<(String, String)> = all_varyings
+        .iter()
+        .filter(|(_, name, is_array)| {
+            !is_array
+                && name != "v_TexCoord"
+                && Regex::new(&format!(r"\b{name}\b")).unwrap().is_match(&frag_code)
+        })
+        .map(|(ty, name, _)| (ty.clone(), name.clone()))
+        .collect();
+    if inlined.is_empty() {
+        return None;
+    }
+
+    // Split the vertex source into main()'s body and everything else.
+    let main_pos = Regex::new(r"\bvoid\s+main\s*\(").unwrap().find(&vsrc)?.start();
+    let open = main_pos + vsrc[main_pos..].find('{')?;
+    let mut depth = 0i32;
+    let mut close = None;
+    for (i, ch) in vsrc[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let body = &vsrc[open + 1..close];
+    let outside = format!("{}\n{}", &vsrc[..main_pos], &vsrc[close + 1..]);
+
+    // Names the fragment already declares (uniforms or otherwise).
+    let re_decl = Regex::new(r"(?m)^\s*uniform\s+\w+\s+(\w+)").unwrap();
+    let frag_uniforms: std::collections::HashSet<String> =
+        re_decl.captures_iter(frag).map(|c| c[1].to_string()).collect();
+
+    let re_define = Regex::new(r"(?m)^\s*#define\s+(\w+)").unwrap();
+    let frag_define_lines: HashMap<String, String> = frag
+        .lines()
+        .filter_map(|l| re_define.captures(l).map(|c| (c[1].to_string(), l.trim().to_string())))
+        .collect();
+    // Macros the vertex code defines differently: WE compiles the stages
+    // separately, so the vertex code keeps its own value under another name.
+    let mut shadowed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut vertex_define = |line: &str| -> Option<String> {
+        let c = re_define.captures(line)?;
+        let name = c[1].to_string();
+        if frag_uniforms.contains(&name) {
+            return Some(String::new()); // baked material uniform wins
+        }
+        if let Some(frag_line) = frag_define_lines.get(&name) {
+            let norm = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+            if norm(frag_line) == norm(line) {
+                return Some(String::new()); // identical (shared include)
+            }
+            // Different value: renamed inside the vertex code (below).
+            shadowed.insert(name);
+        }
+        None
+    };
+    let re_attr = Regex::new(r"^\s*attribute\s+(\w+)\s+(\w+)\s*;").unwrap();
+    let mut attributes: Vec<(String, String)> = Vec::new();
+    let mut top = String::new();
+    for line in outside.lines() {
+        let t = line.trim();
+        if let Some(c) = re_attr.captures(line) {
+            attributes.push((c[1].to_string(), c[2].to_string()));
+            continue;
+        }
+        if t.starts_with("varying ") || t.starts_with("precision ") || t.starts_with("#version") {
+            continue;
+        }
+        if let Some(c) = re_decl.captures(line) {
+            if frag_uniforms.contains(&c[1]) {
+                continue;
+            }
+        }
+        if let Some(replacement) = vertex_define(line) {
+            top.push_str(&replacement);
+            continue;
+        }
+        top.push_str(line);
+        top.push('\n');
+    }
+
+    // Vertex statements that write varyings we do not inline (v_TexCoord, tap
+    // arrays) are dropped: those are handled by the fragment-side remaps.
+    let inlined_names: Vec<&str> = inlined.iter().map(|(_, n)| n.as_str()).collect();
+    let re_write = Regex::new(r"^\s*(v_\w+)\s*(\[[^\]]*\])?\s*(\.\w+)?\s*[-+*/]?=[^=]").unwrap();
+    let mut fn_body = String::new();
+    let mut dropping = false; // inside a dropped statement spanning lines
+    for line in body.lines() {
+        if !dropping {
+            if let Some(c) = re_write.captures(line) {
+                if !inlined_names.contains(&&c[1]) {
+                    dropping = true;
+                }
+            }
+        }
+        if dropping {
+            if line.contains(';') {
+                dropping = false;
+            }
+            continue;
+        }
+        if let Some(replacement) = vertex_define(line) {
+            fn_body.push_str(&replacement);
+            continue;
+        }
+        fn_body.push_str(line);
+        fn_body.push('\n');
+    }
+
+    let mut locals = String::from("    vec4 _we_glPosition = vec4(0.0);\n");
+    for (ty, name) in &attributes {
+        let init = match (name.as_str(), ty.as_str()) {
+            ("a_TexCoord", "vec2") => "vUv".to_string(),
+            ("a_TexCoord", "vec3") => "vec3(vUv, 0.0)".to_string(),
+            ("a_TexCoord", "vec4") => "vec4(vUv, vUv)".to_string(),
+            ("a_Position", "vec2") => "(vUv * 2.0 - 1.0)".to_string(),
+            ("a_Position", "vec3") => "vec3(vUv * 2.0 - 1.0, 0.0)".to_string(),
+            ("a_Position", "vec4") => "vec4(vUv * 2.0 - 1.0, 0.0, 1.0)".to_string(),
+            (_, t) => format!("{t}(0.0)"),
+        };
+        locals.push_str(&format!("    {ty} {name} = {init};\n"));
+    }
+
+    let mut snippet = String::from(
+        "\n// ── Mural: effect vertex shader inlined (varyings evaluated per pixel) ──\n",
+    );
+    snippet.push_str(&top);
+    for (ty, name) in &inlined {
+        snippet.push_str(&format!("{ty} _we_{name};\n"));
+    }
+    snippet.push_str("void _we_vertex_main() {\n");
+    snippet.push_str(&locals);
+    snippet.push_str(&fn_body);
+    snippet.push_str("}\n");
+    snippet.push('\n');
+    let mut snippet = snippet;
+    for name in &shadowed {
+        snippet = Regex::new(&format!(r"\b{name}\b"))
+            .unwrap()
+            .replace_all(&snippet, format!("_we_vs_{name}").as_str())
+            .into_owned();
+    }
+
+    // Assemble: snippet before the fragment's main, call at the top of it.
+    let fmain = Regex::new(r"\bvoid\s+main\s*\(").unwrap().find(frag)?.start();
+    let fopen = fmain + frag[fmain..].find('{')?;
+    let mut merged = String::with_capacity(frag.len() + snippet.len() + 64);
+    merged.push_str(&frag[..fmain]);
+    merged.push_str(&snippet);
+    merged.push_str(&frag[fmain..=fopen]);
+    merged.push_str("\n    _we_vertex_main();");
+    merged.push_str(&frag[fopen + 1..]);
+
+    let mut merged = merged.replace("gl_Position", "_we_glPosition");
+    for name in &inlined_names {
+        merged = Regex::new(&format!(r"\b{name}\b"))
+            .unwrap()
+            .replace_all(&merged, format!("_we_{name}").as_str())
+            .into_owned();
+    }
+    Some((merged, inlined_names.iter().map(|s| s.to_string()).collect()))
+}
+
 // ── Array-varying (blur tap-coordinate) reconstruction ──────────────────────────
 
 /// Detect array varying declarations like `varying vec2 v_TexCoord[4];`.
@@ -1021,7 +1363,8 @@ fn inject_array_varying_init(
         "\n    // Mural: array-varying tap coords reconstructed from the vertex shader\n",
     );
     for (name, ty, k) in varyings {
-        block.push_str(&format!("    {ty} {name}[{k}];\n"));
+        // The preamble may stub the same name as a non-array `#define`.
+        block.push_str(&format!("#undef {name}\n    {ty} {name}[{k}];\n"));
     }
     let init = ctx
         .vertex_src
@@ -1212,6 +1555,14 @@ fn remap_line(line: &str, skip_texcoord: bool) -> String {
     // When v_TexCoord is an array varying (blur tap coords), keep it as-is — it's
     // reconstructed as a local array in main(). Otherwise collapse it to vUv.
     if !skip_texcoord {
+        // 3-4 component swizzles first (`v_TexCoord.xyxy` used to become `vUvxy`):
+        // z/w alias x/y, as for `.zw` below.
+        s = Regex::new(r"\bv_TexCoord\.([xyzw]{3,4})\b")
+            .unwrap()
+            .replace_all(&s, |c: &regex::Captures| {
+                format!("vUv.{}", c[1].replace('z', "x").replace('w', "y"))
+            })
+            .into_owned();
         s = s.replace("v_TexCoord.xy", "vUv");
         // .zw is typically an adjusted UV for an alternate texture space (e.g. depth map).
         // For fullscreen rendering all textures share the same UV space → vUv.
@@ -1236,6 +1587,12 @@ fn remap_line(line: &str, skip_texcoord: bool) -> String {
     s
 }
 
+/// Whether `word` occurs in `s` as a whole identifier (so `_we_v_X` from
+/// vertex inlining does not count as a use of the `v_X` stub).
+fn uses_word(s: &str, word: &str) -> bool {
+    replace_word(s, word, "\u{1}") != s
+}
+
 fn replace_word(s: &str, from: &str, to: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let bytes = s.as_bytes();
@@ -1255,8 +1612,10 @@ fn replace_word(s: &str, from: &str, to: &str) -> String {
                 continue;
             }
         }
-        result.push(bytes[i] as char);
-        i += 1;
+        // Copy one whole character (byte-wise slicing breaks on non-ASCII).
+        let ch = s[i..].chars().next().unwrap();
+        result.push(ch);
+        i += ch.len_utf8();
     }
     result
 }
@@ -1550,15 +1909,64 @@ fn strip_glsl_comments(src: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| src.to_string())
 }
 
+/// Move preprocessor lines found inside function bodies to just before the
+/// function. The `glsl` parser only accepts directives at the top level; after
+/// `#if` evaluation only `#define`/`#undef` remain, which act from that point on
+/// either way (barring a redefinition between the two positions).
+fn hoist_body_directives(src: &str) -> String {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut depth = 0i32;
+    let mut fn_start = 0usize; // index in `out` where the current top-level item began
+    for line in lines {
+        let t = line.trim_start();
+        if depth > 0 && t.starts_with('#') {
+            out.insert(fn_start, line.to_string());
+            fn_start += 1;
+            continue;
+        }
+        if depth == 0 && !t.is_empty() && !t.starts_with('#') && !t.starts_with('}') {
+            // Remember where a top-level item (signature) starts, unless we are
+            // still on the same item (signature split over lines).
+            let prev = out.last().map(|l| l.trim_end().to_string()).unwrap_or_default();
+            if prev.is_empty() || prev.ends_with(';') || prev.ends_with('}') || prev.starts_with('#') {
+                fn_start = out.len();
+            }
+        }
+        for c in line.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+        out.push(line.to_string());
+    }
+    out.join("\n")
+}
+
 fn try_ast_int_float_fix(body: &str) -> Option<String> {
     let no_comments = strip_glsl_comments(body);
-    let normalized = no_comments.replace("\r\n", "\n");
+    let normalized = hoist_body_directives(&no_comments.replace("\r\n", "\n"));
 
     use glsl::parser::Parse;
-    let mut tu = TranslationUnit::parse(&normalized).ok()?;
+    let mut tu = match TranslationUnit::parse(&normalized) {
+        Ok(tu) => tu,
+        Err(e) => {
+            if std::env::var_os("MURAL_AST_DEBUG").is_some() {
+                eprintln!("[ast-parse-fail] {}", e.to_string().lines().next().unwrap_or(""));
+            }
+            return None;
+        }
+    };
+    if std::env::var_os("MURAL_AST_DEBUG").is_some() {
+        eprintln!("[ast-parse-ok]");
+    }
 
     let mut fixer = IntFloatFixer;
     tu.visit_mut(&mut fixer);
+    // Then make WE's implicit conversions explicit (type-aware; see typefix.rs).
+    super::typefix::TypeFixer::run(&mut tu);
 
     let mut output = String::new();
     glsl::transpiler::glsl::show_translation_unit(&mut output, &tu);
@@ -2383,4 +2791,45 @@ albedo += sample*(i/sampleDrop);
     eprintln!("OUTPUT:\n{out}");
     assert!(out.contains("float(sampleCount)"), "sampleCount not wrapped: {out}");
     assert!(out.contains("float(i)"), "i not wrapped: {out}");
+}
+
+
+#[test]
+fn texel_size_uniform_decl_is_dropped() {
+    // `uniform vec2 g_TexelSize;` used to become `uniform;` (the name was
+    // remapped to an expression but the declaration was kept).
+    let src = "uniform vec2 g_TexelSize;\r\nvarying vec2 v_TexCoord;\nuniform sampler2D g_Texture0;\nvoid main() { gl_FragColor = texSample2D(g_Texture0, v_TexCoord + g_TexelSize); }";
+    let (out, _, _) = convert_we_glsl(src);
+    assert!(!out.lines().any(|l| l.trim_start().starts_with("uniform") && !l.contains(' ')
+        || l.trim() == "uniform;" || l.contains("uniform vec2 (")), "{out}");
+    assert!(out.contains("1.0/iResolution") && !out.contains("g_TexelSize"), "{out}");
+}
+
+#[test]
+fn replace_word_keeps_non_ascii() {
+    assert_eq!(replace_word("// ── é g_Time ─", "g_Time", "iTime"), "// ── é iTime ─");
+}
+
+#[test]
+fn rotatevec2_call_is_not_treated_as_definition() {
+    let src = "varying vec2 v_TexCoord;\nuniform sampler2D g_Texture0;\nvoid main() {\n\tvec2 d = v_TexCoord;\n\td = rotateVec2(d, 0.5);\n\tgl_FragColor = texSample2D(g_Texture0, d);\n}";
+    let (out, _, _) = convert_we_glsl(src);
+    assert!(out.contains("d = rotateVec2(d, 0.5);"), "{out}");
+    assert!(out.contains("texture2D(iChannel0, d)") || out.contains("texture(iChannel0, d)"), "{out}");
+}
+
+#[test]
+fn texcoord_four_component_swizzle() {
+    assert_eq!(remap_line("a = v_TexCoord.xyxy;", false), "a = vUv.xyxy;");
+    assert_eq!(remap_line("a = v_TexCoord.xyzw;", false), "a = vUv.xyxy;");
+    assert_eq!(remap_line("a = v_TexCoord.xy;", false), "a = vUv;");
+}
+
+#[test]
+fn hoists_defines_out_of_function_bodies() {
+    let src = "uniform float u;\nfloat f(float x)\n{\n#define K 2.0\n    return x * K;\n}\nvoid main() {\n    float a = f(u);\n}";
+    let out = hoist_body_directives(src);
+    assert_eq!(out.lines().nth(1), Some("#define K 2.0"), "{out}");
+    use glsl::parser::Parse;
+    assert!(TranslationUnit::parse(&out).is_ok(), "{out}");
 }

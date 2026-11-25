@@ -12,6 +12,7 @@ pub mod properties;
 pub mod scene;
 pub mod shader;
 pub mod transform;
+pub mod typefix;
 pub mod types;
 pub mod vertex;
 pub mod video;
