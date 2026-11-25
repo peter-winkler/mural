@@ -90,6 +90,11 @@ pub fn convert_particle_object(
     // Per-instance overrides: multipliers applied on top of the preset defaults.
     let inst = &obj.instanceoverride;
     let inst_count   = inst.get("count")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_rate    = inst.get("rate")    .and_then(|v| v.as_f64()).unwrap_or(1.0);
+    // The object's scale is WE's model matrix for the whole system: it scales
+    // emitter offsets, velocities and the particle quads alike.
+    let [obj_sx, obj_sy, _] = parse_we_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
+    let obj_size_scale = (obj_sx * obj_sy).abs().sqrt();
     let inst_size    = inst.get("size")    .and_then(|v| v.as_f64()).unwrap_or(1.0);
     let inst_speed   = inst.get("speed")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
     let inst_alpha   = inst.get("alpha")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
@@ -151,8 +156,8 @@ pub fn convert_particle_object(
             (s * 1080.0 / canvas_h, None)
         });
     // Apply instance size multiplier, then derive sizeEnd.
-    let size_start = size_start * inst_size;
-    let size_min_opt = size_min_opt.map(|s| s * inst_size);
+    let size_start = size_start * inst_size * obj_size_scale;
+    let size_min_opt = size_min_opt.map(|s| s * inst_size * obj_size_scale);
     // sizeEnd = sizeStart so particles keep their birth size (WE default behaviour).
     let size_end = size_start;
 
@@ -173,7 +178,7 @@ pub fn convert_particle_object(
         if v.len() >= 2 {
             // Apply object rotation to the local velocity, then convert WE px/s → UV/s.
             // Negate y because WE y+ is up but UV y+ is down.
-            let [rx, ry] = rotate_vel(v[0], v[1]);
+            let [rx, ry] = rotate_vel(v[0] * obj_sx, v[1] * obj_sy);
             Some([rx / canvas_w, -ry / canvas_h])
         } else { None }
     };
@@ -220,7 +225,7 @@ pub fn convert_particle_object(
                 .unwrap_or(t_min * 1.5);
             (t_min / canvas_w, t_max / canvas_w)
         };
-        (mn * inst_speed, mx * inst_speed)
+        (mn * inst_speed * obj_size_scale, mx * inst_speed * obj_size_scale)
     });
 
     // Gravity from movement operator
@@ -238,7 +243,7 @@ pub fn convert_particle_object(
         .unwrap_or(0.0);
     // WE Y gravity is in screen pixels/s² (up = positive). Convert to UV/s².
     // Negate y because our UV has y=0 at the top.
-    let gravity = [0.0f64, -gravity_y / canvas_h];
+    let gravity = [0.0f64, -gravity_y * obj_sy / canvas_h];
 
     // Color gradient from colorrandom initializer or legacy keys.
     // Apply inst_alpha (overall opacity scale) and inst_colorn (color override) on top.
@@ -335,6 +340,7 @@ pub fn convert_particle_object(
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first())
         .and_then(|e| e.get("rate").and_then(|r| r.as_f64()))
+        .map(|r| r * inst_rate)
         .unwrap_or_else(|| {
             if lifetime_min > 0.0 { count as f64 / lifetime_min } else { 10.0 }
         });

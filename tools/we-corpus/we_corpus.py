@@ -311,6 +311,9 @@ def cmd_convert(a) -> None:
     if not exe:
         sys.exit("we_convert not found: build it with `cargo build --release --bin we_convert` "
                  "in src-tauri and pass --we-convert")
+    # The converter never overwrites (it adds -2, -3, ... suffixes), so start
+    # clean: repeated runs otherwise pile up a full copy of every wallpaper.
+    shutil.rmtree(out / "mural-out", ignore_errors=True)
     p = subprocess.run([exe, str(out / "mural-out"), *[str(WORKSHOP / d["id"]) for d in corpus]],
                        capture_output=True, text=True, timeout=3600)
     conv = {}

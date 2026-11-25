@@ -122,6 +122,22 @@ pub fn convert_we_glsl_ctx(
     // `vUv[i]`, so we keep the name and reconstruct the array in main() instead.
     let array_varyings = detect_array_varyings(src);
     let skip_texcoord_remap = array_varyings.iter().any(|(n, _, _)| n == "v_TexCoord");
+    // The tap-coord statements copied from the vertex shader may read its own
+    // material uniforms (edgedetection's g_DetectionSize): declare them here so
+    // they are extracted like the fragment's.
+    let with_vertex_uniforms;
+    let src = match ctx.vertex_src.as_deref().filter(|_| !array_varyings.is_empty()) {
+        Some(v) => {
+            let extra = vertex_material_uniforms(v, src);
+            if extra.is_empty() {
+                src
+            } else {
+                with_vertex_uniforms = format!("{extra}{src}");
+                with_vertex_uniforms.as_str()
+            }
+        }
+        None => src,
+    };
 
     // 3. Process line-by-line: skip known WE-only lines, remap identifiers
     let mut out: Vec<String> = Vec::new();
@@ -1339,6 +1355,26 @@ fn inline_vertex_varyings(
 }
 
 // ── Array-varying (blur tap-coordinate) reconstruction ──────────────────────────
+
+/// Annotated material uniform declarations of a vertex shader that the
+/// fragment does not declare itself, one per line.
+fn vertex_material_uniforms(vertex_src: &str, frag: &str) -> String {
+    let re = Regex::new(r#"(?m)^\s*uniform\s+\w+\s+(\w+)\s*;\s*//\s*\{.*"material".*$"#).unwrap();
+    let mut out = String::new();
+    for c in re.captures_iter(vertex_src) {
+        let name = &c[1];
+        // The preamble already declares WE's known globals (g_Scale, ...).
+        if WE_KNOWN_GLOBALS.iter().any(|(g, ..)| *g == name) {
+            continue;
+        }
+        let declared = Regex::new(&format!(r"(?m)^\s*uniform\s+\w+\s+{name}\b")).unwrap();
+        if !declared.is_match(frag) {
+            out.push_str(c[0].trim().trim_end_matches('\r'));
+            out.push('\n');
+        }
+    }
+    out
+}
 
 /// Detect array varying declarations like `varying vec2 v_TexCoord[4];`.
 /// Returns `(name, glsl_type, count)` for each.

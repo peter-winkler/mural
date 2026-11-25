@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import shutil
 import os
 import subprocess
 import time
@@ -126,6 +127,9 @@ def cmd_run(a) -> None:
     results = json.loads(results_path.read_text()) if results_path.exists() else {}
 
     if not a.skip_mural:
+        # The converter never overwrites (it adds -2, -3, ... suffixes), so start
+        # clean: repeated runs otherwise pile up a full copy of every wallpaper.
+        shutil.rmtree(out / "mural-out", ignore_errors=True)
         p = subprocess.run([a.we_convert, str(out / "mural-out"), *[v["dir"] for v in variants]],
                            capture_output=True, text=True, timeout=1800)
         conv = {Path(json.loads(l)["source"]).name: json.loads(l) for l in p.stdout.splitlines()}
