@@ -49,8 +49,13 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
 - lwe aborts on every web wallpaper (`close symbol missing` from its bundled
   CEF) unless `libcef.so` is preloaded. Mural now preloads it for Workshop
   web wallpapers (`MURAL_LWE_CEF_PRELOAD` overrides; set it empty to disable).
-- Wallpaper Engine web wallpapers stayed black under wallpiper on headless
-  sway. This is unverified on a real compositor.
+- Wallpaper Engine web wallpapers were black under wallpiper because the
+  install had a stale 32-bit `bin/libcef.dll`. Wallpaper Engine's launcher
+  syncs `distribution/` into place, but wallpiper starts `wallpaper64.exe`
+  directly and (as released) only copies *missing* files. With outdated
+  files replaced, all 8 render. Mural's wallpiper check in Settings flags
+  this ("Wallpaper Engine install state"), along with an undismissed
+  welcome dialog (it opens over the desktop) and safe mode.
 - About a third of scene/video wallpapers show lwe defects (black frame,
   missing clock/text layers, streaks, wrong effects). Wallpaper Engine renders
   them correctly.

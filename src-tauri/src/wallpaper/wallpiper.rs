@@ -192,6 +192,7 @@ pub fn check_with(ctx: &ProbeContext) -> WallpiperStatus {
     match steam_root {
         Some(root) => {
             checks.push(check_wallpaper_engine(ctx, &root));
+            checks.push(check_we_install(ctx, &root));
             checks.push(check_proton(ctx, &root));
             checks.push(check_prefix(&root));
         }
@@ -201,6 +202,13 @@ pub fn check_with(ctx: &ProbeContext) -> WallpiperStatus {
                 "wallpaper_engine",
                 "Wallpaper Engine",
                 CheckStatus::Fail,
+                skipped,
+                None,
+            ));
+            checks.push(check(
+                "we_install",
+                "Wallpaper Engine install state",
+                CheckStatus::Info,
                 skipped,
                 None,
             ));
@@ -707,6 +715,123 @@ recommends a clean install that has never been launched through Proton.";
         ),
         Some(INSTALL_HINT),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Wallpaper Engine install state
+// ---------------------------------------------------------------------------
+
+/// Files under `install/distribution/` whose installed copy is older. Wallpaper
+/// Engine's own launcher syncs `distribution/` into the install folder; wallpiper
+/// starts wallpaper64.exe directly, and (as released) only copies files that are
+/// missing, so leftovers from an earlier install are never replaced.
+fn stale_distribution_files(install: &Path) -> Vec<PathBuf> {
+    fn secs(t: std::time::SystemTime) -> u64 {
+        t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+    fn walk(src: &Path, dst: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(src) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if name == "config.json" {
+                continue;
+            }
+            let (s, d, r) = (e.path(), dst.join(&name), rel.join(&name));
+            let Ok(meta) = std::fs::symlink_metadata(&s) else { continue };
+            if meta.is_dir() {
+                walk(&s, &d, &r, out);
+            } else if meta.is_file() {
+                let newer = match (meta.modified(), std::fs::metadata(&d).and_then(|m| m.modified())) {
+                    // Whole seconds, like wallpiper's st_mtime compare: copies
+                    // made by Steam keep timestamps rounded to microseconds.
+                    (Ok(src_t), Ok(dst_t)) => secs(src_t) > secs(dst_t),
+                    _ => false, // missing files are copied by every wallpiper
+                };
+                if newer {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&install.join("distribution"), install, Path::new(""), &mut out);
+    out.sort();
+    out
+}
+
+/// PE machine type of a Windows binary (0x14c = i386, 0x8664 = x86-64).
+fn pe_machine(path: &Path) -> Option<u16> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 4];
+    f.seek(SeekFrom::Start(0x3c)).ok()?;
+    f.read_exact(&mut buf).ok()?;
+    let pe = u32::from_le_bytes(buf) as u64;
+    let mut sig = [0u8; 6];
+    f.seek(SeekFrom::Start(pe)).ok()?;
+    f.read_exact(&mut sig).ok()?;
+    (&sig[..4] == b"PE\0\0").then(|| u16::from_le_bytes([sig[4], sig[5]]))
+}
+
+fn check_we_install(ctx: &ProbeContext, root: &Path) -> WallpiperCheck {
+    const ID: &str = "we_install";
+    const LABEL: &str = "Wallpaper Engine install state";
+    let exe = ctx
+        .var("WALLPIPER_WE_EXE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| we_exe_in(root));
+    let Some(install) = exe.parent().filter(|d| d.is_dir()) else {
+        return check(ID, LABEL, CheckStatus::Info, "Not checked: no install folder", None);
+    };
+
+    let mut problems = Vec::new();
+    let mut hints = Vec::new();
+    let cef = install.join("bin/libcef.dll");
+    if pe_machine(&cef) == Some(0x14c) {
+        problems.push(format!(
+            "{} is 32-bit; the 64-bit web renderer cannot load it, so web wallpapers stay black",
+            cef.display()
+        ));
+    }
+    let stale = stale_distribution_files(install);
+    if !stale.is_empty() {
+        let shown: Vec<String> = stale.iter().take(5).map(|p| p.display().to_string()).collect();
+        problems.push(format!(
+            "{} file(s) older than their copy in distribution/ (e.g. {}{})",
+            stale.len(),
+            shown.join(", "),
+            if stale.len() > 5 { ", …" } else { "" }
+        ));
+        hints.push(format!(
+            "Copy {}/distribution/ over {} (what Wallpaper Engine's own launcher does), \
+or use a wallpiper build that replaces outdated files.",
+            install.display(),
+            install.display()
+        ));
+    }
+
+    let config = std::fs::read_to_string(install.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let user = config.as_ref().and_then(|c| c.pointer("/steamuser/general/user"));
+    if let Some(user) = user {
+        if user.get("hasshownwelcomedialog").and_then(|v| v.as_bool()) == Some(false) {
+            problems.push("the first-run welcome dialog has not been dismissed; it opens over the desktop".into());
+            hints.push("Set steamuser.general.user.hasshownwelcomedialog to true in config.json.".into());
+        }
+        if user.get("safemode").and_then(|v| v.as_bool()) == Some(true) {
+            problems.push("safe mode is on (set after unclean exits; reduces quality)".into());
+            hints.push("Set steamuser.general.user.safemode to false in config.json.".into());
+        }
+    }
+
+    if problems.is_empty() {
+        return check(ID, LABEL, CheckStatus::Ok, format!("{} is up to date", install.display()), None);
+    }
+    WallpiperCheck {
+        hint: (!hints.is_empty()).then(|| hints.join(" ")),
+        ..check(ID, LABEL, CheckStatus::Warn, problems.join("; "), None)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1285,6 +1410,7 @@ mod tests {
                 "portal",
                 "steam_root",
                 "wallpaper_engine",
+                "we_install",
                 "proton",
                 "prefix",
                 "render_node",
@@ -1293,8 +1419,37 @@ mod tests {
         );
         assert!(status.ready, "{status:#?}");
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["checks"][5]["status"], "info");
-        assert_eq!(json["checks"][7]["status"], "info");
+        assert_eq!(json["checks"][4]["status"], "ok");
+        assert_eq!(json["checks"][6]["status"], "info");
+        assert_eq!(json["checks"][8]["status"], "info");
+    }
+
+    #[test]
+    fn wallpiper_flags_stale_install_and_dialogs() {
+        let tree = Tree::new("stale");
+        let we = "home/.local/share/Steam/steamapps/common/wallpaper_engine";
+        tree.file(&format!("{we}/wallpaper64.exe"));
+        // Installed (old) 32-bit libcef, then a newer distribution copy.
+        let mut pe32 = vec![0u8; 0x80];
+        pe32[0x3c] = 0x40;
+        pe32[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe32[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        std::fs::write(tree.file(&format!("{we}/bin/libcef.dll")), &pe32).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        tree.file(&format!("{we}/distribution/bin/libcef.dll"));
+        tree.file(&format!("{we}/distribution/bin/only-in-distribution.dll"));
+        std::fs::write(
+            tree.file(&format!("{we}/config.json")),
+            r#"{"steamuser":{"general":{"user":{"hasshownwelcomedialog":false,"safemode":true}}}}"#,
+        )
+        .unwrap();
+        let root = tree.0.join("home/.local/share/Steam");
+        let c = check_we_install(&tree.ctx(&[]), &root);
+        assert_eq!(c.status, CheckStatus::Warn, "{c:#?}");
+        assert!(c.detail.contains("32-bit"), "{}", c.detail);
+        assert!(c.detail.contains("1 file(s) older"), "{}", c.detail);
+        assert!(c.detail.contains("welcome dialog") && c.detail.contains("safe mode"));
+        assert!(c.hint.as_deref().unwrap().contains("distribution/"));
     }
 
     /// Run with `cargo test wallpiper_real_host -- --ignored --nocapture`.
