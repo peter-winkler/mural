@@ -486,6 +486,11 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
     if texb.starts_with("TEXB0003") || texb.starts_with("TEXB0004") {
         let _image_count = read_u32le(data, &mut pos)?;
         fif = read_u32le(data, &mut pos)?;
+        if texb.starts_with("TEXB0004") {
+            // TEXB0004 adds an "is MP4 video" flag after the image format
+            // (RePKG: IsVideoMp4); skipping it keeps the mip header aligned.
+            let _is_mp4 = read_u32le(data, &mut pos)?;
+        }
     } else if texb.starts_with("TEXB0002") || texb.starts_with("TEXB0001") {
         fif = FIF_UNKNOWN;
         let _image_count = read_u32le(data, &mut pos)?;
@@ -626,6 +631,23 @@ pub(crate) mod tests {
         let out = extract_tex(&data, &dir, "test_r8", &mut w).unwrap().unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         assert_eq!(out.extension().unwrap(), "png");
+    }
+
+    #[test]
+    fn test_texb0004_has_mp4_flag_before_mips() {
+        // TEXV0005/TEXB0004 as Wallpaper Engine writes it: R8 2x1, raw.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TEXV0005\0TEXI0001\0");
+        for v in [FMT_R8, 0, 2, 1, 2, 1, 0] { buf.extend_from_slice(&u32::to_le_bytes(v)); }
+        buf.extend_from_slice(b"TEXB0004\0");
+        // image count, FIF, is-mp4 flag, mip count, w, h, compression, uncompressed, size
+        for v in [1, FIF_UNKNOWN, 0, 1, 2, 1, 0, 0, 2] { buf.extend_from_slice(&u32::to_le_bytes(v)); }
+        buf.extend_from_slice(&[10, 20]);
+        let dir = std::env::temp_dir();
+        let mut w = vec![];
+        let out = extract_tex(&buf, &dir, "test_texb4", &mut w).unwrap().unwrap();
+        let im = image::open(&out).unwrap().to_luma8();
+        assert_eq!((im.width(), im.height(), im.get_pixel(1, 0).0[0]), (2, 1, 20));
     }
 
     #[test]
