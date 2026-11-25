@@ -557,11 +557,11 @@ fn read_u32le(data: &[u8], pos: &mut usize) -> Result<u32> {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Build a minimal TEXB0003 TEXV file.
-    fn build_texv(
+    pub(crate) fn build_texv(
         fmt: u32,
         w: u32,
         h: u32,

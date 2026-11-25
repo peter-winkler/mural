@@ -196,13 +196,13 @@ fn read_u32(f: &mut File) -> Result<u32> {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use std::path::PathBuf;
 
     /// Build a synthetic PKGV archive in memory and return the bytes.
-    fn build_pkg(files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn build_pkg(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
 
         // Version: "PKGV0013\0" (9 bytes)

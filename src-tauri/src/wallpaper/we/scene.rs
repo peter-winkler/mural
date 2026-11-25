@@ -336,6 +336,14 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             }
         }
 
+        // A hidden object hides everything it produced: its effect layers too
+        // (a hidden compose layer's effect would otherwise draw over the scene).
+        if !we_visible(&obj.visible) {
+            for l in layers.iter_mut().filter(|l| obj_layer_ids.contains(&l.id)) {
+                l.visible = false;
+            }
+        }
+
         // Create a group when the object produced 2+ layers (image + effects).
         if obj_layer_ids.len() > 1 {
             groups.push(LayerGroup {
@@ -432,8 +440,11 @@ pub fn extract_image_layer(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    // TEXV (.tex) and extensionless paths (WE implicit .tex): decode with tex module
-    if texture_path.ends_with(".tex") || ext.is_empty() {
+    // Standard image formats are copied as-is; anything else is a WE texture
+    // name with an implicit .tex — including names with dots in them
+    // ("wallpapersden.com_the-lonely-tree"), whose "extension" is not one.
+    let supported = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+    if texture_path.ends_with(".tex") || !supported.contains(&ext.as_str()) {
         let tex_data = match read_bytes_from_pkg_or_fs(pkg, we_dir, texture_path)? {
             Some(d) => d,
             None => {
@@ -441,12 +452,12 @@ pub fn extract_image_layer(
                 return Ok(None);
             }
         };
+        let p = Path::new(texture_path);
+        let name = if texture_path.ends_with(".tex") { p.file_stem() } else { p.file_name() };
         let basename = format!(
             "{}-{}",
             layer_id,
-            Path::new(texture_path)
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
+            name.map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "texture".to_string())
         );
         return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)? {
@@ -460,11 +471,6 @@ pub fn extract_image_layer(
         };
     }
 
-    let supported = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-    if !supported.contains(&ext.as_str()) {
-        warnings.push(format!("Texture '{}': unsupported format '.{}', skipped", texture_path, ext));
-        return Ok(None);
-    }
 
     // Derive output filename
     let out_filename = format!(
@@ -966,6 +972,27 @@ pub fn convert_text_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_texture_name_with_dots_is_a_tex() {
+        // "wallpapersden.com_the-lonely-tree" has no real extension: it is an
+        // implicit .tex, not an unsupported ".com_the-lonely-tree" format.
+        let texv = crate::wallpaper::tex::tests::build_texv(9, 1, 1, 0xFFFF_FFFF, 0, 0, &[200]);
+        let pkg_bytes = crate::wallpaper::pkg::tests::build_pkg(&[
+            ("models/tree.json", br#"{"material":"materials/tree.json"}"#),
+            ("materials/tree.json", br#"{"passes":[{"textures":["site.com_tree"]}]}"#),
+            ("materials/site.com_tree.tex", &texv),
+        ]);
+        let dir = std::env::temp_dir().join(format!("mural-dotted-tex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pkg_path = dir.join("scene.pkg");
+        std::fs::write(&pkg_path, pkg_bytes).unwrap();
+        let mut pkg = PkgArchive::open(&pkg_path).unwrap();
+        let mut w = vec![];
+        let out = extract_image_layer(&mut pkg, &dir, &dir, "models/tree.json", "obj-1", &mut w).unwrap();
+        assert_eq!(out.as_deref(), Some("obj-1-site.com_tree.png"), "{w:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
     use super::super::types::{WeObject};
     use crate::wallpaper::pkg::PkgArchive;
 
