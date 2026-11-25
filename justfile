@@ -114,3 +114,8 @@ worker-deploy:
 # Apply D1 schema migrations
 worker-migrate:
     cd store-worker && npx wrangler d1 execute mural-store --file schema.sql
+
+# lwe vs Wallpaper Engine (wallpiper) comparison corpus; see tools/we-corpus/README.md
+# e.g. `just we-corpus select`, `just we-corpus run --wallpiper-dir ...`, `just we-corpus report`
+we-corpus *ARGS:
+    python3 tools/we-corpus/we_corpus.py {{ARGS}}

@@ -1,0 +1,56 @@
+# we-corpus: lwe vs Wallpaper Engine comparison
+
+`we_corpus.py` renders the same Workshop wallpapers with linux-wallpaperengine
+(lwe) and with the real Wallpaper Engine through
+[wallpiper](https://github.com/ejalxndr/wallpiper). It grabs one frame of each
+and writes an HTML report that shows them beside the author's preview. This is
+the evidence base for deciding which wallpapers Mural should route to
+wallpiper.
+
+```bash
+# 1. Pick a stratified corpus from the local Workshop content dir
+#    (default 24 scene / 6 video / 8 web / 2 other; mature-tagged items skipped).
+just we-corpus select
+
+# 2. Render it. Must run inside a Wayland session wallpiper has a portal for,
+#    ideally a throwaway headless sway (e.g. a Ward private display), never
+#    the desktop you are using: both renderers take over the first output.
+WALLPIPER_PROTON_BIN=~/.local/share/Steam/compatibilitytools.d/GE-Proton11-5/proton \
+  just we-corpus run --wallpiper-dir /path/to/wallpiper/build/release \
+                     --lwe-preload /opt/linux-wallpaperengine/libcef.so
+
+# 3. Metrics + report (add --inline for a single self-contained file).
+just we-corpus report
+```
+
+Output goes to `/tmp/we-corpus` (`--out` to change). `run` can be repeated
+with `--only-type web`, `--skip-lwe` or `--skip-wallpiper` and merges into
+the existing `results.json`.
+
+Requirements: Python 3 with Pillow, `grim`, `ffmpeg`, `swaymsg`,
+linux-wallpaperengine, and a wallpiper build with the matching portal.
+
+## How it measures
+
+- Both renderers are screen-grabbed with `grim` after a fixed settle time
+  (8 s, 15 s for web). lwe's own `--screenshot` fires before web pages load,
+  and `wallpiperctl capture` returns some frames upside down.
+- One `wallpiperd` serves the whole run. Every `wallpiperctl` call gets the
+  daemon's exact environment (a different `WALLPIPER_*` env resolves a
+  different Proton and fails). After each `set` the tool waits for the screen
+  to change; if it never does, it restarts the daemon once and records that.
+- Verdicts are heuristics: `lwe-fail` (no frame), `lwe-blank` (flat frame
+  where Wallpaper Engine's is not), `diverges` (normalised cross-correlation
+  of the two frames < 0.5), `match`. Animated wallpapers differ by timing, so
+  read the images, not just the badge.
+
+## Known results (2026-11, headless sway 1280×800, lwe-git r643)
+
+- lwe aborts on every web wallpaper (`close symbol missing` from its bundled
+  CEF) unless `libcef.so` is preloaded. Mural now preloads it for Workshop
+  web wallpapers (`MURAL_LWE_CEF_PRELOAD` overrides; set it empty to disable).
+- Wallpaper Engine web wallpapers stayed black under wallpiper on headless
+  sway. This is unverified on a real compositor.
+- About a third of scene/video wallpapers show lwe defects (black frame,
+  missing clock/text layers, streaks, wrong effects). Wallpaper Engine renders
+  them correctly.
