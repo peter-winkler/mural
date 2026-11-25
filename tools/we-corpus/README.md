@@ -90,6 +90,10 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   uniforms without a `g_` prefix, hidden objects' effects, dotted texture
   names): 31/40 match, mean scene similarity 0.79.
 
+- Vertex-shader material uniforms, particle object scale/rate, TEXB0004
+  textures: 32/40 match, mean scene similarity 0.85. What remains in scenes
+  is mostly SceneScript (e.g. time-of-day driven shader values).
+
 ## Bisecting one wallpaper
 
 `we_bisect.py` finds the layer (or effect) where a conversion stops matching:
