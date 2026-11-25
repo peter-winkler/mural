@@ -8,7 +8,10 @@ builds a static HTML report that puts them beside the author's preview.
 Subcommands (run in order):
 
   select   scan the Workshop content dir and pick a stratified corpus
-  run      render every corpus item with lwe, then with wallpiper
+  convert  convert every corpus item to a Mural wallpaper (src-tauri's
+           we_convert binary, the app's own converter)
+  run      render every corpus item with lwe, Mural (mural-runtime / mpv)
+           and wallpiper
            (must run inside a Wayland session wallpiper has a portal for;
            intended for a headless sway such as a Ward private display)
   report   compute image metrics and write <out>/report/index.html
@@ -299,6 +302,88 @@ def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float) -> di
     return results
 
 
+# -------------------------------------------------------------------- convert
+
+def cmd_convert(a) -> None:
+    out = Path(a.out)
+    corpus = json.loads((out / "corpus.json").read_text())
+    exe = a.we_convert or shutil.which("we_convert")
+    if not exe:
+        sys.exit("we_convert not found: build it with `cargo build --release --bin we_convert` "
+                 "in src-tauri and pass --we-convert")
+    p = subprocess.run([exe, str(out / "mural-out"), *[str(WORKSHOP / d["id"]) for d in corpus]],
+                       capture_output=True, text=True, timeout=3600)
+    conv = {}
+    for line in p.stdout.splitlines():
+        rec = json.loads(line)
+        conv[Path(rec["source"]).name] = rec
+    (out / "convert.json").write_text(json.dumps(conv, indent=1))
+    ok = sum(r["ok"] for r in conv.values())
+    print(f"converted {ok}/{len(conv)}; wrote {out / 'convert.json'}")
+
+
+def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float) -> dict:
+    """Show a converted wallpaper the way Mural does (mural-runtime for
+    scene/web/shader, mpv for video) and grab the screen after a settle time."""
+    png = out / f"{d['id']}-mural.png"
+    log = out / f"{d['id']}-mural.log"
+    png.unlink(missing_ok=True)
+    if not conv.get("ok"):
+        return {"png": None, "error": conv.get("error", "not converted")}
+    if conv["type"] == "video":
+        cmd = ["mpv", "--fs", "--no-border", "--no-osc", "--mute=yes", "--loop-file=inf",
+               "--panscan=1.0", conv["entry"]]
+    else:
+        cmd = [runtime, conv["path"]]
+    settle = min(15 if conv["type"] == "web" else 10, timeout)
+    # Print the page console (shader compile errors) into the log.
+    env = {**env, "MURAL_RUNTIME_CONSOLE": "1"}
+    t0 = time.monotonic()
+    with open(log, "w") as lf:
+        p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
+                             start_new_session=True)
+        peak, exit_code = 0, None
+        while time.monotonic() - t0 < settle:
+            peak = max(peak, rss_kb(p.pid))
+            if p.poll() is not None:
+                exit_code = p.returncode
+                break
+            time.sleep(0.5)
+        if exit_code is None:
+            subprocess.run(["grim", str(png)], env=env, capture_output=True, timeout=30)
+            os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+    time.sleep(1)  # let the layer surface go before the next item
+    return {"png": png.name if png.exists() else None, "exit": exit_code,
+            "renderer": "mpv" if conv["type"] == "video" else "mural-runtime",
+            "compile_errors": shader_errors(log),
+            "peak_rss_mb": peak // 1024, "warnings": conv.get("warnings", [])}
+
+
+def shader_errors(log: Path) -> list[dict]:
+    """Shader compile failures from a mural-runtime console log: the compiler
+    messages plus the source lines they point at."""
+    import re
+    text = log.read_text(errors="replace") if log.exists() else ""
+    out, seen = [], set()
+    for b in text.split("CONSOLE ERROR [mural/scene] compile error:")[1:]:
+        if "\n---\n" not in b:
+            continue
+        msgs, src = b.split("\n---\n", 1)
+        src = re.split(r"\n\S+:\d+:\d+: CONSOLE ", src)[0].split("\n")
+        errs = [l.strip()[:200] for l in msgs.splitlines() if l.startswith("ERROR:")]
+        if not errs or tuple(errs) in seen:
+            continue
+        seen.add(tuple(errs))
+        nums = sorted({int(m.group(1)) for e in errs for m in [re.match(r"ERROR: 0:(\d+):", e)] if m})
+        out.append({"errors": errs[:4],
+                    "source": [src[n - 1].strip()[:200] for n in nums[:3] if 0 < n <= len(src)]})
+    return out
+
+
 def cmd_run(a) -> None:
     out = Path(a.out)
     corpus = json.loads((out / "corpus.json").read_text())
@@ -320,6 +405,15 @@ def cmd_run(a) -> None:
             results.setdefault(d["id"], {})["lwe"] = r
             print(f"  lwe {d['id']} {d['type']}: png={'ok' if r['png'] else 'none'} "
                   f"exit={r['exit']} warn={r['warning_count']} {r['secs']}s", flush=True)
+            results_path.write_text(json.dumps(results, indent=1))
+    if not a.skip_mural and (out / "convert.json").exists():
+        conv = json.loads((out / "convert.json").read_text())
+        runtime = a.mural_runtime or shutil.which("mural-runtime", path=env.get("PATH")) or "mural-runtime"
+        for d in corpus:
+            r = run_mural(d, conv.get(d["id"], {}), out, env, runtime, a.timeout)
+            results.setdefault(d["id"], {})["mural"] = r
+            print(f"  mural {d['id']} {d['type']}: png={'ok' if r['png'] else 'none'} "
+                  f"exit={r.get('exit')} {r.get('error', '')}", flush=True)
             results_path.write_text(json.dumps(results, indent=1))
     if not a.skip_wallpiper:
         wenv = wp_env(env, Path(a.wallpiper_dir) if a.wallpiper_dir else None)
@@ -407,6 +501,25 @@ def verdict(r: dict) -> tuple[str, str]:
     return "match", f"similar frames (ncc {sim})"
 
 
+def mural_verdict(r: dict) -> tuple[str, str]:
+    m, ws, ms = r.get("mural") or {}, r.get("wp_stats"), r.get("mural_stats")
+    if not m:
+        return "not-run", "Mural pass not run"
+    if m.get("error"):
+        return "conv-fail", "conversion failed: " + m["error"][:160]
+    if not m.get("png"):
+        return "mural-fail", f"no frame ({m.get('renderer')} exited {m.get('exit')})"
+    if not ws:
+        return "no-reference", "no Wallpaper Engine frame to compare with"
+    flat = lambda st: st["colors"] < 8 or st["stddev"] < 2
+    if flat(ms) and not flat(ws):
+        return "mural-blank", "Mural frame is blank/flat, Wallpaper Engine's is not"
+    sim = r.get("mural_vs_wp")
+    if sim is not None and sim < 0.5:
+        return "mural-diverges", f"Mural and Wallpaper Engine frames differ (ncc {sim})"
+    return "mural-match", f"similar to Wallpaper Engine (ncc {sim})"
+
+
 def cmd_report(a) -> None:
     from PIL import Image
     out = Path(a.out)
@@ -426,7 +539,7 @@ def cmd_report(a) -> None:
             im.save(rep / "img" / name, quality=82)
         return f"img/{name}"
 
-    rows, tally = [], {}
+    rows, tally, mtally = [], {}, {}
     for d in corpus:
         r = results.get(d["id"], {})
         lwe_png = out / r["lwe"]["png"] if (r.get("lwe") or {}).get("png") else None
@@ -435,13 +548,20 @@ def cmd_report(a) -> None:
         if wp_png: r["wp_stats"] = stats(wp_png)
         if lwe_png and wp_png:
             r["lwe_vs_wp"], r["wp_flipped_vs_lwe"] = similarity(lwe_png, wp_png)
+        mural_png = out / r["mural"]["png"] if (r.get("mural") or {}).get("png") else None
+        if mural_png: r["mural_stats"] = stats(mural_png)
+        if mural_png and wp_png:
+            r["mural_vs_wp"], _ = similarity(mural_png, wp_png)
+        r["mural_verdict"], r["mural_why"] = mural_verdict(r)
+        mtally[r["mural_verdict"]] = mtally.get(r["mural_verdict"], 0) + 1
         v, why = verdict(r)
         if (r.get("wp") or {}).get("png") and not r["wp"].get("switched", True):
             v, why = "wp-fail", "Wallpaper Engine did not switch to this wallpaper"
         r["verdict"], r["why"] = v, why
         tally[v] = tally.get(v, 0) + 1
         rows.append((d, r, thumb(preview_frame(d, out), f"{d['id']}-p.jpg"),
-                     thumb(lwe_png, f"{d['id']}-l.jpg"), thumb(wp_png, f"{d['id']}-w.jpg")))
+                     thumb(lwe_png, f"{d['id']}-l.jpg"), thumb(wp_png, f"{d['id']}-w.jpg"),
+                     thumb(mural_png, f"{d['id']}-m.jpg")))
     (out / "results.json").write_text(json.dumps(results, indent=1))
 
     def img(src, alt):
@@ -450,21 +570,35 @@ def cmd_report(a) -> None:
     order = {"lwe-fail": 0, "lwe-blank": 1, "diverges": 2, "wp-fail": 3, "match": 4}
     rows.sort(key=lambda t: (order.get(t[1]["verdict"], 9), t[0]["type"]))
     cards = []
-    for d, r, p, l, w in rows:
+    for d, r, p, l, w, m in rows:
         lwe = r.get("lwe") or {}
         warn = "".join(f"<li>{html.escape(x)}</li>" for x in lwe.get("warnings", [])[:6])
+        cwarn = (r.get("mural") or {}).get("warnings", [])
+        cerr = (r.get("mural") or {}).get("compile_errors", [])
+        cerr_html = "".join(
+            "<li>" + "<br>".join(html.escape(e) for e in x["errors"][:2])
+            + "".join(f"<br><code>{html.escape(l)}</code>" for l in x["source"]) + "</li>"
+            for x in cerr)
+        cwarn_html = "".join(f"<li>{html.escape(x[:200])}</li>" for x in cwarn[:8])
+        if len(cwarn) > 8:
+            cwarn_html += f"<li>… {len(cwarn) - 8} more</li>"
         cards.append(f"""
 <section id="w{d['id']}" class="card {r['verdict']}">
- <h2><span class="badge">{r['verdict']}</span> {html.escape(d['title'])}
+ <h2><span class="badge">{r['verdict']}</span><span class="badge {r['mural_verdict']}">{r['mural_verdict']}</span> {html.escape(d['title'])}
   <small>{d['id']} · {d['type']} · {d['properties']} props{' · audio' if d['audio_reactive'] else ''}</small></h2>
  <p class="why">{html.escape(r['why'])}
   · wp switch {(r.get('wp') or {}).get('switch_secs', '?')}s{' after daemon restart' if (r.get('wp') or {}).get('restarted') else ''}
-  · lwe {lwe.get('secs', '?')}s, {lwe.get('peak_rss_mb', '?')} MiB, {lwe.get('warning_count', 0)} warnings</p>
+  · lwe {lwe.get('secs', '?')}s, {lwe.get('peak_rss_mb', '?')} MiB, {lwe.get('warning_count', 0)} warnings
+  <br>Mural: {html.escape(r['mural_why'])} · {len(cwarn)} converter warnings{f' · {len(cerr)} shader compile failure(s)' if cerr else ''}</p>
  <div class="row"><figure>{img(p, 'preview')}<figcaption>author preview</figcaption></figure>
   <figure>{img(l, 'lwe frame')}<figcaption>linux-wallpaperengine</figcaption></figure>
-  <figure>{img(w, 'wallpiper frame')}<figcaption>Wallpaper Engine (wallpiper)</figcaption></figure></div>
+  <figure>{img(w, 'wallpiper frame')}<figcaption>Wallpaper Engine (wallpiper)</figcaption></figure>
+  <figure>{img(m, 'Mural frame')}<figcaption>Mural (converted)</figcaption></figure></div>
  {f'<ul class="warn">{warn}</ul>' if warn else ''}
+ {f'<ul class="err">{cerr_html}</ul>' if cerr else ''}
+ {f'<details><summary>converter warnings</summary><ul class="warn">{cwarn_html}</ul></details>' if cwarn else ''}
 </section>""")
+    msummary = " · ".join(f"{k}: {v}" for k, v in sorted(mtally.items()))
     summary = " · ".join(f"{k}: {v}" for k, v in sorted(tally.items(), key=lambda kv: order.get(kv[0], 9)))
     (rep / "index.html").write_text(f"""<!doctype html><meta charset="utf-8">
 <title>WE renderer corpus</title>
@@ -474,13 +608,15 @@ h1{{font-size:20px}} h2{{font-size:15px;margin:0 0 4px}} small{{color:#999;font-
 .card{{background:#272936;border-radius:8px;padding:12px;margin:12px 0;border-left:4px solid #555}}
 .lwe-fail,.lwe-blank{{border-color:#e06c75}} .diverges{{border-color:#e5c07b}}
 .wp-fail{{border-color:#c678dd}} .match{{border-color:#98c379}}
+.badge.conv-fail,.badge.mural-fail,.badge.mural-blank{{background:#e06c7566}} .badge.mural-diverges{{background:#e5c07b55}}
+.badge.mural-match{{background:#98c37955}} img{{width:280px}} .none{{width:280px}}
 .badge{{font-size:11px;background:#0005;padding:2px 6px;border-radius:4px;margin-right:6px}}
 .row{{display:flex;gap:8px;flex-wrap:wrap}} figure{{margin:0}} img{{width:320px;border-radius:4px;display:block}}
 figcaption{{font-size:11px;color:#999}} .none{{width:320px;height:200px;display:grid;place-items:center;background:#0004;color:#e06c75}}
-.why{{color:#aaa;margin:2px 0 8px}} .warn{{font:11px monospace;color:#d19a66;margin:6px 0 0}}
+.why{{color:#aaa;margin:2px 0 8px}} .err{{font:11px monospace;color:#e06c75;margin:6px 0 0}} .warn{{font:11px monospace;color:#d19a66;margin:6px 0 0}}
 </style>
 <h1>Wallpaper Engine renderer corpus — {len(rows)} wallpapers</h1>
-<p>{html.escape(summary)}. Output {html.escape(str(results.get('_output', '?')))};
+<p>lwe vs Wallpaper Engine: {html.escape(summary)}.<br>Mural conversion vs Wallpaper Engine: {html.escape(msummary)}.<br>Output {html.escape(str(results.get('_output', '?')))};
 wallpiper startup {results.get('_startup_secs', '?')} s, daemon starts {results.get('_daemon_starts', '?')}{(' · wallpiper error: ' + html.escape(results['_error'])) if results.get('_error') else ''}.
 Frames are single captures of animated wallpapers; "diverges" needs a human look.</p>
 {(out / 'findings.html').read_text() if (out / 'findings.html').exists() else ''}
@@ -507,15 +643,19 @@ def main() -> None:
     r.add_argument("--settle", type=float, default=8)
     r.add_argument("--limit", type=int)
     r.add_argument("--skip-lwe", action="store_true")
+    r.add_argument("--skip-mural", action="store_true")
+    r.add_argument("--mural-runtime", help="mural-runtime binary (default: PATH)")
     r.add_argument("--only-type", help="only items of this project type")
     r.add_argument("--lwe-preload", help="LD_PRELOAD for lwe on web wallpapers, "
                    "e.g. /opt/linux-wallpaperengine/libcef.so")
     r.add_argument("--skip-wallpiper", action="store_true")
+    cv = sub.add_parser("convert")
+    cv.add_argument("--we-convert", help="path to the we_convert binary (default: PATH)")
     rp = sub.add_parser("report")
     rp.add_argument("--inline", action="store_true", help="embed images in index.html")
     a = ap.parse_args()
     globals()["WORKSHOP"] = Path(a.workshop)
-    {"select": cmd_select, "run": cmd_run, "report": cmd_report}[a.cmd](a)
+    {"select": cmd_select, "convert": cmd_convert, "run": cmd_run, "report": cmd_report}[a.cmd](a)
 
 
 if __name__ == "__main__":

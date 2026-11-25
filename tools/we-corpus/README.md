@@ -3,29 +3,36 @@
 `we_corpus.py` renders the same Workshop wallpapers with linux-wallpaperengine
 (lwe) and with the real Wallpaper Engine through
 [wallpiper](https://github.com/ejalxndr/wallpiper). It grabs one frame of each
-and writes an HTML report that shows them beside the author's preview. This is
-the evidence base for deciding which wallpapers Mural should route to
-wallpiper.
+and writes an HTML report that shows them beside the author's preview. It also
+converts each wallpaper with Mural's own converter and renders the result, so
+every conversion gets scored against the real Wallpaper Engine. This is the
+evidence base both for routing wallpapers to wallpiper and for prioritising
+converter fixes.
 
 ```bash
 # 1. Pick a stratified corpus from the local Workshop content dir
 #    (default 24 scene / 6 video / 8 web / 2 other; mature-tagged items skipped).
 just we-corpus select
 
-# 2. Render it. Must run inside a Wayland session wallpiper has a portal for,
+# 2. Convert with the app's converter (build it first:
+#    cd src-tauri && cargo build --release --bin we_convert).
+just we-corpus convert --we-convert <target>/release/we_convert
+
+# 3. Render it. Must run inside a Wayland session wallpiper has a portal for,
 #    ideally a throwaway headless sway (e.g. a Ward private display), never
 #    the desktop you are using: both renderers take over the first output.
 WALLPIPER_PROTON_BIN=~/.local/share/Steam/compatibilitytools.d/GE-Proton11-5/proton \
   just we-corpus run --wallpiper-dir /path/to/wallpiper/build/release \
-                     --lwe-preload /opt/linux-wallpaperengine/libcef.so
+                     --lwe-preload /opt/linux-wallpaperengine/libcef.so \
+                     --mural-runtime <target>/release/mural-runtime
 
-# 3. Metrics + report (add --inline for a single self-contained file).
+# 4. Metrics + report (add --inline for a single self-contained file).
 just we-corpus report
 ```
 
 Output goes to `/tmp/we-corpus` (`--out` to change). `run` can be repeated
-with `--only-type web`, `--skip-lwe` or `--skip-wallpiper` and merges into
-the existing `results.json`.
+with `--only-type web`, `--skip-lwe`, `--skip-mural` or `--skip-wallpiper` and
+merges into the existing `results.json`.
 
 Requirements: Python 3 with Pillow, `grim`, `ffmpeg`, `swaymsg`,
 linux-wallpaperengine, and a wallpiper build with the matching portal.
@@ -39,6 +46,10 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   daemon's exact environment (a different `WALLPIPER_*` env resolves a
   different Proton and fails). After each `set` the tool waits for the screen
   to change; if it never does, it restarts the daemon once and records that.
+- Converted wallpapers render with mural-runtime (scene/web/shader) or mpv
+  (video), as Mural does. `MURAL_RUNTIME_CONSOLE=1` makes mural-runtime print
+  the page console; the report lists each shader compile failure with the
+  offending source lines.
 - Verdicts are heuristics: `lwe-fail` (no frame), `lwe-blank` (flat frame
   where Wallpaper Engine's is not), `diverges` (normalised cross-correlation
   of the two frames < 0.5), `match`. Animated wallpapers differ by timing, so
@@ -59,3 +70,8 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
 - About a third of scene/video wallpapers show lwe defects (black frame,
   missing clock/text layers, streaks, wrong effects). Wallpaper Engine renders
   them correctly.
+- Mural conversion vs Wallpaper Engine: 21 match, 14 diverge, 2 blank and
+  3 not converted out of 40. Six fail shader compilation: dropped
+  vertex-stage varyings (4), WE's lenient typing (`pow(vec4, float)`,
+  int/float mixing, `const` from `texture2D`) and a stray `uniform;`. Five
+  render wrongly without any error.
