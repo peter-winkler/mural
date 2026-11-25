@@ -112,7 +112,57 @@ fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn default_socket_path() -> PathBuf {
     let xdg_runtime =
         std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
-    PathBuf::from(xdg_runtime).join(format!("mural-{}.sock", std::process::id()))
+    let dir = PathBuf::from(xdg_runtime);
+    sweep_stale_runtime_files(&dir);
+    dir.join(format!("mural-{}.sock", std::process::id()))
+}
+
+/// Remove `mural-<pid>.sock` / `mural-<pid>.pid` left behind by instances that
+/// died without cleaning up (SIGKILL, crashes, older builds). Only files whose
+/// PID is no longer running are touched.
+fn sweep_stale_runtime_files(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = stale_candidate_pid(&name.to_string_lossy()) else { continue };
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The PID in a `mural-<pid>.sock` / `mural-<pid>.pid` file name.
+fn stale_candidate_pid(name: &str) -> Option<u32> {
+    let stem = name.strip_prefix("mural-")?;
+    let digits = stem.strip_suffix(".sock").or_else(|| stem.strip_suffix(".pid"))?;
+    digits.parse().ok()
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    #[test]
+    fn only_pid_named_files_are_candidates() {
+        assert_eq!(stale_candidate_pid("mural-1234.sock"), Some(1234));
+        assert_eq!(stale_candidate_pid("mural-1234.pid"), Some(1234));
+        assert_eq!(stale_candidate_pid("mural-runtime.sock"), None);
+        assert_eq!(stale_candidate_pid("mural-12x.sock"), None);
+        assert_eq!(stale_candidate_pid("other-1.sock"), None);
+    }
+
+    #[test]
+    fn sweep_removes_dead_and_keeps_live() {
+        let dir = std::env::temp_dir().join(format!("mural-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join(format!("mural-{}.sock", std::process::id()));
+        let dead = dir.join("mural-4000000000.pid");
+        std::fs::write(&live, "").unwrap();
+        std::fs::write(&dead, "").unwrap();
+        sweep_stale_runtime_files(&dir);
+        assert!(live.exists() && !dead.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 fn read_uid() -> u32 {
