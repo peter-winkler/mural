@@ -81,3 +81,25 @@ linux-wallpaperengine, and a wallpiper build with the matching portal.
   of 3630 (`cargo test --release validate_shaders -- --ignored`). The
   wallpapers that now compile still mostly render wrongly, so the remaining
   gaps are blending, colour and composition.
+- Bisection (`we_bisect.py`, below) then found scene-geometry bugs: object
+  `size` ignored, no scene-level aspect, Y axis flipped, rotation units
+  (radians passed as degrees). Fixed in fa6e4f0: 27/40 match, mean scene
+  similarity 0.51 → 0.67.
+
+## Bisecting one wallpaper
+
+`we_bisect.py` finds the layer (or effect) where a conversion stops matching:
+
+```bash
+./we_bisect.py --out /tmp/we-bisect/<id> build <id>                 # first k objects
+./we_bisect.py --out /tmp/we-bisect/<id> build <id> --effects-of 13 # one object's effects
+./we_bisect.py --out /tmp/we-bisect/<id> run --wallpiper-dir ... \
+    --we-convert <target>/release/we_convert --mural-runtime <target>/release/mural-runtime
+./we_bisect.py --out /tmp/we-bisect/<id> report
+```
+
+Variants toggle `visible` in a repacked copy of scene.pkg (`wepkg.py`).
+The report lists Mural-vs-WE similarity per variant and how much each step
+changed either renderer: a step that barely changes Wallpaper Engine but
+changes Mural a lot is the culprit. Single frames of animated wallpapers vary
+by about ±0.1 between runs.
