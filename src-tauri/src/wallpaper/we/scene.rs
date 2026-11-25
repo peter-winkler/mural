@@ -27,19 +27,34 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
     let title = project.title.as_deref().unwrap_or("Converted Wallpaper");
     let dest = create_conversion_dir(title)?;
 
-    // Open scene.pkg
-    let pkg_path = we_dir.join("scene.pkg");
+    // Open the scene package: named after the project's `file` (`gifscene.json`
+    // ships as `gifscene.pkg`), usually `scene.pkg`.
+    let stem = project
+        .file
+        .as_deref()
+        .and_then(|f| std::path::Path::new(f).file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scene".into());
+    let scene_file = format!("{stem}.json");
+    let pkg_path = [we_dir.join(format!("{stem}.pkg")), we_dir.join("scene.pkg")]
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| we_dir.join("scene.pkg"));
     if !pkg_path.exists() {
-        bail!("scene.pkg not found in '{}'", we_dir.display());
+        bail!("{stem}.pkg not found in '{}'", we_dir.display());
     }
 
     let mut pkg = PkgArchive::open(&pkg_path)
         .with_context(|| format!("Failed to open scene.pkg in '{}'", we_dir.display()))?;
 
     // Parse scene.json from inside the archive
-    let scene_bytes = pkg.read_file("scene.json")
-        .context("Failed to read scene.json from pkg")?
-        .context("scene.json not found inside scene.pkg")?;
+    let scene_bytes = match pkg.read_file(&scene_file).context("Failed to read the scene from its pkg")? {
+        Some(b) => b,
+        None => pkg
+            .read_file("scene.json")
+            .context("Failed to read scene.json from pkg")?
+            .with_context(|| format!("{scene_file} not found inside {}", pkg_path.display()))?,
+    };
     let scene_json = String::from_utf8_lossy(&scene_bytes);
     let scene: WeScene = serde_json::from_str(&scene_json)
         .map_err(|e| anyhow::anyhow!("Failed to parse scene.json: {e}"))?;

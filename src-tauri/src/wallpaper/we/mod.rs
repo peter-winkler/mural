@@ -36,8 +36,12 @@ pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
 
     let raw = std::fs::read_to_string(&project_path)
         .with_context(|| format!("Failed to read project.json at '{}'", project_path.display()))?;
-    let project: types::WeProject = serde_json::from_str(&raw)
+    let json: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .with_context(|| format!("Failed to parse project.json at '{}'", project_path.display()))?;
+    let (json, we_dir) = resolve_preset(json, we_dir)?;
+    let project: types::WeProject = serde_json::from_value(json)
+        .with_context(|| format!("Failed to parse project.json at '{}'", project_path.display()))?;
+    let we_dir = we_dir.as_path();
 
     match project.wallpaper_type.to_lowercase().as_str() {
         "video" => video::convert_video(we_dir, &project),
@@ -47,6 +51,80 @@ pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
             "Unsupported Wallpaper Engine type '{}' — only video/web/scene are convertible",
             other
         ),
+    }
+}
+
+/// A Workshop *preset* has no `type` of its own: it names the wallpaper it
+/// configures (`dependency`, a sibling Workshop item) and a set of property
+/// values (`preset`). Returns the base wallpaper's project with those values
+/// applied and the preset's title, plus the directory holding its files.
+/// Anything else is returned unchanged.
+fn resolve_preset(
+    json: serde_json::Value,
+    we_dir: &Path,
+) -> Result<(serde_json::Value, std::path::PathBuf)> {
+    let has_type = json.get("type").is_some_and(|t| !t.is_null());
+    let dependency = json.get("dependency").and_then(|d| d.as_str()).map(str::to_string);
+    let Some(dep) = dependency.filter(|_| !has_type) else {
+        return Ok((json, we_dir.to_path_buf()));
+    };
+    let dep_dir = we_dir
+        .parent()
+        .map(|p| p.join(&dep))
+        .filter(|d| d.join("project.json").is_file())
+        .with_context(|| {
+            format!("This is a preset of Workshop item {dep}, which is not downloaded — subscribe to it first")
+        })?;
+    let base_raw = std::fs::read_to_string(dep_dir.join("project.json"))?;
+    let mut base: serde_json::Value = serde_json::from_str(base_raw.trim_start_matches('\u{feff}'))
+        .with_context(|| format!("Failed to parse project.json of Workshop item {dep}"))?;
+    if let (Some(preset), Some(props)) = (
+        json.get("preset").and_then(|p| p.as_object()),
+        base.pointer_mut("/general/properties").and_then(|p| p.as_object_mut()),
+    ) {
+        for (key, value) in preset {
+            if let Some(prop) = props.get_mut(key).and_then(|p| p.as_object_mut()) {
+                if !value.is_null() {
+                    prop.insert("value".into(), value.clone());
+                }
+            }
+        }
+    }
+    for key in ["title", "description", "preview"] {
+        if let Some(v) = json.get(key).filter(|v| !v.is_null()) {
+            base[key] = v.clone();
+        }
+    }
+    Ok((base, dep_dir))
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn preset_applies_values_to_dependency() {
+        let root = std::env::temp_dir().join(format!("mural-preset-{}", std::process::id()));
+        let (base, preset) = (root.join("100"), root.join("200"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&preset).unwrap();
+        std::fs::write(
+            base.join("project.json"),
+            r#"{"type":"web","file":"index.html","title":"Base","general":{"properties":{"speed":{"type":"slider","value":1}}}}"#,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"title":"Fast preset","dependency":"100","preset":{"speed":5,"unknown":1}}"#,
+        )
+        .unwrap();
+        let (out, dir) = resolve_preset(json, &preset).unwrap();
+        assert_eq!(dir, base);
+        assert_eq!(out["type"], "web");
+        assert_eq!(out["title"], "Fast preset");
+        assert_eq!(out["general"]["properties"]["speed"]["value"], 5);
+        let missing: serde_json::Value = serde_json::from_str(r#"{"dependency":"999"}"#).unwrap();
+        assert!(resolve_preset(missing, &preset).unwrap_err().to_string().contains("999"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
