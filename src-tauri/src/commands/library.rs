@@ -60,7 +60,11 @@ pub async fn refresh_library_author_names(state: State<'_, AppState>) -> Result<
                 updated += 1;
             }
             Err(e) => {
-                log::error!("Failed to update author for {}: {}", item.publishedfileid, e);
+                log::error!(
+                    "Failed to update author for {}: {}",
+                    item.publishedfileid,
+                    e
+                );
             }
         }
     }
@@ -74,7 +78,10 @@ pub async fn add_to_library(
     wallpaper: NewWallpaper,
     state: State<'_, AppState>,
 ) -> Result<i64, String> {
-    log::info!("add_to_library called: workshop_id={}", wallpaper.workshop_id);
+    log::info!(
+        "add_to_library called: workshop_id={}",
+        wallpaper.workshop_id
+    );
     state
         .db
         .add_wallpaper(wallpaper)
@@ -269,10 +276,7 @@ pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32,
 
             match state
                 .db
-                .update_preview_path(
-                    &item.publishedfileid,
-                    &local_path.to_string_lossy(),
-                )
+                .update_preview_path(&item.publishedfileid, &local_path.to_string_lossy())
                 .await
             {
                 Ok(_) => {

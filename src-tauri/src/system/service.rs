@@ -1,9 +1,9 @@
+use crate::system::host_command;
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use crate::system::host_command;
 
 const SERVICE_NAME: &str = "linux-wallpaperengine";
 

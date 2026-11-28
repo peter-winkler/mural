@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::helpers::we_visible;
+use super::transform::parse_we_vec3;
 use crate::wallpaper::manifest::{
     BlendMode, ColorStop, LayerDef, LayerTransform, LayerType, ParticleConfig, VideoFit,
 };
 use crate::wallpaper::pkg::PkgArchive;
-use super::helpers::we_visible;
-use super::transform::parse_we_vec3;
 
 /// Convert a WE particle object to a Mural Particle layer.
 ///
@@ -30,18 +30,16 @@ pub fn convert_particle_object(
     let particle_json = if let Some(s) = particle_val.as_str() {
         // It's a path to a particle file in the pkg
         match pkg.read_file(s) {
-            Ok(Some(bytes)) => {
-                match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        warnings.push(format!(
-                            "Particle '{}': parse error: {} — skipped",
-                            obj_name, e
-                        ));
-                        return None;
-                    }
+            Ok(Some(bytes)) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    warnings.push(format!(
+                        "Particle '{}': parse error: {} — skipped",
+                        obj_name, e
+                    ));
+                    return None;
                 }
-            }
+            },
             _ => {
                 // Try filesystem
                 let fs_path = we_dir.join(s);
@@ -80,37 +78,44 @@ pub fn convert_particle_object(
 
     // Helper: find an initializer entry by name
     let find_init = |name: &str| -> Option<&serde_json::Value> {
-        particle_json.get("initializer")
+        particle_json
+            .get("initializer")
             .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|e| {
-                e.get("name").and_then(|n| n.as_str()) == Some(name)
-            }))
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|e| e.get("name").and_then(|n| n.as_str()) == Some(name))
+            })
     };
 
     // Per-instance overrides: multipliers applied on top of the preset defaults.
     let inst = &obj.instanceoverride;
-    let inst_count   = inst.get("count")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let inst_rate    = inst.get("rate")    .and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_count = inst.get("count").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_rate = inst.get("rate").and_then(|v| v.as_f64()).unwrap_or(1.0);
     // The object's scale is WE's model matrix for the whole system: it scales
     // emitter offsets, velocities and the particle quads alike.
     let [obj_sx, obj_sy, _] = parse_we_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
     let obj_size_scale = (obj_sx * obj_sy).abs().sqrt();
-    let inst_size    = inst.get("size")    .and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let inst_speed   = inst.get("speed")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let inst_alpha   = inst.get("alpha")   .and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let inst_life    = inst.get("lifetime").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_size = inst.get("size").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_speed = inst.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_alpha = inst.get("alpha").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let inst_life = inst.get("lifetime").and_then(|v| v.as_f64()).unwrap_or(1.0);
     // colorn: optional RGB 0-1 color override (replaces per-particle random colors).
-    let inst_colorn: Option<[f64; 3]> = inst.get("colorn")
-        .and_then(|v| v.as_str())
-        .and_then(|s| {
-            let parts: Vec<f64> = s.split_whitespace()
-                .filter_map(|x| x.parse().ok()).collect();
-            if parts.len() >= 3 { Some([parts[0], parts[1], parts[2]]) } else { None }
-        });
+    let inst_colorn: Option<[f64; 3]> = inst.get("colorn").and_then(|v| v.as_str()).and_then(|s| {
+        let parts: Vec<f64> = s
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if parts.len() >= 3 {
+            Some([parts[0], parts[1], parts[2]])
+        } else {
+            None
+        }
+    });
 
     // Extract particle parameters — WE uses flat keys OR initializer/emitter arrays.
     let count = {
-        let base = particle_json.get("count")
+        let base = particle_json
+            .get("count")
             .or_else(|| particle_json.get("maxcount"))
             .and_then(|v| v.as_u64())
             .unwrap_or(100) as f64;
@@ -120,17 +125,21 @@ pub fn convert_particle_object(
     // Lifetime from lifetimerandom initializer or flat "lifetime" key, scaled by inst_life.
     let (lifetime_min, lifetime_max) = {
         let (mn, mx) = find_init("lifetimerandom")
-            .map(|e| (
-                e.get("min").and_then(|v| v.as_f64()).unwrap_or(2.0),
-                e.get("max").and_then(|v| v.as_f64()).unwrap_or(3.0),
-            ))
+            .map(|e| {
+                (
+                    e.get("min").and_then(|v| v.as_f64()).unwrap_or(2.0),
+                    e.get("max").and_then(|v| v.as_f64()).unwrap_or(3.0),
+                )
+            })
             .unwrap_or_else(|| {
-                let mn = particle_json.get("lifetime")
-                    .and_then(|v| v.get("min").and_then(|w| w.as_f64())
-                        .or_else(|| v.as_f64()))
+                let mn = particle_json
+                    .get("lifetime")
+                    .and_then(|v| v.get("min").and_then(|w| w.as_f64()).or_else(|| v.as_f64()))
                     .unwrap_or(2.0);
-                let mx = particle_json.get("lifetime")
-                    .and_then(|v| v.get("max")).and_then(|v| v.as_f64())
+                let mx = particle_json
+                    .get("lifetime")
+                    .and_then(|v| v.get("max"))
+                    .and_then(|v| v.as_f64())
                     .unwrap_or(mn * 1.5);
                 (mn, mx)
             });
@@ -149,9 +158,13 @@ pub fn convert_particle_object(
             (size_max_1080p, size_min_1080p)
         })
         .unwrap_or_else(|| {
-            let s = particle_json.get("size")
-                .and_then(|v| v.get("start").and_then(|w| w.as_f64())
-                    .or_else(|| v.as_f64()))
+            let s = particle_json
+                .get("size")
+                .and_then(|v| {
+                    v.get("start")
+                        .and_then(|w| w.as_f64())
+                        .or_else(|| v.as_f64())
+                })
                 .unwrap_or(10.0);
             (s * 1080.0 / canvas_h, None)
         });
@@ -165,79 +178,98 @@ pub fn convert_particle_object(
     // WE coordinate system: x+ = right, y+ = up.
     // Our UV coordinate system has y=0 at the top, so negate y.
     // We also need to apply the object's rotation to the velocity vectors.
-    let obj_z_angle = parse_we_vec3(&obj.angles)
-        .map(|[_, _, z]| z)
-        .unwrap_or(0.0);
+    let obj_z_angle = parse_we_vec3(&obj.angles).map(|[_, _, z]| z).unwrap_or(0.0);
     let (cos_a, sin_a) = (obj_z_angle.cos(), obj_z_angle.sin());
     // Rotate a 2D vector by the object's z-angle (WE y-up, so rotation is CCW).
-    let rotate_vel = |vx: f64, vy: f64| -> [f64; 2] {
-        [vx * cos_a - vy * sin_a, vx * sin_a + vy * cos_a]
-    };
+    let rotate_vel =
+        |vx: f64, vy: f64| -> [f64; 2] { [vx * cos_a - vy * sin_a, vx * sin_a + vy * cos_a] };
     let parse_vel2 = |s: &str| -> Option<[f64; 2]> {
-        let v: Vec<f64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        let v: Vec<f64> = s
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
         if v.len() >= 2 {
             // Apply object rotation to the local velocity, then convert WE px/s → UV/s.
             // Negate y because WE y+ is up but UV y+ is down.
             let [rx, ry] = rotate_vel(v[0] * obj_sx, v[1] * obj_sy);
             Some([rx / canvas_w, -ry / canvas_h])
-        } else { None }
+        } else {
+            None
+        }
     };
-    let vel_dir: Option<([f64; 2], [f64; 2])> = find_init("velocityrandom")
-        .and_then(|e| {
-            let min_str = e.get("min").and_then(|v| v.as_str())?;
-            let max_str = e.get("max").and_then(|v| v.as_str())?;
-            let vmin = parse_vel2(min_str)?;
-            let vmax = parse_vel2(max_str)?;
-            Some(([vmin[0].min(vmax[0]), vmin[1].min(vmax[1])],
-                  [vmin[0].max(vmax[0]), vmin[1].max(vmax[1])]))
-        });
+    let vel_dir: Option<([f64; 2], [f64; 2])> = find_init("velocityrandom").and_then(|e| {
+        let min_str = e.get("min").and_then(|v| v.as_str())?;
+        let max_str = e.get("max").and_then(|v| v.as_str())?;
+        let vmin = parse_vel2(min_str)?;
+        let vmax = parse_vel2(max_str)?;
+        Some((
+            [vmin[0].min(vmax[0]), vmin[1].min(vmax[1])],
+            [vmin[0].max(vmax[0]), vmin[1].max(vmax[1])],
+        ))
+    });
 
     // Scalar speed fallback — used by random-direction path when vel_dir is None.
     // Apply inst_speed to both vel_dir components and scalar speed.
-    let vel_dir = vel_dir.map(|([xmin,ymin],[xmax,ymax])| (
-        [xmin * inst_speed, ymin * inst_speed],
-        [xmax * inst_speed, ymax * inst_speed],
-    ));
-    let (speed_min, speed_max) = vel_dir.map(|([xmin,ymin],[xmax,ymax])| {
-        let mag_min = (xmin.powi(2) + ymin.powi(2)).sqrt();
-        let mag_max = (xmax.powi(2) + ymax.powi(2)).sqrt();
-        (mag_min.min(mag_max), mag_min.max(mag_max))
-    }).unwrap_or_else(|| {
-        // No directional velocity — try explicit "speed" key, then fall back to turbulence
-        // operator speed (most WE presets without velocityrandom use turbulence for movement).
-        let mn = particle_json.get("speed")
-            .and_then(|v| v.get("min").and_then(|w| w.as_f64())
-                .or_else(|| v.as_f64()));
-        let mx = particle_json.get("speed")
-            .and_then(|v| v.get("max").and_then(|v| v.as_f64()));
-        let (mn, mx) = if let Some(mn) = mn {
-            (mn, mx.unwrap_or(mn * 1.5))
-        } else {
-            // Fall back to turbulence operator speed range (px/s → UV/s via canvas_w).
-            let turb = particle_json.get("operator")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.iter().find(|e| {
-                    e.get("name").and_then(|n| n.as_str()) == Some("turbulence")
-                }));
-            let t_min = turb.and_then(|t| t.get("speedmin").and_then(|v| v.as_f64()))
-                .unwrap_or(30.0);
-            let t_max = turb.and_then(|t| t.get("speedmax").and_then(|v| v.as_f64()))
-                .unwrap_or(t_min * 1.5);
-            (t_min / canvas_w, t_max / canvas_w)
-        };
-        (mn * inst_speed * obj_size_scale, mx * inst_speed * obj_size_scale)
+    let vel_dir = vel_dir.map(|([xmin, ymin], [xmax, ymax])| {
+        (
+            [xmin * inst_speed, ymin * inst_speed],
+            [xmax * inst_speed, ymax * inst_speed],
+        )
     });
+    let (speed_min, speed_max) = vel_dir
+        .map(|([xmin, ymin], [xmax, ymax])| {
+            let mag_min = (xmin.powi(2) + ymin.powi(2)).sqrt();
+            let mag_max = (xmax.powi(2) + ymax.powi(2)).sqrt();
+            (mag_min.min(mag_max), mag_min.max(mag_max))
+        })
+        .unwrap_or_else(|| {
+            // No directional velocity — try explicit "speed" key, then fall back to turbulence
+            // operator speed (most WE presets without velocityrandom use turbulence for movement).
+            let mn = particle_json
+                .get("speed")
+                .and_then(|v| v.get("min").and_then(|w| w.as_f64()).or_else(|| v.as_f64()));
+            let mx = particle_json
+                .get("speed")
+                .and_then(|v| v.get("max").and_then(|v| v.as_f64()));
+            let (mn, mx) = if let Some(mn) = mn {
+                (mn, mx.unwrap_or(mn * 1.5))
+            } else {
+                // Fall back to turbulence operator speed range (px/s → UV/s via canvas_w).
+                let turb = particle_json
+                    .get("operator")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("turbulence"))
+                    });
+                let t_min = turb
+                    .and_then(|t| t.get("speedmin").and_then(|v| v.as_f64()))
+                    .unwrap_or(30.0);
+                let t_max = turb
+                    .and_then(|t| t.get("speedmax").and_then(|v| v.as_f64()))
+                    .unwrap_or(t_min * 1.5);
+                (t_min / canvas_w, t_max / canvas_w)
+            };
+            (
+                mn * inst_speed * obj_size_scale,
+                mx * inst_speed * obj_size_scale,
+            )
+        });
 
     // Gravity from movement operator
-    let gravity_y = particle_json.get("operator")
+    let gravity_y = particle_json
+        .get("operator")
         .and_then(|v| v.as_array())
-        .and_then(|arr| arr.iter().find(|e| {
-            e.get("name").and_then(|n| n.as_str()) == Some("movement")
-        }))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("movement"))
+        })
         .and_then(|e| e.get("gravity").and_then(|v| v.as_str()))
         .and_then(|s| {
-            let parts: Vec<f64> = s.split_whitespace()
-                .filter_map(|x| x.parse().ok()).collect();
+            let parts: Vec<f64> = s
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
             parts.get(1).copied()
         })
         .unwrap_or(0.0);
@@ -260,11 +292,13 @@ pub fn convert_particle_object(
         }
         // alpharandom: each particle's initial alpha is random in [min, max]
         // (linux-wallpaperengine's defaults: 0.05..1); use the mean.
-        let alpha_init = find_init("alpharandom").map(|e| {
-            let mn = e.get("min").and_then(|v| v.as_f64()).unwrap_or(0.05);
-            let mx = e.get("max").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            (mn + mx) / 2.0
-        }).unwrap_or(1.0);
+        let alpha_init = find_init("alpharandom")
+            .map(|e| {
+                let mn = e.get("min").and_then(|v| v.as_f64()).unwrap_or(0.05);
+                let mx = e.get("max").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                (mn + mx) / 2.0
+            })
+            .unwrap_or(1.0);
         let alpha_scale = inst_alpha * alpha_init;
         if (alpha_scale - 1.0).abs() > 0.001 {
             for stop in &mut grad {
@@ -278,8 +312,16 @@ pub fn convert_particle_object(
                 let g = (cg * 255.0).round() as u8;
                 let b = (cb * 255.0).round() as u8;
                 let hex = format!("#{:02x}{:02x}{:02x}", r, g, b);
-                grad.push(ColorStop { t: 0.0, color: hex.clone(), alpha: inst_alpha });
-                grad.push(ColorStop { t: 1.0, color: hex,          alpha: 0.0 });
+                grad.push(ColorStop {
+                    t: 0.0,
+                    color: hex.clone(),
+                    alpha: inst_alpha,
+                });
+                grad.push(ColorStop {
+                    t: 1.0,
+                    color: hex,
+                    alpha: 0.0,
+                });
             }
         }
         grad
@@ -288,7 +330,8 @@ pub fn convert_particle_object(
 
     // Animation mode: "sequence" cycles frames over time (e.g. flapping wings);
     // anything else picks a random frame per particle.
-    let is_sequence = particle_json.get("animationmode")
+    let is_sequence = particle_json
+        .get("animationmode")
         .and_then(|v| v.as_str())
         .map(|s| s == "sequence")
         .unwrap_or(false);
@@ -299,19 +342,24 @@ pub fn convert_particle_object(
     // Blending mode from the particle material JSON.
     // "translucent" = standard alpha-over compositing; anything else = additive.
     let is_additive = {
-        let mat_blending = particle_json.get("material")
+        let mat_blending = particle_json
+            .get("material")
             .and_then(|v| v.as_str())
             .and_then(|mat_path| {
                 // Try pkg first, then filesystem, then WE global assets
-                let mat_bytes = pkg.read_file(mat_path).ok().flatten()
+                let mat_bytes = pkg
+                    .read_file(mat_path)
+                    .ok()
+                    .flatten()
                     .or_else(|| std::fs::read(we_dir.join(mat_path)).ok())
                     .or_else(|| {
-                        super::assets::find_we_assets_dir().and_then(|d| {
-                            std::fs::read(d.parent()?.join(mat_path)).ok()
-                        })
+                        super::assets::find_we_assets_dir()
+                            .and_then(|d| std::fs::read(d.parent()?.join(mat_path)).ok())
                     })?;
                 let mat: serde_json::Value = serde_json::from_slice(&mat_bytes).ok()?;
-                mat.get("passes")?.get(0)?.get("blending")
+                mat.get("passes")?
+                    .get(0)?
+                    .get("blending")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
             });
@@ -328,32 +376,45 @@ pub fn convert_particle_object(
     };
 
     // Emitter type from emitter array (sphererandom → sphere, else box)
-    let emitter_type = particle_json.get("emitter")
+    let emitter_type = particle_json
+        .get("emitter")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first())
         .and_then(|e| e.get("name").and_then(|n| n.as_str()))
-        .map(|s| if s.contains("sphere") { "sphere" } else { "box" }.to_string())
+        .map(|s| {
+            if s.contains("sphere") {
+                "sphere"
+            } else {
+                "box"
+            }
+            .to_string()
+        })
         .unwrap_or_else(|| "box".to_string());
 
     // Emission rate from emitter array or fallback
-    let rate = particle_json.get("emitter")
+    let rate = particle_json
+        .get("emitter")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first())
         .and_then(|e| e.get("rate").and_then(|r| r.as_f64()))
         .map(|r| r * inst_rate)
         .unwrap_or_else(|| {
-            if lifetime_min > 0.0 { count as f64 / lifetime_min } else { 10.0 }
+            if lifetime_min > 0.0 {
+                count as f64 / lifetime_min
+            } else {
+                10.0
+            }
         });
 
     // Emitter centre and radius.
     // WE particle emitters have a local origin offset (in object-local space, before
     // the object's rotation and scale) and a distancemax radius.
     // Transform: local_offset → scale → rotate(obj_z_angle) → translate(obj_world_center).
-    let obj_scale = parse_we_vec3(&obj.scale)
-        .unwrap_or([1.0, 1.0, 1.0]);
+    let obj_scale = parse_we_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
     let (sx, sy) = (obj_scale[0], obj_scale[1]);
 
-    let we_emitter = particle_json.get("emitter")
+    let we_emitter = particle_json
+        .get("emitter")
         .and_then(|v| v.as_array())
         .and_then(|arr| arr.first());
 
@@ -366,8 +427,8 @@ pub fn convert_particle_object(
     let emitter_origin = {
         // WE uses a y-UP coordinate system (origin at BOTTOM-LEFT, y increases upward).
         // Object origins and emitter local offsets are all in this y-up world space.
-        let [ox, oy, _] = parse_we_vec3(&obj.origin)
-            .unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
+        let [ox, oy, _] =
+            parse_we_vec3(&obj.origin).unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
         // 1. Scale local offset (local y-up space)
         let scaled_x = local_emitter_offset[0] * sx;
         let scaled_y = local_emitter_offset[1] * sy;
@@ -398,11 +459,19 @@ pub fn convert_particle_object(
     //     with axis-aligned bounding box of the rotated ellipse.)
     let emitter_radius: Option<[f64; 2]> = we_emitter.and_then(|e| {
         let dist = e.get("distancemax").and_then(|v| v.as_f64())?;
-        let dirs = e.get("directions")
+        let dirs = e
+            .get("directions")
             .and_then(|v| v.as_str())
             .and_then(|s| {
-                let p: Vec<f64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-                if p.len() >= 2 { Some([p[0], p[1]]) } else { None }
+                let p: Vec<f64> = s
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                if p.len() >= 2 {
+                    Some([p[0], p[1]])
+                } else {
+                    None
+                }
             })
             .unwrap_or([1.0, 1.0]);
         // Local-space half-extents (2D, after scale)
@@ -412,17 +481,21 @@ pub fn convert_particle_object(
         let screen_rx = (hx * cos_a.abs() + hy * sin_a.abs()) / canvas_w;
         let screen_ry = (hx * sin_a.abs() + hy * cos_a.abs()) / canvas_h;
         // Skip if both are effectively the default 0.5 full-screen
-        if screen_rx > 0.49 && screen_ry > 0.49 { return None; }
+        if screen_rx > 0.49 && screen_ry > 0.49 {
+            return None;
+        }
         Some([screen_rx, screen_ry])
     });
 
     // Alpha fade from alphafade operator (fadeintime / fadeouttime as lifetime fractions).
     let find_op = |name: &str| -> Option<&serde_json::Value> {
-        particle_json.get("operator")
+        particle_json
+            .get("operator")
             .and_then(|v| v.as_array())
-            .and_then(|arr| arr.iter().find(|e| {
-                e.get("name").and_then(|n| n.as_str()) == Some(name)
-            }))
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|e| e.get("name").and_then(|n| n.as_str()) == Some(name))
+            })
     };
     // Absent keys default to 0.5 (fade in over the first half, out over the
     // second), as in linux-wallpaperengine's parser.
@@ -437,33 +510,35 @@ pub fn convert_particle_object(
     // Adds an additional random-direction velocity on top of velocityrandom.
     // WE's noise-coherent direction is approximated with a uniform random angle.
     // Speed is in px/s at scene resolution; convert to UV/s (divide by canvas_w for isotropy).
-    let turb_speed: Option<[f64; 2]> = find_init("turbulentvelocityrandom")
-        .and_then(|e| {
-            let mn = e.get("speedmin").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let mx = e.get("speedmax").and_then(|v| v.as_f64()).unwrap_or(mn);
-            if mx <= 0.0 { return None; }
-            // Apply instance speed multiplier then convert px/s → UV/s using canvas_w.
-            let mn_uv = mn * inst_speed / canvas_w;
-            let mx_uv = mx * inst_speed / canvas_w;
-            Some([mn_uv.min(mx_uv), mn_uv.max(mx_uv)])
-        });
+    let turb_speed: Option<[f64; 2]> = find_init("turbulentvelocityrandom").and_then(|e| {
+        let mn = e.get("speedmin").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let mx = e.get("speedmax").and_then(|v| v.as_f64()).unwrap_or(mn);
+        if mx <= 0.0 {
+            return None;
+        }
+        // Apply instance speed multiplier then convert px/s → UV/s using canvas_w.
+        let mn_uv = mn * inst_speed / canvas_w;
+        let mx_uv = mx * inst_speed / canvas_w;
+        Some([mn_uv.min(mx_uv), mn_uv.max(mx_uv)])
+    });
 
     // Angular velocity from angularvelocityrandom initializer.
     // WE stores 3D angular velocity in degrees/sec; we only use the Z axis for 2D rotation.
     // Convert degrees/sec → radians/sec.
-    let angular_velocity = find_init("angularvelocityrandom")
-        .and_then(|e| {
-            let min_str = e.get("min").and_then(|v| v.as_str())?;
-            let max_str = e.get("max").and_then(|v| v.as_str())?;
-            let parse_z = |s: &str| -> Option<f64> {
-                let parts: Vec<f64> = s.split_whitespace()
-                    .filter_map(|x| x.parse().ok()).collect();
-                parts.get(2).or_else(|| parts.first()).copied()
-            };
-            let z_min = parse_z(min_str)? * std::f64::consts::PI / 180.0;
-            let z_max = parse_z(max_str)? * std::f64::consts::PI / 180.0;
-            Some([z_min.min(z_max), z_min.max(z_max)])
-        });
+    let angular_velocity = find_init("angularvelocityrandom").and_then(|e| {
+        let min_str = e.get("min").and_then(|v| v.as_str())?;
+        let max_str = e.get("max").and_then(|v| v.as_str())?;
+        let parse_z = |s: &str| -> Option<f64> {
+            let parts: Vec<f64> = s
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            parts.get(2).or_else(|| parts.first()).copied()
+        };
+        let z_min = parse_z(min_str)? * std::f64::consts::PI / 180.0;
+        let z_max = parse_z(max_str)? * std::f64::consts::PI / 180.0;
+        Some([z_min.min(z_max), z_min.max(z_max)])
+    });
 
     // Velocity direction: store the per-axis [min, max] range in UV/s.
     let vel_dir_stored = vel_dir.map(|(vmin, vmax)| [vmin, vmax]);
@@ -494,7 +569,10 @@ pub fn convert_particle_object(
     if sprite_cols > 1 || sprite_rows > 1 {
         warnings.push(format!(
             "Particle '{}': sprite sheet {}×{} grid ({} frames)",
-            obj_name, sprite_cols, sprite_rows, sprite_cols * sprite_rows
+            obj_name,
+            sprite_cols,
+            sprite_rows,
+            sprite_cols * sprite_rows
         ));
     }
 
@@ -508,7 +586,11 @@ pub fn convert_particle_object(
         ));
     }
 
-    let blend_mode = if is_additive { BlendMode::Add } else { BlendMode::Normal };
+    let blend_mode = if is_additive {
+        BlendMode::Add
+    } else {
+        BlendMode::Normal
+    };
 
     warnings.push(format!(
         "Particle '{}': converted {} particles (lifetime {:.1}–{:.1}s) — JS particle system",
@@ -549,55 +631,90 @@ fn extract_color_gradient(particle_json: &serde_json::Value) -> Vec<ColorStop> {
     // - colorgradient: [{time, color, alpha}, ...]
     // - initializer[{name:"colorrandom", min:"R G B", max:"R G B"}]  (0-255 integers)
     // - color: "R G B"  (flat key, 0-1 floats)
-    if let Some(arr) = particle_json.get("colorgradient").and_then(|v| v.as_array()) {
-        return arr.iter().filter_map(|stop| {
-            let t = stop.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let color = stop.get("color").and_then(|v| v.as_str())
-                .and_then(we_color_to_hex)
-                .unwrap_or_else(|| "#ffffff".to_string());
-            let alpha = stop.get("alpha").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            Some(ColorStop { t, color, alpha })
-        }).collect();
+    if let Some(arr) = particle_json
+        .get("colorgradient")
+        .and_then(|v| v.as_array())
+    {
+        return arr
+            .iter()
+            .filter_map(|stop| {
+                let t = stop.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let color = stop
+                    .get("color")
+                    .and_then(|v| v.as_str())
+                    .and_then(we_color_to_hex)
+                    .unwrap_or_else(|| "#ffffff".to_string());
+                let alpha = stop.get("alpha").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                Some(ColorStop { t, color, alpha })
+            })
+            .collect();
     }
 
     // colorrandom initializer: min/max are "R G B" strings with 0-255 integers
-    if let Some(cr) = particle_json.get("initializer")
+    if let Some(cr) = particle_json
+        .get("initializer")
         .and_then(|v| v.as_array())
-        .and_then(|arr| arr.iter().find(|e| {
-            e.get("name").and_then(|n| n.as_str()) == Some("colorrandom")
-        }))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("colorrandom"))
+        })
     {
         // WE picks one colour in [min, max] per particle and keeps it; the
         // gradient approximates that spread over the lifetime. Alpha stays
         // constant: fading is the alphafade operator's job (fade_in/fade_out).
-        let min_hex = cr.get("min").and_then(|v| v.as_str())
+        let min_hex = cr
+            .get("min")
+            .and_then(|v| v.as_str())
             .and_then(we_color_to_hex_0_255)
             .unwrap_or_else(|| "#ffffff".to_string());
-        let max_hex = cr.get("max").and_then(|v| v.as_str())
+        let max_hex = cr
+            .get("max")
+            .and_then(|v| v.as_str())
             .and_then(we_color_to_hex_0_255)
             .unwrap_or_else(|| "#ffffff".to_string());
         return vec![
-            ColorStop { t: 0.0, color: min_hex, alpha: 1.0 },
-            ColorStop { t: 1.0, color: max_hex, alpha: 1.0 },
+            ColorStop {
+                t: 0.0,
+                color: min_hex,
+                alpha: 1.0,
+            },
+            ColorStop {
+                t: 1.0,
+                color: max_hex,
+                alpha: 1.0,
+            },
         ];
     }
 
     // Flat "color" key fallback (0-1 float components)
-    let color = particle_json.get("color").and_then(|v| v.as_str())
+    let color = particle_json
+        .get("color")
+        .and_then(|v| v.as_str())
         .and_then(we_color_to_hex)
         .unwrap_or_else(|| "#ffffff".to_string());
     vec![
-        ColorStop { t: 0.0, color: color.clone(), alpha: 1.0 },
-        ColorStop { t: 1.0, color, alpha: 1.0 },
+        ColorStop {
+            t: 0.0,
+            color: color.clone(),
+            alpha: 1.0,
+        },
+        ColorStop {
+            t: 1.0,
+            color,
+            alpha: 1.0,
+        },
     ]
 }
 
 /// Parse a "R G B" string where components are 0–1 floats.
 fn we_color_to_hex(value: &str) -> Option<String> {
-    let parts: Vec<f64> = value.split_whitespace()
+    let parts: Vec<f64> = value
+        .split_whitespace()
         .filter_map(|s| s.parse().ok())
         .collect();
-    if parts.len() < 3 { return None; }
+    if parts.len() < 3 {
+        return None;
+    }
     let r = (parts[0].clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (parts[1].clamp(0.0, 1.0) * 255.0).round() as u8;
     let b = (parts[2].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -606,10 +723,13 @@ fn we_color_to_hex(value: &str) -> Option<String> {
 
 /// Parse a "R G B" string where components are 0–255 integers.
 fn we_color_to_hex_0_255(value: &str) -> Option<String> {
-    let parts: Vec<f64> = value.split_whitespace()
+    let parts: Vec<f64> = value
+        .split_whitespace()
         .filter_map(|s| s.parse().ok())
         .collect();
-    if parts.len() < 3 { return None; }
+    if parts.len() < 3 {
+        return None;
+    }
     let r = parts[0].clamp(0.0, 255.0).round() as u8;
     let g = parts[1].clamp(0.0, 255.0).round() as u8;
     let b = parts[2].clamp(0.0, 255.0).round() as u8;
@@ -628,50 +748,57 @@ fn extract_sprite(
     // That material JSON has passes[0].textures[0] = the actual sprite texture path
     // (relative to the WE assets "materials/" directory, e.g. "particle/nature/rosepetals").
     // Fall back to inline "sprite"/"texture" keys for simpler particle formats.
-    let sprite_path: String = if let Some(mat_path) = particle_json.get("material").and_then(|v| v.as_str()) {
-        // Read the material JSON
-        let mat_bytes = pkg.read_file(mat_path).ok().flatten()
-            .or_else(|| {
-                let p = we_dir.join(mat_path);
-                std::fs::read(p).ok()
-            })
-            .or_else(|| {
-                // Also try WE global assets
-                let we_assets = super::assets::find_we_assets_dir()
-                    .map(|d| d.parent().unwrap_or(&d).to_path_buf());
-                we_assets.and_then(|a| std::fs::read(a.join(mat_path)).ok())
-            });
+    let sprite_path: String =
+        if let Some(mat_path) = particle_json.get("material").and_then(|v| v.as_str()) {
+            // Read the material JSON
+            let mat_bytes = pkg
+                .read_file(mat_path)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    let p = we_dir.join(mat_path);
+                    std::fs::read(p).ok()
+                })
+                .or_else(|| {
+                    // Also try WE global assets
+                    let we_assets = super::assets::find_we_assets_dir()
+                        .map(|d| d.parent().unwrap_or(&d).to_path_buf());
+                    we_assets.and_then(|a| std::fs::read(a.join(mat_path)).ok())
+                });
 
-        if let Some(bytes) = mat_bytes {
-            if let Ok(mat) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                if let Some(tex_path) = mat.get("passes")
-                    .and_then(|p| p.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|p| p.get("textures"))
-                    .and_then(|t| t.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|v| v.as_str())
-                {
-                    tex_path.to_string()
+            if let Some(bytes) = mat_bytes {
+                if let Ok(mat) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(tex_path) = mat
+                        .get("passes")
+                        .and_then(|p| p.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|p| p.get("textures"))
+                        .and_then(|t| t.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|v| v.as_str())
+                    {
+                        tex_path.to_string()
+                    } else {
+                        return None; // material has no textures
+                    }
                 } else {
-                    return None; // material has no textures
+                    return None;
                 }
             } else {
-                return None;
+                // No material file — fall through to inline fields
+                particle_json
+                    .get("sprite")
+                    .or_else(|| particle_json.get("texture"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())?
             }
         } else {
-            // No material file — fall through to inline fields
-            particle_json.get("sprite")
+            particle_json
+                .get("sprite")
                 .or_else(|| particle_json.get("texture"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())?
-        }
-    } else {
-        particle_json.get("sprite")
-            .or_else(|| particle_json.get("texture"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())?
-    };
+        };
 
     let basename = format!("{}-sprite", layer_id);
     let out_name_png = format!("{}.png", basename);
@@ -684,7 +811,9 @@ fn extract_sprite(
     // 1. Try in scene pkg
     if let Ok(Some(bytes)) = pkg.read_file(&tex_pkg_path) {
         let basename2 = format!("{}-sprite", layer_id);
-        if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
+        if let Ok(Some(out)) =
+            crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
+        {
             return out.file_name().map(|n| n.to_string_lossy().into_owned());
         }
     }
@@ -694,32 +823,41 @@ fn extract_sprite(
     if local_tex.exists() {
         if let Ok(bytes) = std::fs::read(&local_tex) {
             let basename2 = format!("{}-sprite", layer_id);
-            if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
+            if let Ok(Some(out)) =
+                crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
+            {
                 return out.file_name().map(|n| n.to_string_lossy().into_owned());
             }
         }
     }
 
     // 3. Try in WE global assets/materials/
-    if let Some(we_assets) = super::assets::find_we_assets_dir()
-        .map(|d| d.parent().unwrap_or(&d).to_path_buf())
+    if let Some(we_assets) =
+        super::assets::find_we_assets_dir().map(|d| d.parent().unwrap_or(&d).to_path_buf())
     {
         let global_tex = we_assets.join(&tex_pkg_path);
         if global_tex.exists() {
             if let Ok(bytes) = std::fs::read(&global_tex) {
                 let basename2 = format!("{}-sprite", layer_id);
-                if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
+                if let Ok(Some(out)) =
+                    crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
+                {
                     return out.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }
         }
 
         // Also try without "materials/" prefix (in case path already includes it)
-        let global_tex2 = we_assets.join(format!("materials/{}.tex", sprite_path.trim_start_matches("materials/")));
+        let global_tex2 = we_assets.join(format!(
+            "materials/{}.tex",
+            sprite_path.trim_start_matches("materials/")
+        ));
         if global_tex2.exists() && global_tex2 != global_tex {
             if let Ok(bytes) = std::fs::read(&global_tex2) {
                 let basename2 = format!("{}-sprite", layer_id);
-                if let Ok(Some(out)) = crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings) {
+                if let Ok(Some(out)) =
+                    crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
+                {
                     return out.file_name().map(|n| n.to_string_lossy().into_owned());
                 }
             }
@@ -728,7 +866,10 @@ fn extract_sprite(
 
     // 4. Try a plain PNG/JPG copy (for non-.tex sprites)
     let ext = std::path::Path::new(&sprite_path)
-        .extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !ext.is_empty() && ext != "tex" {
         let out_name = format!("{}-sprite.{}", layer_id, ext);
         let out_path = dest.join(&out_name);
@@ -791,7 +932,10 @@ fn generate_particle_glsl(
             "// Velocity direction (from WE velocityrandom)\n\
              vec2 vel = vec2(mix({xmin:.6}, {xmax:.6}, hash(fi + 200.0)), \
                             mix({ymin:.6}, {ymax:.6}, hash(fi + 201.0)));",
-            xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax
+            xmin = xmin,
+            xmax = xmax,
+            ymin = ymin,
+            ymax = ymax
         )
     } else {
         format!(
@@ -799,7 +943,8 @@ fn generate_particle_glsl(
              float angle = hash(fi + 200.0) * 6.28318;\n\
              float speed = mix({sp_min:.6}, {sp_max:.6}, hash(fi + 300.0));\n\
              vec2 vel = vec2(cos(angle), sin(angle)) * speed;",
-            sp_min = sp_min, sp_max = sp_max
+            sp_min = sp_min,
+            sp_max = sp_max
         )
     };
 
@@ -817,9 +962,15 @@ fn generate_particle_glsl(
     // random mode picks a fixed frame per particle at birth (static variety).
     let frame_index_glsl = if total_frames > 1 {
         if is_sequence {
-            format!("float frame = mod(floor(t * {total}.0 * 2.0), {total}.0);", total = total_frames)
+            format!(
+                "float frame = mod(floor(t * {total}.0 * 2.0), {total}.0);",
+                total = total_frames
+            )
         } else {
-            format!("float frame = floor(hash(fi + 99.7) * {total}.0);", total = total_frames)
+            format!(
+                "float frame = floor(hash(fi + 99.7) * {total}.0);",
+                total = total_frames
+            )
         }
     } else {
         String::new()
@@ -849,8 +1000,10 @@ fn generate_particle_glsl(
             format!("{uv}\nvec4 _sc = texture(iChannel0, spriteUV);\nfloat alpha = _sc.a;\nvec3 spriteRgb = _sc.rgb;",
                 uv = sprite_uv_glsl)
         } else {
-            format!("{uv}\nfloat alpha = texture(iChannel0, spriteUV).a;",
-                uv = sprite_uv_glsl)
+            format!(
+                "{uv}\nfloat alpha = texture(iChannel0, spriteUV).a;",
+                uv = sprite_uv_glsl
+            )
         }
     } else {
         // SDF circle fallback (no sprite texture).
@@ -926,9 +1079,12 @@ fn generate_particle_glsl(
              fragColor = clamp(result, 0.0, 1.0);\n\
          }}\n",
         count = count,
-        lt_min = lt_min, lt_max = lt_max,
-        sz_start = sz_start, sz_end = sz_end,
-        grav_x = grav_x, grav_y = grav_y,
+        lt_min = lt_min,
+        lt_max = lt_max,
+        sz_start = sz_start,
+        sz_end = sz_end,
+        grav_x = grav_x,
+        grav_y = grav_y,
         velocity_glsl = velocity_glsl,
         sprite_sample = sprite_sample,
         color_glsl = color_glsl,
@@ -945,7 +1101,9 @@ fn build_gradient_glsl(stops: &[ColorStop]) -> String {
 
     fn stop_rgb(stop: &ColorStop) -> Option<(f32, f32, f32)> {
         let hex = stop.color.trim_start_matches('#');
-        if hex.len() < 6 { return None; }
+        if hex.len() < 6 {
+            return None;
+        }
         let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f32 / 255.0;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f32 / 255.0;
         let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f32 / 255.0;
@@ -968,8 +1126,14 @@ fn build_gradient_glsl(stops: &[ColorStop]) -> String {
     for i in 0..stops.len().saturating_sub(1) {
         let a = &stops[i];
         let b = &stops[i + 1];
-        let (ar, ag, ab) = match stop_rgb(a) { Some(v) => v, None => continue };
-        let (br, bg, bb) = match stop_rgb(b) { Some(v) => v, None => continue };
+        let (ar, ag, ab) = match stop_rgb(a) {
+            Some(v) => v,
+            None => continue,
+        };
+        let (br, bg, bb) = match stop_rgb(b) {
+            Some(v) => v,
+            None => continue,
+        };
         let range = b.t - a.t;
         let range = if range.abs() < 1e-9 { 1.0 } else { range };
         cases.push_str(&format!(
@@ -1014,13 +1178,18 @@ fn count_sprite_grid(sprite_path: &std::path::Path) -> (u32, u32) {
 
     let count_regions = |sums: &[u64]| -> u32 {
         let max = sums.iter().copied().max().unwrap_or(0);
-        if max == 0 { return 1; }
+        if max == 0 {
+            return 1;
+        }
         let threshold = max / 100;
         let mut regions = 0u32;
         let mut in_content = false;
         for &s in sums {
             if s > threshold {
-                if !in_content { regions += 1; in_content = true; }
+                if !in_content {
+                    regions += 1;
+                    in_content = true;
+                }
             } else {
                 in_content = false;
             }
@@ -1093,8 +1262,16 @@ mod tests {
     #[test]
     fn test_build_gradient_glsl_two_stops() {
         let stops = vec![
-            ColorStop { t: 0.0, color: "#ff0000".to_string(), alpha: 1.0 },
-            ColorStop { t: 1.0, color: "#0000ff".to_string(), alpha: 0.0 },
+            ColorStop {
+                t: 0.0,
+                color: "#ff0000".to_string(),
+                alpha: 1.0,
+            },
+            ColorStop {
+                t: 1.0,
+                color: "#0000ff".to_string(),
+                alpha: 0.0,
+            },
         ];
         let glsl = build_gradient_glsl(&stops);
         assert!(glsl.contains("sampleGradient"));
@@ -1113,8 +1290,16 @@ mod tests {
             speed: [0.05, 0.15],
             size: [8.0, 0.0],
             color_gradient: vec![
-                ColorStop { t: 0.0, color: "#ffffff".to_string(), alpha: 1.0 },
-                ColorStop { t: 1.0, color: "#aaaaaa".to_string(), alpha: 0.0 },
+                ColorStop {
+                    t: 0.0,
+                    color: "#ffffff".to_string(),
+                    alpha: 1.0,
+                },
+                ColorStop {
+                    t: 1.0,
+                    color: "#aaaaaa".to_string(),
+                    alpha: 0.0,
+                },
             ],
             emitter_type: "box".to_string(),
             rate: 10.0,
@@ -1259,7 +1444,10 @@ mod tests {
         assert_eq!(layer.id, "obj-11");
         assert_eq!(layer.opacity, 0.7);
         assert!(layer.src.is_none(), "JS particle layers have no GLSL src");
-        assert!(layer.inputs.is_empty(), "JS particle layers use particleConfig, not iChannel");
+        assert!(
+            layer.inputs.is_empty(),
+            "JS particle layers use particleConfig, not iChannel"
+        );
         assert!(layer.particle_config.is_some());
         let cfg = layer.particle_config.unwrap();
         assert_eq!(cfg.count, 30);
@@ -1277,13 +1465,16 @@ mod dump_tests {
     #[ignore]
     fn dump_sakura_particle_json() {
         let pkg_path = std::path::Path::new(
-            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3006959414/scene.pkg"
+            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3006959414/scene.pkg",
         );
         let mut pkg = PkgArchive::open(pkg_path).expect("open pkg");
         // List all particle files
-        let names: Vec<String> = pkg.entries().iter()
+        let names: Vec<String> = pkg
+            .entries()
+            .iter()
             .filter(|e| e.name.contains("particle") || e.name.ends_with(".json"))
-            .map(|e| e.name.clone()).collect();
+            .map(|e| e.name.clone())
+            .collect();
         for name in &names {
             println!("FILE: {name}");
             if let Ok(Some(bytes)) = pkg.read_file(name) {
@@ -1311,6 +1502,8 @@ mod sprite_tests {
         let mut warnings = vec![];
         let result = extract_tex(&bytes, dest, "halo3", &mut warnings);
         println!("result: {:?}", result);
-        for w in &warnings { println!("warn: {w}"); }
+        for w in &warnings {
+            println!("warn: {w}");
+        }
     }
 }

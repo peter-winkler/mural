@@ -13,11 +13,11 @@
 //! re-authentication. Credentials are stored in the system keyring.
 
 use anyhow::{anyhow, Result};
+use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use directories::BaseDirs;
 
 pub use steamcmd_rs::SteamCmd;
 
@@ -138,7 +138,10 @@ impl SteamSession {
             *status = AuthStatus::Connecting;
         }
 
-        log::info!("Initializing SteamCMD session (podman: {})...", self.use_podman);
+        log::info!(
+            "Initializing SteamCMD session (podman: {})...",
+            self.use_podman
+        );
 
         // Create SteamCMD instance with appropriate backend
         let steam = if self.use_podman {
@@ -219,10 +222,17 @@ impl SteamSession {
     /// This can be called to authenticate or re-authenticate with new credentials.
     /// If SteamCMD has cached credentials, authentication is fast. Otherwise,
     /// Steam Guard approval on your mobile device may be required.
-    pub async fn authenticate(&self, username: &str, password: &str, store_credentials: bool) -> Result<()> {
+    pub async fn authenticate(
+        &self,
+        username: &str,
+        password: &str,
+        store_credentials: bool,
+    ) -> Result<()> {
         let mut steam_lock = self.steam.write().await;
 
-        let steam = steam_lock.as_mut().ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
+        let steam = steam_lock
+            .as_mut()
+            .ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
 
         // Update status
         {
@@ -292,7 +302,9 @@ impl SteamSession {
     /// authentication without re-entering credentials.
     pub async fn retry_authentication(&self) -> Result<()> {
         let steam_lock = self.steam.read().await;
-        let steam = steam_lock.as_ref().ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
+        let steam = steam_lock
+            .as_ref()
+            .ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
 
         // Check if we have stored credentials
         if !steam.has_stored_credentials() {
@@ -371,18 +383,27 @@ impl SteamSession {
         }
 
         let mut steam_lock = self.steam.write().await;
-        let steam = steam_lock.as_mut().ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
+        let steam = steam_lock
+            .as_mut()
+            .ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
 
         // Check if we have stored credentials
         if !steam.has_stored_credentials() {
-            return Err(anyhow!("Not authenticated. Please configure Steam credentials in Settings."));
+            return Err(anyhow!(
+                "Not authenticated. Please configure Steam credentials in Settings."
+            ));
         }
 
-        log::info!("Downloading workshop item: {} (may require Steam Guard approval on first download)", workshop_id);
+        log::info!(
+            "Downloading workshop item: {} (may require Steam Guard approval on first download)",
+            workshop_id
+        );
 
         // download_workshop_item returns Result<PathBuf> directly
         // For podman backend, this handles authentication internally using stored credentials
-        let result = steam.download_workshop_item(WALLPAPER_ENGINE_APP_ID, workshop_id).await;
+        let result = steam
+            .download_workshop_item(WALLPAPER_ENGINE_APP_ID, workshop_id)
+            .await;
 
         // Update status based on result
         if result.is_ok() {
@@ -523,10 +544,7 @@ impl SteamSession {
                 workshop_id
             );
         } else {
-            log::info!(
-                "No local files found for workshop item {}",
-                workshop_id
-            );
+            log::info!("No local files found for workshop item {}", workshop_id);
         }
 
         Ok(deleted)
@@ -545,7 +563,9 @@ impl SteamSession {
     /// Store credentials in the system keyring
     pub async fn store_credentials(&self, username: &str, password: &str) -> Result<()> {
         let steam_lock = self.steam.read().await;
-        let steam = steam_lock.as_ref().ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
+        let steam = steam_lock
+            .as_ref()
+            .ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
 
         steam.store_credentials(username, password)?;
         log::info!("Credentials stored for user: {}", username);
@@ -555,7 +575,9 @@ impl SteamSession {
     /// Delete stored credentials
     pub async fn delete_credentials(&self) -> Result<()> {
         let steam_lock = self.steam.read().await;
-        let steam = steam_lock.as_ref().ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
+        let steam = steam_lock
+            .as_ref()
+            .ok_or_else(|| anyhow!("SteamCMD not initialized"))?;
 
         steam.delete_credentials()?;
         log::info!("Credentials deleted from keyring");
@@ -592,8 +614,8 @@ impl SteamSession {
         }
 
         // Check system paths
-        PathBuf::from("/usr/bin/steamcmd").exists() ||
-        PathBuf::from("/usr/local/bin/steamcmd").exists()
+        PathBuf::from("/usr/bin/steamcmd").exists()
+            || PathBuf::from("/usr/local/bin/steamcmd").exists()
     }
 }
 

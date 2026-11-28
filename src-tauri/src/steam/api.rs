@@ -198,7 +198,10 @@ impl WorkshopClient {
 
             // Add category tags if any using array notation
             if !category_tags.is_empty() {
-                log::info!("Adding requiredtags with array notation: {:?}", category_tags);
+                log::info!(
+                    "Adding requiredtags with array notation: {:?}",
+                    category_tags
+                );
                 for (i, tag) in category_tags.iter().enumerate() {
                     tag_params.push((format!("requiredtags[{}]", i), tag.to_string()));
                 }
@@ -214,13 +217,15 @@ impl WorkshopClient {
             }
         }
 
-        let url = format!(
-            "{}/IPublishedFileService/QueryFiles/v1/",
-            STEAM_API_BASE
-        );
+        let url = format!("{}/IPublishedFileService/QueryFiles/v1/", STEAM_API_BASE);
 
-        log::info!("Steam API request: query_type={}, page={}, numperpage={}, tags={:?}",
-            query_type, params.page, params.per_page, params.tags);
+        log::info!(
+            "Steam API request: query_type={}, page={}, numperpage={}, tags={:?}",
+            query_type,
+            params.page,
+            params.per_page,
+            params.tags
+        );
 
         let response = self
             .client
@@ -240,7 +245,9 @@ impl WorkshopClient {
             }));
         }
         if !status.is_success() {
-            return Err(anyhow::anyhow!("Steam Workshop search failed: HTTP {status}"));
+            return Err(anyhow::anyhow!(
+                "Steam Workshop search failed: HTTP {status}"
+            ));
         }
 
         let json: serde_json::Value = response
@@ -248,15 +255,24 @@ impl WorkshopClient {
             .await
             .context("Failed to parse search response")?;
 
-        log::info!("Steam API response: total={}", json["response"]["total"].as_u64().unwrap_or(0));
-        log::debug!("Full API response structure: {}", serde_json::to_string_pretty(&json).unwrap_or_default());
+        log::info!(
+            "Steam API response: total={}",
+            json["response"]["total"].as_u64().unwrap_or(0)
+        );
+        log::debug!(
+            "Full API response structure: {}",
+            serde_json::to_string_pretty(&json).unwrap_or_default()
+        );
 
         // Handle case where Steam API returns 0 results (no publishedfiledetails array)
         let details_array = match json["response"]["publishedfiledetails"].as_array() {
             Some(array) => array,
             None => {
                 let total = json["response"]["total"].as_u64().unwrap_or(0);
-                log::info!("No publishedfiledetails in response (total={}), returning empty results", total);
+                log::info!(
+                    "No publishedfiledetails in response (total={}), returning empty results",
+                    total
+                );
                 return Ok(Vec::new());
             }
         };
@@ -271,12 +287,19 @@ impl WorkshopClient {
                 }
                 Err(e) => {
                     log::error!("Failed to deserialize item {}: {}", i, e);
-                    log::error!("Item JSON: {}", serde_json::to_string_pretty(item).unwrap_or_default());
+                    log::error!(
+                        "Item JSON: {}",
+                        serde_json::to_string_pretty(item).unwrap_or_default()
+                    );
                 }
             }
         }
 
-        log::info!("Successfully parsed {} out of {} items", items.len(), details_array.len());
+        log::info!(
+            "Successfully parsed {} out of {} items",
+            items.len(),
+            details_array.len()
+        );
 
         Ok(items)
     }
@@ -347,19 +370,21 @@ impl WorkshopClient {
     }
 
     /// Get Steam user display names for a list of Steam IDs
-    pub async fn get_player_summaries(&self, steam_ids: &[String]) -> Result<HashMap<String, String>> {
+    pub async fn get_player_summaries(
+        &self,
+        steam_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
         if steam_ids.is_empty() {
             return Ok(HashMap::new());
         }
 
         // API key is required for GetPlayerSummaries
-        let api_key = self.get_api_key().await
+        let api_key = self
+            .get_api_key()
+            .await
             .context("Steam API key required for GetPlayerSummaries")?;
 
-        let url = format!(
-            "{}/ISteamUser/GetPlayerSummaries/v0002/",
-            STEAM_API_BASE
-        );
+        let url = format!("{}/ISteamUser/GetPlayerSummaries/v0002/", STEAM_API_BASE);
 
         // Steam API supports up to 100 IDs per request
         let mut all_players = HashMap::new();
@@ -370,10 +395,7 @@ impl WorkshopClient {
             let response = self
                 .client
                 .get(&url)
-                .query(&[
-                    ("key", api_key.as_str()),
-                    ("steamids", &steamids),
-                ])
+                .query(&[("key", api_key.as_str()), ("steamids", &steamids)])
                 .send()
                 .await
                 .context("Failed to send player summaries request")?;
@@ -385,7 +407,8 @@ impl WorkshopClient {
 
             if let Some(players) = json["response"]["players"].as_array() {
                 for player in players {
-                    if let Ok(steam_player) = serde_json::from_value::<SteamPlayer>(player.clone()) {
+                    if let Ok(steam_player) = serde_json::from_value::<SteamPlayer>(player.clone())
+                    {
                         all_players.insert(steam_player.steamid, steam_player.personaname);
                     }
                 }
@@ -398,13 +421,12 @@ impl WorkshopClient {
     /// Unsubscribe from a Steam Workshop item
     /// Requires Steam API key
     pub async fn unsubscribe_from_workshop(&self, workshop_id: &str) -> Result<()> {
-        let api_key = self.get_api_key().await
+        let api_key = self
+            .get_api_key()
+            .await
             .context("Steam API key required to unsubscribe from Workshop items")?;
 
-        let url = format!(
-            "{}/IPublishedFileService/Unsubscribe/v1/",
-            STEAM_API_BASE
-        );
+        let url = format!("{}/IPublishedFileService/Unsubscribe/v1/", STEAM_API_BASE);
 
         let mut form_data = HashMap::new();
         form_data.insert("key", api_key.as_str());
@@ -434,12 +456,18 @@ impl WorkshopClient {
             anyhow::bail!("Unsubscribe failed with status {}: {}", status, json);
         }
 
-        log::info!("Successfully unsubscribed from workshop item: {}", workshop_id);
+        log::info!(
+            "Successfully unsubscribed from workshop item: {}",
+            workshop_id
+        );
         Ok(())
     }
 
     /// Enrich workshop items with creator display names
-    pub async fn enrich_with_creator_names(&self, mut items: Vec<WorkshopItem>) -> Result<Vec<WorkshopItem>> {
+    pub async fn enrich_with_creator_names(
+        &self,
+        mut items: Vec<WorkshopItem>,
+    ) -> Result<Vec<WorkshopItem>> {
         // Extract unique creator IDs
         let creator_ids: Vec<String> = items
             .iter()

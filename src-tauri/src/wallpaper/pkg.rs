@@ -71,20 +71,31 @@ impl PkgArchive {
                 bail!("Implausible name_len {} in PKGV TOC entry", name_len);
             }
             let mut name_buf = vec![0u8; name_len as usize];
-            f.read_exact(&mut name_buf).context("Failed to read PKGV entry name")?;
+            f.read_exact(&mut name_buf)
+                .context("Failed to read PKGV entry name")?;
             let name = String::from_utf8_lossy(&name_buf)
                 .trim_end_matches('\0')
                 .to_string();
 
             let offset = read_u32(&mut f)?;
             let length = read_u32(&mut f)?;
-            entries.push(PkgEntry { name, offset, length });
+            entries.push(PkgEntry {
+                name,
+                offset,
+                length,
+            });
         }
 
         // The current position is the data blob start
-        let base_offset = f.stream_position().context("Failed to get PKGV base offset")?;
+        let base_offset = f
+            .stream_position()
+            .context("Failed to get PKGV base offset")?;
 
-        Ok(PkgArchive { entries, base_offset, reader: f })
+        Ok(PkgArchive {
+            entries,
+            base_offset,
+            reader: f,
+        })
     }
 
     /// List all entries in the archive.
@@ -135,7 +146,9 @@ impl PkgArchive {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
 
-        let Some(want) = want_stem else { return Ok(None) };
+        let Some(want) = want_stem else {
+            return Ok(None);
+        };
 
         let stem_matches: Vec<_> = self
             .entries
@@ -176,8 +189,9 @@ impl PkgArchive {
     pub fn extract_file(&mut self, name: &str, dest: &Path) -> Result<bool> {
         match self.read_file(name)? {
             Some(data) => {
-                std::fs::write(dest, &data)
-                    .with_context(|| format!("Write extracted '{}' to '{}' failed", name, dest.display()))?;
+                std::fs::write(dest, &data).with_context(|| {
+                    format!("Write extracted '{}' to '{}' failed", name, dest.display())
+                })?;
                 Ok(true)
             }
             None => Ok(false),
@@ -189,7 +203,8 @@ impl PkgArchive {
 
 fn read_u32(f: &mut File) -> Result<u32> {
     let mut buf = [0u8; 4];
-    f.read_exact(&mut buf).context("Unexpected EOF reading u32")?;
+    f.read_exact(&mut buf)
+        .context("Unexpected EOF reading u32")?;
     Ok(u32::from_le_bytes(buf))
 }
 
@@ -243,10 +258,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_open_and_list_entries() {
-        let path = write_temp_pkg("list", &[
-            ("scene.json",  b"{}"),
-            ("images/bg.png", &[0u8; 8]),
-        ]);
+        let path = write_temp_pkg(
+            "list",
+            &[("scene.json", b"{}"), ("images/bg.png", &[0u8; 8])],
+        );
         let pkg = PkgArchive::open(&path).unwrap();
         let names: Vec<&str> = pkg.entries().iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["scene.json", "images/bg.png"]);
@@ -263,11 +278,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_multiple_files_correct_offsets() {
-        let path = write_temp_pkg("multi", &[
-            ("a.txt", b"hello"),
-            ("b.txt", b"world!"),
-            ("c.txt", b"123"),
-        ]);
+        let path = write_temp_pkg(
+            "multi",
+            &[("a.txt", b"hello"), ("b.txt", b"world!"), ("c.txt", b"123")],
+        );
         let mut pkg = PkgArchive::open(&path).unwrap();
         assert_eq!(pkg.read_file("a.txt").unwrap().unwrap(), b"hello");
         assert_eq!(pkg.read_file("b.txt").unwrap().unwrap(), b"world!");
@@ -314,7 +328,7 @@ pub(crate) mod tests {
     #[ignore = "requires real scene.pkg from Wallpaper Engine installation"]
     fn test_real_scene_pkg() {
         let pkg_path = std::path::Path::new(
-            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3139665355/scene.pkg"
+            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3139665355/scene.pkg",
         );
         if !pkg_path.exists() {
             return;

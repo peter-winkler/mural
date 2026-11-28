@@ -32,10 +32,7 @@ impl MpvProcess {
 
         let video_path = manifest.entry_path(wallpaper_dir);
         if !video_path.exists() {
-            return Err(anyhow!(
-                "Video file not found: '{}'",
-                video_path.display()
-            ));
+            return Err(anyhow!("Video file not found: '{}'", video_path.display()));
         }
 
         let args = build_mpv_args(manifest, &video_path.to_string_lossy());
@@ -145,7 +142,10 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
         .context("xdotool not found — install xdotool for X11 desktop positioning")?;
 
     if !output.status.success() {
-        return Err(anyhow!("xdotool search found no window named '{}'", window_title));
+        return Err(anyhow!(
+            "xdotool search found no window named '{}'",
+            window_title
+        ));
     }
 
     let window_id = String::from_utf8_lossy(&output.stdout)
@@ -164,9 +164,14 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
     // _NET_WM_WINDOW_TYPE = DESKTOP
     host_command::command("xprop")
         .args([
-            "-id", &window_id,
-            "-f", "_NET_WM_WINDOW_TYPE", "32a",
-            "-set", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "-id",
+            &window_id,
+            "-f",
+            "_NET_WM_WINDOW_TYPE",
+            "32a",
+            "-set",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
         ])
         .output()
         .ok();
@@ -174,9 +179,14 @@ fn apply_desktop_hints(window_title: &str) -> Result<()> {
     // _NET_WM_STATE = BELOW
     host_command::command("xprop")
         .args([
-            "-id", &window_id,
-            "-f", "_NET_WM_STATE", "32a",
-            "-set", "_NET_WM_STATE", "_NET_WM_STATE_BELOW",
+            "-id",
+            &window_id,
+            "-f",
+            "_NET_WM_STATE",
+            "32a",
+            "-set",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_BELOW",
         ])
         .output()
         .ok();
@@ -203,7 +213,6 @@ fn shell_quote(s: &str) -> String {
     }
     format!("'{}'", s.replace('\'', "'\\''"))
 }
-
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

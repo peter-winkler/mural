@@ -5,9 +5,9 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::wallpaper::manifest::{MuralManifest, VideoFit, WallpaperType};
 use super::helpers::{copy_preview, create_conversion_dir, write_manifest};
 use super::types::{ConversionResult, WeProject};
+use crate::wallpaper::manifest::{MuralManifest, VideoFit, WallpaperType};
 
 pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
     let mut warnings = Vec::new();
@@ -23,10 +23,14 @@ pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         .unwrap_or_else(|| "video.mp4".to_string());
 
     if src_video.exists() {
-        std::fs::copy(&src_video, dest.join(&entry_name))
-            .map_err(|e| anyhow::anyhow!("Failed to copy video file '{}': {}", src_video.display(), e))?;
+        std::fs::copy(&src_video, dest.join(&entry_name)).map_err(|e| {
+            anyhow::anyhow!("Failed to copy video file '{}': {}", src_video.display(), e)
+        })?;
     } else {
-        warnings.push(format!("Video file '{}' not found — entry field points to a missing file", video_file));
+        warnings.push(format!(
+            "Video file '{}' not found — entry field points to a missing file",
+            video_file
+        ));
     }
 
     // Copy preview

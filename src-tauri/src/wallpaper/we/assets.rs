@@ -157,10 +157,10 @@ vec4 BoxBlur5(sampler2D tex, vec2 uv, vec2 dir) {
 /// Map from lower-cased header filename to its bundled stub content.
 fn bundled_fallbacks() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("common.h",             COMMON_H),
-        ("common_blending.h",    COMMON_BLENDING_H),
+        ("common.h", COMMON_H),
+        ("common_blending.h", COMMON_BLENDING_H),
         ("common_perspective.h", COMMON_PERSPECTIVE_H),
-        ("common_blur.h",        COMMON_BLUR_H),
+        ("common_blur.h", COMMON_BLUR_H),
     ]
 }
 
@@ -183,8 +183,7 @@ pub fn find_we_assets_dir() -> Option<PathBuf> {
     ];
 
     for root in &steam_roots {
-        let candidate = root
-            .join("steamapps/common/wallpaper_engine/assets/shaders");
+        let candidate = root.join("steamapps/common/wallpaper_engine/assets/shaders");
         if candidate.is_dir() {
             return Some(candidate);
         }
@@ -254,9 +253,7 @@ fn resolve_recursive(
     for line in src.lines() {
         let trimmed = line.trim();
         if let Some(path_str) = parse_include_directive(trimmed) {
-            let content = load_include(
-                &path_str, base_dir, assets_dir, visited, warnings, depth,
-            );
+            let content = load_include(&path_str, base_dir, assets_dir, visited, warnings, depth);
             out.push_str(&content);
             out.push('\n');
         } else {
@@ -290,7 +287,9 @@ fn load_include(
     // 1. Relative to base_dir
     let rel = base_dir.join(path_str);
     if rel.is_file() {
-        return read_and_recurse(&rel, base_dir, assets_dir, visited, warnings, depth, path_str);
+        return read_and_recurse(
+            &rel, base_dir, assets_dir, visited, warnings, depth, path_str,
+        );
     }
 
     // 2. Relative to assets_dir
@@ -302,7 +301,9 @@ fn load_include(
         // Also try just the filename under assets_dir
         let by_name = adir.join(&name_lower);
         if by_name.is_file() {
-            return read_and_recurse(&by_name, adir, assets_dir, visited, warnings, depth, path_str);
+            return read_and_recurse(
+                &by_name, adir, assets_dir, visited, warnings, depth, path_str,
+            );
         }
     }
 
@@ -316,14 +317,14 @@ fn load_include(
                 return format!("// [mural] skipped duplicate bundled #include \"{path_str}\"\n");
             }
             visited.insert(synthetic);
-            return format!(
-                "// [mural] using bundled fallback for {path_str}\n{content}\n"
-            );
+            return format!("// [mural] using bundled fallback for {path_str}\n{content}\n");
         }
     }
 
     // 4. Not found
-    warnings.push(format!("Could not resolve #include \"{path_str}\" — file not found"));
+    warnings.push(format!(
+        "Could not resolve #include \"{path_str}\" — file not found"
+    ));
     format!("// [mural] unresolved #include \"{path_str}\"\n")
 }
 
@@ -356,7 +357,14 @@ fn read_and_recurse(
 
     // Recurse into the included file's own directory
     let included_base = path.parent().unwrap_or(base_dir);
-    resolve_recursive(&content, included_base, assets_dir, visited, warnings, depth + 1)
+    resolve_recursive(
+        &content,
+        included_base,
+        assets_dir,
+        visited,
+        warnings,
+        depth + 1,
+    )
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -393,8 +401,14 @@ void main() {}"#,
             None,
         );
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-        assert!(out.contains("saturate"), "bundled common.h should define saturate");
-        assert!(out.contains("void main()"), "rest of file should be preserved");
+        assert!(
+            out.contains("saturate"),
+            "bundled common.h should define saturate"
+        );
+        assert!(
+            out.contains("void main()"),
+            "rest of file should be preserved"
+        );
     }
 
     #[test]
@@ -404,7 +418,10 @@ void main() {}"#,
             Path::new("/nonexistent"),
             None,
         );
-        assert!(out.contains("BlendNormal"), "should contain blending helpers");
+        assert!(
+            out.contains("BlendNormal"),
+            "should contain blending helpers"
+        );
     }
 
     #[test]
@@ -415,7 +432,10 @@ void main() {}"#,
             None,
         );
         assert!(!warnings.is_empty(), "should warn about missing file");
-        assert!(out.contains("unresolved"), "output should mark the failed include");
+        assert!(
+            out.contains("unresolved"),
+            "output should mark the failed include"
+        );
     }
 
     #[test]

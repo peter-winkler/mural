@@ -108,16 +108,20 @@ pub struct LayerTransform {
 impl Default for LayerTransform {
     fn default() -> Self {
         Self {
-            origin:   [0.5, 0.5],
-            scale:    [1.0, 1.0],
+            origin: [0.5, 0.5],
+            scale: [1.0, 1.0],
             rotation: 0.0,
-            anchor:   [0.5, 0.5],
+            anchor: [0.5, 0.5],
         }
     }
 }
 
-fn default_center() -> [f64; 2] { [0.5, 0.5] }
-fn default_scale()  -> [f64; 2] { [1.0, 1.0] }
+fn default_center() -> [f64; 2] {
+    [0.5, 0.5]
+}
+fn default_scale() -> [f64; 2] {
+    [1.0, 1.0]
+}
 
 /// Sprite sheet animation settings for image layers.
 ///
@@ -230,8 +234,12 @@ pub struct ParticleConfig {
     pub turb_speed: Option<[f64; 2]>,
 }
 
-fn default_emitter_type() -> String { "box".to_string() }
-fn default_one() -> u32 { 1 }
+fn default_emitter_type() -> String {
+    "box".to_string()
+}
+fn default_one() -> u32 {
+    1
+}
 
 /// A single pass in a multi-pass shader effect.
 ///
@@ -367,9 +375,15 @@ pub struct TextConfig {
     pub dynamic: bool,
 }
 
-fn default_font_family() -> String { "sans-serif".to_string() }
-fn default_font_size()   -> f64    { 48.0 }
-fn default_text_color()  -> String { "#ffffff".to_string() }
+fn default_font_family() -> String {
+    "sans-serif".to_string()
+}
+fn default_font_size() -> f64 {
+    48.0
+}
+fn default_text_color() -> String {
+    "#ffffff".to_string()
+}
 
 /// A single layer in a Scene wallpaper.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,7 +446,6 @@ pub struct LayerDef {
     pub parallax: f64,
 
     // ── Phase 2: iChannel inputs and mask ─────────────────────────────────────
-
     /// iChannel texture inputs for shader layers.
     /// Key: channel index (0–3).  Value: source layer ID (must be rendered before this layer).
     /// The named layer's FBO texture is bound to `iChannel<key>` before the draw call.
@@ -527,7 +540,9 @@ impl PropertyDef {
     /// Update the default value from a JSON value.  Type mismatches are silently ignored.
     pub fn set_default(&mut self, value: &serde_json::Value) {
         match self {
-            Self::Color { default, .. } | Self::Select { default, .. } | Self::Text { default, .. } => {
+            Self::Color { default, .. }
+            | Self::Select { default, .. }
+            | Self::Text { default, .. } => {
                 if let Some(s) = value.as_str() {
                     *default = s.to_string();
                 }
@@ -708,8 +723,8 @@ impl MuralManifest {
     /// Serialize and write `mural.json` back to the wallpaper directory.
     pub fn save(&self, wallpaper_dir: &Path) -> Result<()> {
         let path = wallpaper_dir.join("mural.json");
-        let content = serde_json::to_string_pretty(self)
-            .context("Failed to serialize mural.json")?;
+        let content =
+            serde_json::to_string_pretty(self).context("Failed to serialize mural.json")?;
         std::fs::write(&path, content)
             .with_context(|| format!("Failed to write mural.json at {:?}", path))?;
         Ok(())
@@ -863,7 +878,7 @@ mod tests {
         // Default transform identity
         let xform = &scene.layers[0].transform;
         assert_eq!(xform.origin, [0.5, 0.5]);
-        assert_eq!(xform.scale,  [1.0, 1.0]);
+        assert_eq!(xform.scale, [1.0, 1.0]);
         assert_eq!(xform.rotation, 0.0);
         assert_eq!(xform.anchor, [0.5, 0.5]);
         assert_eq!(scene.layers[0].parallax, 0.0);
@@ -896,8 +911,8 @@ mod tests {
         }"##;
         let scene: MuralManifest = serde_json::from_str(json).unwrap();
         let layer = &scene.layers[0];
-        assert_eq!(layer.transform.origin,   [0.75, 0.75]);
-        assert_eq!(layer.transform.scale,    [0.25, 0.25]);
+        assert_eq!(layer.transform.origin, [0.75, 0.75]);
+        assert_eq!(layer.transform.scale, [0.25, 0.25]);
         assert_eq!(layer.transform.rotation, 45.0);
         assert_eq!(layer.parallax, 0.3);
 
@@ -905,8 +920,8 @@ mod tests {
         let re = serde_json::to_string(&scene).unwrap();
         let scene2: MuralManifest = serde_json::from_str(&re).unwrap();
         let l2 = &scene2.layers[0];
-        assert_eq!(l2.transform.origin,   [0.75, 0.75]);
-        assert_eq!(l2.transform.scale,    [0.25, 0.25]);
+        assert_eq!(l2.transform.origin, [0.75, 0.75]);
+        assert_eq!(l2.transform.scale, [0.25, 0.25]);
         assert_eq!(l2.transform.rotation, 45.0);
         assert_eq!(l2.parallax, 0.3);
     }
@@ -914,27 +929,27 @@ mod tests {
     #[test]
     fn test_blend_modes_parse() {
         let modes = [
-            ("normal",       BlendMode::Normal),
-            ("add",          BlendMode::Add),
-            ("multiply",     BlendMode::Multiply),
-            ("screen",       BlendMode::Screen),
-            ("overlay",      BlendMode::Overlay),
-            ("soft_light",   BlendMode::SoftLight),
-            ("hard_light",   BlendMode::HardLight),
-            ("difference",   BlendMode::Difference),
-            ("exclusion",    BlendMode::Exclusion),
-            ("color_dodge",  BlendMode::ColorDodge),
-            ("color_burn",   BlendMode::ColorBurn),
-            ("lighten",      BlendMode::Lighten),
-            ("darken",       BlendMode::Darken),
-            ("subtract",     BlendMode::Subtract),
-            ("vivid_light",  BlendMode::VividLight),
+            ("normal", BlendMode::Normal),
+            ("add", BlendMode::Add),
+            ("multiply", BlendMode::Multiply),
+            ("screen", BlendMode::Screen),
+            ("overlay", BlendMode::Overlay),
+            ("soft_light", BlendMode::SoftLight),
+            ("hard_light", BlendMode::HardLight),
+            ("difference", BlendMode::Difference),
+            ("exclusion", BlendMode::Exclusion),
+            ("color_dodge", BlendMode::ColorDodge),
+            ("color_burn", BlendMode::ColorBurn),
+            ("lighten", BlendMode::Lighten),
+            ("darken", BlendMode::Darken),
+            ("subtract", BlendMode::Subtract),
+            ("vivid_light", BlendMode::VividLight),
             ("linear_light", BlendMode::LinearLight),
-            ("pin_light",    BlendMode::PinLight),
-            ("hue",          BlendMode::Hue),
-            ("saturation",   BlendMode::Saturation),
-            ("color",        BlendMode::Color),
-            ("luminosity",   BlendMode::Luminosity),
+            ("pin_light", BlendMode::PinLight),
+            ("hue", BlendMode::Hue),
+            ("saturation", BlendMode::Saturation),
+            ("color", BlendMode::Color),
+            ("luminosity", BlendMode::Luminosity),
         ];
         for (s, expected) in &modes {
             let v: BlendMode = serde_json::from_str(&format!("\"{}\"", s)).unwrap();
@@ -992,10 +1007,10 @@ mod tests {
     #[test]
     fn test_layer_transform_default_is_identity() {
         let t = LayerTransform::default();
-        assert_eq!(t.origin,   [0.5, 0.5]);
-        assert_eq!(t.scale,    [1.0, 1.0]);
+        assert_eq!(t.origin, [0.5, 0.5]);
+        assert_eq!(t.scale, [1.0, 1.0]);
         assert_eq!(t.rotation, 0.0);
-        assert_eq!(t.anchor,   [0.5, 0.5]);
+        assert_eq!(t.anchor, [0.5, 0.5]);
     }
 
     #[test]

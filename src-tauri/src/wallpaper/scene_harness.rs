@@ -17,7 +17,7 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-use super::manifest::{BlendMode, LayerType, MuralManifest, PropertyDef, VideoFit, ShaderPass};
+use super::manifest::{BlendMode, LayerType, MuralManifest, PropertyDef, ShaderPass, VideoFit};
 
 const SCENE_HARNESS_TEMPLATE: &str = include_str!("scene_harness.html");
 
@@ -29,22 +29,22 @@ const SCENE_HARNESS_TEMPLATE: &str = include_str!("scene_harness.html");
 /// list is empty, the harness renders solid black.
 pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
     let media_elements = build_media_elements(manifest, wallpaper_dir);
-    let layer_config   = build_layer_config_json(manifest)?;
+    let layer_config = build_layer_config_json(manifest)?;
     let shader_sources = build_shader_sources_json(manifest, wallpaper_dir)?;
-    let prop_meta      = build_property_uniform_map(manifest);
-    let prop_vals      = build_property_values_json(manifest);
+    let prop_meta = build_property_uniform_map(manifest);
+    let prop_vals = build_property_values_json(manifest);
 
     let vertex_sources = build_vertex_sources_json(manifest, wallpaper_dir);
 
     let html = SCENE_HARNESS_TEMPLATE
-        .replace("{{MEDIA_ELEMENTS}}",       &media_elements)
-        .replace("{{LAYER_CONFIG_JSON}}",    &layer_config)
-        .replace("{{SHADER_SOURCES_JSON}}",  &shader_sources)
+        .replace("{{MEDIA_ELEMENTS}}", &media_elements)
+        .replace("{{LAYER_CONFIG_JSON}}", &layer_config)
+        .replace("{{SHADER_SOURCES_JSON}}", &shader_sources)
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
-        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources)
-        .replace("{{SCENE_SIZE_JSON}}",      &scene_size_json(manifest))
-        .replace("{{SHOW_ERRORS}}",          "false");
+        .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
+        .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
+        .replace("{{SHOW_ERRORS}}", "false");
 
     Ok(html)
 }
@@ -80,21 +80,21 @@ fn scene_size_json(manifest: &MuralManifest) -> String {
 
 pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
     let media_elements = build_media_elements_inline(manifest, wallpaper_dir);
-    let layer_config   = build_layer_config_json(manifest)?;
+    let layer_config = build_layer_config_json(manifest)?;
     let shader_sources = build_shader_sources_json(manifest, wallpaper_dir)?;
-    let prop_meta      = build_property_uniform_map(manifest);
-    let prop_vals      = build_property_values_json(manifest);
+    let prop_meta = build_property_uniform_map(manifest);
+    let prop_vals = build_property_values_json(manifest);
     let vertex_sources = build_vertex_sources_json(manifest, wallpaper_dir);
 
     let html = SCENE_HARNESS_TEMPLATE
-        .replace("{{MEDIA_ELEMENTS}}",       &media_elements)
-        .replace("{{LAYER_CONFIG_JSON}}",    &layer_config)
-        .replace("{{SHADER_SOURCES_JSON}}",  &shader_sources)
+        .replace("{{MEDIA_ELEMENTS}}", &media_elements)
+        .replace("{{LAYER_CONFIG_JSON}}", &layer_config)
+        .replace("{{SHADER_SOURCES_JSON}}", &shader_sources)
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
-        .replace("{{VERTEX_SOURCES_JSON}}",  &vertex_sources)
-        .replace("{{SCENE_SIZE_JSON}}",      &scene_size_json(manifest))
-        .replace("{{SHOW_ERRORS}}",          "true");
+        .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
+        .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
+        .replace("{{SHOW_ERRORS}}", "true");
 
     Ok(html)
 }
@@ -112,13 +112,15 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
             LayerType::Video => {
                 let rel = layer.src.as_deref().unwrap_or("video.mp4");
                 let src = rel.to_string();
-                let loop_attr  = if layer.loop_video { "loop" }  else { "" };
-                let muted_attr = if layer.muted      { "muted" } else { "" };
+                let loop_attr = if layer.loop_video { "loop" } else { "" };
+                let muted_attr = if layer.muted { "muted" } else { "" };
                 out.push_str(&format!(
                     "<video id=\"mural-vid-{id}\" src=\"{src}\" autoplay playsinline \
                      {loop_attr} {muted_attr} style=\"display:none\"></video>\n",
-                    id = layer.id, src = src,
-                    loop_attr = loop_attr, muted_attr = muted_attr,
+                    id = layer.id,
+                    src = src,
+                    loop_attr = loop_attr,
+                    muted_attr = muted_attr,
                 ));
             }
             LayerType::Image => {
@@ -127,7 +129,8 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
                 out.push_str(&format!(
                     "<img id=\"mural-img-{id}\" src=\"{src}\" style=\"display:none\" \
                      onerror=\"console.error('mural: failed to load image [{id}]:', this.src)\">\n",
-                    id = layer.id, src = src,
+                    id = layer.id,
+                    src = src,
                 ));
             }
             _ => {}
@@ -166,7 +169,7 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
 /// This makes the generated HTML self-contained for `srcdoc` iframe usage
 /// where the null-origin context cannot load local filesystem paths.
 fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -> String {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut out = String::new();
     for layer in &manifest.layers {
         match layer.layer_type {
@@ -174,20 +177,23 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
                 // Video files are too large to inline; use absolute path.
                 let rel = layer.src.as_deref().unwrap_or("video.mp4");
                 let src = rel.to_string();
-                let loop_attr  = if layer.loop_video { "loop" }  else { "" };
-                let muted_attr = if layer.muted      { "muted" } else { "" };
+                let loop_attr = if layer.loop_video { "loop" } else { "" };
+                let muted_attr = if layer.muted { "muted" } else { "" };
                 out.push_str(&format!(
                     "<video id=\"mural-vid-{id}\" src=\"{src}\" autoplay playsinline \
                      {loop_attr} {muted_attr} style=\"display:none\"></video>\n",
-                    id = layer.id, src = src,
-                    loop_attr = loop_attr, muted_attr = muted_attr,
+                    id = layer.id,
+                    src = src,
+                    loop_attr = loop_attr,
+                    muted_attr = muted_attr,
                 ));
             }
             LayerType::Image => {
                 let rel = layer.src.as_deref().unwrap_or("image.png");
                 let abs_path = wallpaper_dir.join(rel);
                 let src = if let Ok(bytes) = std::fs::read(&abs_path) {
-                    let mime = image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
+                    let mime =
+                        image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
                     format!("data:{mime};base64,{}", STANDARD.encode(&bytes))
                 } else {
                     abs_path.to_string_lossy().into_owned()
@@ -195,7 +201,8 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
                 out.push_str(&format!(
                     "<img id=\"mural-img-{id}\" src=\"{src}\" style=\"display:none\" \
                      onerror=\"console.error('mural: failed to load image [{id}]')\">\n",
-                    id = layer.id, src = src,
+                    id = layer.id,
+                    src = src,
                 ));
             }
             _ => {}
@@ -205,7 +212,8 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
             if val.contains('.') {
                 let abs_path = wallpaper_dir.join(val);
                 let src = if let Ok(bytes) = std::fs::read(&abs_path) {
-                    let mime = image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
+                    let mime =
+                        image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
                     format!("data:{mime};base64,{}", STANDARD.encode(&bytes))
                 } else {
                     abs_path.to_string_lossy().into_owned()
@@ -224,7 +232,8 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
                 if let Some(ref sprite) = cfg.sprite {
                     let abs_path = wallpaper_dir.join(sprite);
                     let src = if let Ok(bytes) = std::fs::read(&abs_path) {
-                        let mime = image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
+                        let mime =
+                            image_mime(abs_path.extension().and_then(|e| e.to_str()).unwrap_or(""));
                         format!("data:{mime};base64,{}", STANDARD.encode(&bytes))
                     } else {
                         abs_path.to_string_lossy().into_owned()
@@ -244,9 +253,9 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
 fn image_mime(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",
-        "gif"          => "image/gif",
-        "webp"         => "image/webp",
-        _              => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "image/png",
     }
 }
 
@@ -319,32 +328,39 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             let mut cfg_obj: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
             for (ch, cfg) in &layer.input_configs {
                 let wrap_str = match cfg.wrap {
-                    super::manifest::TextureWrap::Repeat         => "repeat",
-                    super::manifest::TextureWrap::ClampToEdge    => "clamp_to_edge",
+                    super::manifest::TextureWrap::Repeat => "repeat",
+                    super::manifest::TextureWrap::ClampToEdge => "clamp_to_edge",
                     super::manifest::TextureWrap::MirroredRepeat => "mirrored_repeat",
                 };
                 let filter_str = match cfg.filter {
-                    super::manifest::TextureFilter::Linear  => "linear",
+                    super::manifest::TextureFilter::Linear => "linear",
                     super::manifest::TextureFilter::Nearest => "nearest",
                 };
-                cfg_obj.insert(ch.to_string(), serde_json::json!({
-                    "wrap":   wrap_str,
-                    "filter": filter_str,
-                }));
+                cfg_obj.insert(
+                    ch.to_string(),
+                    serde_json::json!({
+                        "wrap":   wrap_str,
+                        "filter": filter_str,
+                    }),
+                );
             }
             entry["inputConfigs"] = serde_json::Value::Object(cfg_obj);
         }
 
         match layer.layer_type {
             LayerType::Video => {
-                entry["elId"]    = serde_json::json!(format!("mural-vid-{}", layer.id));
+                entry["elId"] = serde_json::json!(format!("mural-vid-{}", layer.id));
                 entry["fitMode"] = serde_json::json!(fit_mode_to_int(&layer.fit));
             }
             LayerType::Image => {
-                entry["elId"]    = serde_json::json!(format!("mural-img-{}", layer.id));
+                entry["elId"] = serde_json::json!(format!("mural-img-{}", layer.id));
                 entry["fitMode"] = serde_json::json!(fit_mode_to_int(&layer.fit));
                 if let Some(ref ss) = layer.sprite_sheet {
-                    let frame_count = if ss.frame_count == 0 { ss.cols * ss.rows } else { ss.frame_count };
+                    let frame_count = if ss.frame_count == 0 {
+                        ss.cols * ss.rows
+                    } else {
+                        ss.frame_count
+                    };
                     entry["spriteSheet"] = serde_json::json!({
                         "cols":       ss.cols,
                         "rows":       ss.rows,
@@ -373,9 +389,13 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             LayerType::Shader => {
                 // Emit multi-pass info if present.
                 if !layer.passes.is_empty() {
-                    let pass_arr: Vec<serde_json::Value> = layer.passes.iter().enumerate()
+                    let pass_arr: Vec<serde_json::Value> = layer
+                        .passes
+                        .iter()
+                        .enumerate()
                         .map(|(i, p)| {
-                            let mut fbo_obj: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+                            let mut fbo_obj: serde_json::Map<String, serde_json::Value> =
+                                serde_json::Map::new();
                             for (ch, val) in &p.inputs {
                                 if !val.contains('.') {
                                     fbo_obj.insert(ch.to_string(), serde_json::json!(val));
@@ -395,9 +415,13 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                 // JS particle layers emit particleConfig so the harness engine can
                 // simulate and render them without a GLSL shader.
                 if let Some(ref cfg) = layer.particle_config {
-                    let grad: Vec<serde_json::Value> = cfg.color_gradient.iter().map(|s| {
-                        serde_json::json!({ "t": s.t, "color": s.color, "alpha": s.alpha })
-                    }).collect();
+                    let grad: Vec<serde_json::Value> = cfg
+                        .color_gradient
+                        .iter()
+                        .map(
+                            |s| serde_json::json!({ "t": s.t, "color": s.color, "alpha": s.alpha }),
+                        )
+                        .collect();
                     entry["particleConfig"] = serde_json::json!({
                         "count":        cfg.count,
                         "lifetimeMin":  cfg.lifetime[0],
@@ -442,10 +466,7 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
 ///
 /// Particle layers with `particle_config` (JS engine) are skipped entirely.
 /// Old-style particle layers with only a GLSL `src` are included as shaders.
-fn build_shader_sources_json(
-    manifest: &MuralManifest,
-    wallpaper_dir: &Path,
-) -> Result<String> {
+fn build_shader_sources_json(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
     let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     for layer in &manifest.layers {
@@ -486,8 +507,9 @@ fn add_pass_sources(
 ) -> Result<()> {
     for (i, pass) in passes.iter().enumerate() {
         let path = wallpaper_dir.join(&pass.src);
-        let glsl = std::fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read pass {} shader '{}'", i + 1, path.display()))?;
+        let glsl = std::fs::read_to_string(&path).with_context(|| {
+            format!("Failed to read pass {} shader '{}'", i + 1, path.display())
+        })?;
         map.insert(format!("{}:pass{}", layer_id, i + 1), glsl);
     }
     Ok(())
@@ -504,50 +526,66 @@ fn build_property_uniform_map(manifest: &MuralManifest) -> String {
             continue;
         }
         // Helper closure to push one property entry.
-        let mut push = |ns: &str, key: &str, prop: &PropertyDef, script: Option<&String>,
-                        anim: Option<&crate::wallpaper::manifest::KeyframeTrack>| {
-            let glsl_type = match prop.glsl_type() {
-                Some(t) => t,
-                None    => return,
+        let mut push =
+            |ns: &str,
+             key: &str,
+             prop: &PropertyDef,
+             script: Option<&String>,
+             anim: Option<&crate::wallpaper::manifest::KeyframeTrack>| {
+                let glsl_type = match prop.glsl_type() {
+                    Some(t) => t,
+                    None => return,
+                };
+                let uniform_name = match prop.uniform_name(key) {
+                    Some(n) => n,
+                    None => return,
+                };
+                let ns_key = serde_json::to_string(&format!("{}.{}", ns, key)).unwrap();
+                let name_json = serde_json::to_string(&uniform_name).unwrap();
+                let type_json = serde_json::to_string(glsl_type).unwrap();
+                let options_field = if let PropertyDef::Select { options, .. } = prop {
+                    let vals: Vec<String> = options
+                        .iter()
+                        .map(|o| serde_json::to_string(&o.value).unwrap())
+                        .collect();
+                    format!(", \"options\": [{}]", vals.join(", "))
+                } else {
+                    String::new()
+                };
+                let script_field = script
+                    .map(|s| format!(", \"script\": {}", serde_json::to_string(s).unwrap()))
+                    .unwrap_or_default();
+                let anim_field = anim
+                    .map(|a| format!(", \"anim\": {}", serde_json::to_string(a).unwrap()))
+                    .unwrap_or_default();
+                entries.push(format!(
+                    "  {}: {{ \"name\": {}, \"type\": {}{}{}{} }}",
+                    ns_key, name_json, type_json, options_field, script_field, anim_field
+                ));
             };
-            let uniform_name = match prop.uniform_name(key) {
-                Some(n) => n,
-                None    => return,
-            };
-            let ns_key    = serde_json::to_string(&format!("{}.{}", ns, key)).unwrap();
-            let name_json = serde_json::to_string(&uniform_name).unwrap();
-            let type_json = serde_json::to_string(glsl_type).unwrap();
-            let options_field = if let PropertyDef::Select { options, .. } = prop {
-                let vals: Vec<String> = options
-                    .iter()
-                    .map(|o| serde_json::to_string(&o.value).unwrap())
-                    .collect();
-                format!(", \"options\": [{}]", vals.join(", "))
-            } else {
-                String::new()
-            };
-            let script_field = script
-                .map(|s| format!(", \"script\": {}", serde_json::to_string(s).unwrap()))
-                .unwrap_or_default();
-            let anim_field = anim
-                .map(|a| format!(", \"anim\": {}", serde_json::to_string(a).unwrap()))
-                .unwrap_or_default();
-            entries.push(format!(
-                "  {}: {{ \"name\": {}, \"type\": {}{}{}{} }}",
-                ns_key, name_json, type_json, options_field, script_field, anim_field
-            ));
-        };
 
         // Layer-level properties → "layerId.key"
         for (key, prop) in &layer.properties {
-            push(&layer.id, key, prop, layer.property_scripts.get(key), layer.property_animations.get(key));
+            push(
+                &layer.id,
+                key,
+                prop,
+                layer.property_scripts.get(key),
+                layer.property_animations.get(key),
+            );
         }
 
         // Per-pass properties → "layerId:passN.key" (N is 1-indexed, matching srcKey)
         for (i, pass) in layer.passes.iter().enumerate() {
             let pass_ns = format!("{}:pass{}", layer.id, i + 1);
             for (key, prop) in &pass.properties {
-                push(&pass_ns, key, prop, pass.property_scripts.get(key), pass.property_animations.get(key));
+                push(
+                    &pass_ns,
+                    key,
+                    prop,
+                    pass.property_scripts.get(key),
+                    pass.property_animations.get(key),
+                );
             }
         }
     }
@@ -585,34 +623,34 @@ fn build_property_values_json(manifest: &MuralManifest) -> String {
 
 fn blend_mode_to_int(mode: &BlendMode) -> i32 {
     match mode {
-        BlendMode::Normal      => 0,
-        BlendMode::Add         => 1,
-        BlendMode::Multiply    => 2,
-        BlendMode::Screen      => 3,
-        BlendMode::Overlay     => 4,
-        BlendMode::SoftLight   => 5,
-        BlendMode::HardLight   => 6,
-        BlendMode::Difference  => 7,
-        BlendMode::Exclusion   => 8,
-        BlendMode::ColorDodge  => 9,
-        BlendMode::ColorBurn   => 10,
-        BlendMode::Lighten     => 11,
-        BlendMode::Darken      => 12,
+        BlendMode::Normal => 0,
+        BlendMode::Add => 1,
+        BlendMode::Multiply => 2,
+        BlendMode::Screen => 3,
+        BlendMode::Overlay => 4,
+        BlendMode::SoftLight => 5,
+        BlendMode::HardLight => 6,
+        BlendMode::Difference => 7,
+        BlendMode::Exclusion => 8,
+        BlendMode::ColorDodge => 9,
+        BlendMode::ColorBurn => 10,
+        BlendMode::Lighten => 11,
+        BlendMode::Darken => 12,
         // Extended modes (Phase 3b) — IDs 13-20
-        BlendMode::Subtract    => 13,
-        BlendMode::VividLight  => 14,
+        BlendMode::Subtract => 13,
+        BlendMode::VividLight => 14,
         BlendMode::LinearLight => 15,
-        BlendMode::PinLight    => 16,
-        BlendMode::Hue         => 17,
-        BlendMode::Saturation  => 18,
-        BlendMode::Color       => 19,
-        BlendMode::Luminosity  => 20,
+        BlendMode::PinLight => 16,
+        BlendMode::Hue => 17,
+        BlendMode::Saturation => 18,
+        BlendMode::Color => 19,
+        BlendMode::Luminosity => 20,
     }
 }
 
 fn fit_mode_to_int(mode: &VideoFit) -> i32 {
     match mode {
-        VideoFit::Cover   => 0,
+        VideoFit::Cover => 0,
         VideoFit::Contain => 1,
         VideoFit::Stretch => 2,
     }
@@ -620,11 +658,11 @@ fn fit_mode_to_int(mode: &VideoFit) -> i32 {
 
 fn layer_type_str(lt: &LayerType) -> &'static str {
     match lt {
-        LayerType::Shader   => "shader",
-        LayerType::Video    => "video",
-        LayerType::Image    => "image",
-        LayerType::Color    => "color",
-        LayerType::Text     => "text",
+        LayerType::Shader => "shader",
+        LayerType::Video => "video",
+        LayerType::Image => "image",
+        LayerType::Color => "color",
+        LayerType::Text => "text",
         LayerType::Particle => "particle",
     }
 }
@@ -644,15 +682,14 @@ fn build_vertex_sources_json(manifest: &MuralManifest, wallpaper_dir: &Path) -> 
             }
         }
     }
-    serde_json::to_string(&serde_json::Value::Object(map))
-        .unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".to_string())
 }
 
 fn text_align_str(align: &super::manifest::TextAlign) -> &'static str {
     match align {
-        super::manifest::TextAlign::Left   => "left",
+        super::manifest::TextAlign::Left => "left",
         super::manifest::TextAlign::Center => "center",
-        super::manifest::TextAlign::Right  => "right",
+        super::manifest::TextAlign::Right => "right",
     }
 }
 
@@ -695,7 +732,11 @@ mod tests {
         let dir = dirs::data_local_dir()
             .expect("no local data dir")
             .join("mural/created/aurora-night");
-        assert!(dir.exists(), "aurora-night directory not found at {}", dir.display());
+        assert!(
+            dir.exists(),
+            "aurora-night directory not found at {}",
+            dir.display()
+        );
         let manifest = MuralManifest::load(&dir).expect("failed to load manifest");
         prepare_scene_wallpaper(&manifest, &dir).expect("failed to generate harness");
         println!("Wrote __scene_harness.html to {}", dir.display());
@@ -709,7 +750,11 @@ mod tests {
         let dir = dirs::data_local_dir()
             .expect("no local data dir")
             .join("mural/created/demo-transforms");
-        assert!(dir.exists(), "demo-transforms directory not found at {}", dir.display());
+        assert!(
+            dir.exists(),
+            "demo-transforms directory not found at {}",
+            dir.display()
+        );
         let manifest = MuralManifest::load(&dir).expect("failed to load manifest");
         prepare_scene_wallpaper(&manifest, &dir).expect("failed to generate harness");
         println!("Wrote __scene_harness.html to {}", dir.display());
@@ -723,7 +768,11 @@ mod tests {
         let dir = dirs::data_local_dir()
             .expect("no local data dir")
             .join("mural/created/demo-ichannels");
-        assert!(dir.exists(), "demo-ichannels directory not found at {}", dir.display());
+        assert!(
+            dir.exists(),
+            "demo-ichannels directory not found at {}",
+            dir.display()
+        );
         let manifest = MuralManifest::load(&dir).expect("failed to load manifest");
         prepare_scene_wallpaper(&manifest, &dir).expect("failed to generate harness");
         println!("Wrote __scene_harness.html to {}", dir.display());
@@ -737,9 +786,14 @@ mod tests {
         let created = dirs::data_local_dir()
             .expect("no local data dir")
             .join("mural/created");
-        for entry in std::fs::read_dir(&created).expect("cannot read created dir").flatten() {
+        for entry in std::fs::read_dir(&created)
+            .expect("cannot read created dir")
+            .flatten()
+        {
             let path = entry.path();
-            if !path.is_dir() { continue; }
+            if !path.is_dir() {
+                continue;
+            }
             let manifest = match MuralManifest::load(&path) {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -748,7 +802,7 @@ mod tests {
                 continue;
             }
             match prepare_scene_wallpaper(&manifest, &path) {
-                Ok(_)  => println!("OK  {}", path.display()),
+                Ok(_) => println!("OK  {}", path.display()),
                 Err(e) => println!("ERR {} — {}", path.display(), e),
             }
         }
@@ -756,24 +810,24 @@ mod tests {
 
     fn empty_scene() -> MuralManifest {
         MuralManifest {
-            version:        "1".to_string(),
+            version: "1".to_string(),
             wallpaper_type: WallpaperType::Scene,
-            title:          "Test Scene".to_string(),
-            description:    String::new(),
-            author:         String::new(),
-            tags:           vec![],
-            entry:          "__scene_harness.html".to_string(),
-            preview:        None,
-            audio:          false,
+            title: "Test Scene".to_string(),
+            description: String::new(),
+            author: String::new(),
+            tags: vec![],
+            entry: "__scene_harness.html".to_string(),
+            preview: None,
+            audio: false,
             audio_gain: None,
             scene_size: None,
-            media:          false,
-            properties:     HashMap::new(),
-            loop_video:     true,
-            fit:            VideoFit::Cover,
-            muted:          false,
-            layers:         vec![],
-            groups:         vec![],
+            media: false,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            layers: vec![],
+            groups: vec![],
             property_groups: vec![],
         }
     }
@@ -783,28 +837,28 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:              id.to_string(),
-            name:            id.to_string(),
-            layer_type:      LayerType::Shader,
-            src:             Some(src.to_string()),
-            visible:         true,
-            opacity:         1.0,
-            blend_mode:      BlendMode::Normal,
-            properties:      HashMap::new(),
-            loop_video:      true,
-            fit:             VideoFit::Cover,
-            muted:           false,
-            color:           None,
-            transform:       LayerTransform::default(),
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     None,
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            id: id.to_string(),
+            name: id.to_string(),
+            layer_type: LayerType::Shader,
+            src: Some(src.to_string()),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: None,
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         }
     }
 
@@ -813,28 +867,28 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:              id.to_string(),
-            name:            id.to_string(),
-            layer_type:      LayerType::Color,
-            src:             None,
-            visible:         true,
-            opacity:         0.5,
-            blend_mode:      BlendMode::Multiply,
-            properties:      HashMap::new(),
-            loop_video:      true,
-            fit:             VideoFit::Cover,
-            muted:           false,
-            color:           Some(hex.to_string()),
-            transform:       LayerTransform::default(),
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     None,
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            id: id.to_string(),
+            name: id.to_string(),
+            layer_type: LayerType::Color,
+            src: None,
+            visible: true,
+            opacity: 0.5,
+            blend_mode: BlendMode::Multiply,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: Some(hex.to_string()),
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         }
     }
 
@@ -843,28 +897,28 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:              id.to_string(),
-            name:            id.to_string(),
-            layer_type:      LayerType::Image,
-            src:             Some(src.to_string()),
-            visible:         true,
-            opacity:         1.0,
-            blend_mode:      BlendMode::Normal,
-            properties:      HashMap::new(),
-            loop_video:      false,
-            fit:             VideoFit::Cover,
-            muted:           false,
-            color:           None,
-            transform:       LayerTransform::default(),
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     None,
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            id: id.to_string(),
+            name: id.to_string(),
+            layer_type: LayerType::Image,
+            src: Some(src.to_string()),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: false,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: None,
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         }
     }
 
@@ -873,28 +927,28 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:              id.to_string(),
-            name:            id.to_string(),
-            layer_type:      LayerType::Video,
-            src:             Some(src.to_string()),
-            visible:         true,
-            opacity:         1.0,
-            blend_mode:      BlendMode::Normal,
-            properties:      HashMap::new(),
-            loop_video:      true,
-            fit:             VideoFit::Cover,
-            muted:           true,
-            color:           None,
-            transform:       LayerTransform::default(),
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     None,
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            id: id.to_string(),
+            name: id.to_string(),
+            layer_type: LayerType::Video,
+            src: Some(src.to_string()),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: true,
+            color: None,
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         }
     }
 
@@ -907,7 +961,10 @@ mod tests {
         let manifest = empty_scene();
         let html = generate_scene_harness(&manifest, &dir).unwrap();
         assert!(html.contains("LAYERS"), "LAYERS array missing");
-        assert!(!html.contains("{{LAYER_CONFIG_JSON}}"), "placeholder not replaced");
+        assert!(
+            !html.contains("{{LAYER_CONFIG_JSON}}"),
+            "placeholder not replaced"
+        );
     }
 
     #[test]
@@ -921,9 +978,15 @@ mod tests {
         manifest.layers.push(shader_layer("bg", "bg.glsl"));
 
         let html = generate_scene_harness(&manifest, &dir).unwrap();
-        assert!(html.contains(glsl), "GLSL source not inlined in SHADER_SOURCES");
+        assert!(
+            html.contains(glsl),
+            "GLSL source not inlined in SHADER_SOURCES"
+        );
         assert!(html.contains("\"bg\""), "layer ID not in config");
-        assert!(!html.contains("{{SHADER_SOURCES_JSON}}"), "placeholder not replaced");
+        assert!(
+            !html.contains("{{SHADER_SOURCES_JSON}}"),
+            "placeholder not replaced"
+        );
     }
 
     #[test]
@@ -948,7 +1011,10 @@ mod tests {
         manifest.layers.push(color_layer("tint", "#ff8040"));
         let config = build_layer_config_json(&manifest).unwrap();
         assert!(config.contains("\"color\""), "color field missing");
-        assert!(config.contains("\"multiply\"") || config.contains("2"), "blend mode missing");
+        assert!(
+            config.contains("\"multiply\"") || config.contains("2"),
+            "blend mode missing"
+        );
     }
 
     #[test]
@@ -963,32 +1029,32 @@ mod tests {
 
     #[test]
     fn test_blend_mode_ints() {
-        assert_eq!(blend_mode_to_int(&BlendMode::Normal),      0);
-        assert_eq!(blend_mode_to_int(&BlendMode::Add),         1);
-        assert_eq!(blend_mode_to_int(&BlendMode::Multiply),    2);
-        assert_eq!(blend_mode_to_int(&BlendMode::Screen),      3);
-        assert_eq!(blend_mode_to_int(&BlendMode::Overlay),     4);
-        assert_eq!(blend_mode_to_int(&BlendMode::SoftLight),   5);
-        assert_eq!(blend_mode_to_int(&BlendMode::HardLight),   6);
-        assert_eq!(blend_mode_to_int(&BlendMode::Difference),  7);
-        assert_eq!(blend_mode_to_int(&BlendMode::Exclusion),   8);
-        assert_eq!(blend_mode_to_int(&BlendMode::ColorDodge),  9);
-        assert_eq!(blend_mode_to_int(&BlendMode::ColorBurn),   10);
-        assert_eq!(blend_mode_to_int(&BlendMode::Lighten),     11);
-        assert_eq!(blend_mode_to_int(&BlendMode::Darken),      12);
-        assert_eq!(blend_mode_to_int(&BlendMode::Subtract),    13);
-        assert_eq!(blend_mode_to_int(&BlendMode::VividLight),  14);
+        assert_eq!(blend_mode_to_int(&BlendMode::Normal), 0);
+        assert_eq!(blend_mode_to_int(&BlendMode::Add), 1);
+        assert_eq!(blend_mode_to_int(&BlendMode::Multiply), 2);
+        assert_eq!(blend_mode_to_int(&BlendMode::Screen), 3);
+        assert_eq!(blend_mode_to_int(&BlendMode::Overlay), 4);
+        assert_eq!(blend_mode_to_int(&BlendMode::SoftLight), 5);
+        assert_eq!(blend_mode_to_int(&BlendMode::HardLight), 6);
+        assert_eq!(blend_mode_to_int(&BlendMode::Difference), 7);
+        assert_eq!(blend_mode_to_int(&BlendMode::Exclusion), 8);
+        assert_eq!(blend_mode_to_int(&BlendMode::ColorDodge), 9);
+        assert_eq!(blend_mode_to_int(&BlendMode::ColorBurn), 10);
+        assert_eq!(blend_mode_to_int(&BlendMode::Lighten), 11);
+        assert_eq!(blend_mode_to_int(&BlendMode::Darken), 12);
+        assert_eq!(blend_mode_to_int(&BlendMode::Subtract), 13);
+        assert_eq!(blend_mode_to_int(&BlendMode::VividLight), 14);
         assert_eq!(blend_mode_to_int(&BlendMode::LinearLight), 15);
-        assert_eq!(blend_mode_to_int(&BlendMode::PinLight),    16);
-        assert_eq!(blend_mode_to_int(&BlendMode::Hue),         17);
-        assert_eq!(blend_mode_to_int(&BlendMode::Saturation),  18);
-        assert_eq!(blend_mode_to_int(&BlendMode::Color),       19);
-        assert_eq!(blend_mode_to_int(&BlendMode::Luminosity),  20);
+        assert_eq!(blend_mode_to_int(&BlendMode::PinLight), 16);
+        assert_eq!(blend_mode_to_int(&BlendMode::Hue), 17);
+        assert_eq!(blend_mode_to_int(&BlendMode::Saturation), 18);
+        assert_eq!(blend_mode_to_int(&BlendMode::Color), 19);
+        assert_eq!(blend_mode_to_int(&BlendMode::Luminosity), 20);
     }
 
     #[test]
     fn test_fit_mode_ints() {
-        assert_eq!(fit_mode_to_int(&VideoFit::Cover),   0);
+        assert_eq!(fit_mode_to_int(&VideoFit::Cover), 0);
         assert_eq!(fit_mode_to_int(&VideoFit::Contain), 1);
         assert_eq!(fit_mode_to_int(&VideoFit::Stretch), 2);
     }
@@ -998,10 +1064,10 @@ mod tests {
         let mut manifest = empty_scene();
         let mut layer = color_layer("pip", "#0000ff");
         layer.transform = LayerTransform {
-            origin:   [0.75, 0.25],
-            scale:    [0.5, 0.5],
+            origin: [0.75, 0.25],
+            scale: [0.5, 0.5],
             rotation: 30.0,
-            anchor:   [0.0, 0.0],
+            anchor: [0.0, 0.0],
         };
         layer.parallax = 0.2;
         manifest.layers.push(layer);
@@ -1013,8 +1079,8 @@ mod tests {
         // transform fields present
         assert_eq!(entry["transform"]["origin"][0], 0.75);
         assert_eq!(entry["transform"]["origin"][1], 0.25);
-        assert_eq!(entry["transform"]["scale"][0],  0.5);
-        assert_eq!(entry["transform"]["rotation"],  30.0);
+        assert_eq!(entry["transform"]["scale"][0], 0.5);
+        assert_eq!(entry["transform"]["rotation"], 30.0);
         assert_eq!(entry["transform"]["anchor"][0], 0.0);
         assert_eq!(entry["parallax"], 0.2);
     }
@@ -1038,28 +1104,28 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:              "img".to_string(),
-            name:            "Image".to_string(),
-            layer_type:      LayerType::Image,
-            src:             Some("photo.jpg".to_string()),
-            visible:         true,
-            opacity:         1.0,
-            blend_mode:      BlendMode::Normal,
-            properties:      HashMap::new(),
-            loop_video:      true,
-            fit:             VideoFit::Stretch,
-            muted:           false,
-            color:           None,
-            transform:       LayerTransform::default(),
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     None,
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            id: "img".to_string(),
+            name: "Image".to_string(),
+            layer_type: LayerType::Image,
+            src: Some("photo.jpg".to_string()),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Stretch,
+            muted: false,
+            color: None,
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         };
         layer.fit = VideoFit::Stretch;
         manifest.layers.push(layer);
@@ -1078,8 +1144,8 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
         let t = &parsed[0]["transform"];
         assert_eq!(t["origin"][0], 0.5, "default origin[0] should be 0.5");
-        assert_eq!(t["scale"][0],  1.0, "default scale[0] should be 1.0");
-        assert_eq!(t["rotation"],  0.0, "default rotation should be 0.0");
+        assert_eq!(t["scale"][0], 1.0, "default scale[0] should be 1.0");
+        assert_eq!(t["rotation"], 0.0, "default rotation should be 0.0");
         assert_eq!(parsed[0]["parallax"], 0.0, "default parallax should be 0.0");
     }
 
@@ -1094,7 +1160,7 @@ mod tests {
         let config = build_layer_config_json(&manifest).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
         let entry = &parsed[0];
-        assert_eq!(entry["inputs"]["0"], "bg",   "iChannel0 mapping missing");
+        assert_eq!(entry["inputs"]["0"], "bg", "iChannel0 mapping missing");
         assert_eq!(entry["inputs"]["1"], "glow", "iChannel1 mapping missing");
     }
 
@@ -1107,7 +1173,10 @@ mod tests {
 
         let config = build_layer_config_json(&manifest).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert_eq!(parsed[0]["maskId"], "circle_mask", "maskId missing from config");
+        assert_eq!(
+            parsed[0]["maskId"], "circle_mask",
+            "maskId missing from config"
+        );
     }
 
     #[test]
@@ -1116,7 +1185,10 @@ mod tests {
         manifest.layers.push(color_layer("bg", "#000000"));
         let config = build_layer_config_json(&manifest).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
-        assert!(parsed[0].get("inputs").is_none(), "inputs field should be absent when empty");
+        assert!(
+            parsed[0].get("inputs").is_none(),
+            "inputs field should be absent when empty"
+        );
     }
 
     #[test]
@@ -1135,11 +1207,11 @@ mod tests {
         layer.properties.insert(
             "speed".to_string(),
             PropertyDef::Slider {
-                label:   "Speed".to_string(),
+                label: "Speed".to_string(),
                 default: 1.0,
-                min:     0.0,
-                max:     5.0,
-                step:    None,
+                min: 0.0,
+                max: 5.0,
+                step: None,
                 uniform: None,
             },
         );
@@ -1159,11 +1231,11 @@ mod tests {
         layer.properties.insert(
             "speed".to_string(),
             PropertyDef::Slider {
-                label:   "Speed".to_string(),
+                label: "Speed".to_string(),
                 default: 2.5,
-                min:     0.0,
-                max:     5.0,
-                step:    None,
+                min: 0.0,
+                max: 5.0,
+                step: None,
                 uniform: None,
             },
         );
@@ -1181,16 +1253,24 @@ mod tests {
         use crate::wallpaper::manifest::SpriteSheet;
         let mut manifest = empty_scene();
         let mut layer = image_layer("frames", "sheet.png");
-        layer.sprite_sheet = Some(SpriteSheet { cols: 4, rows: 4, fps: 12.0, frame_count: 0 });
+        layer.sprite_sheet = Some(SpriteSheet {
+            cols: 4,
+            rows: 4,
+            fps: 12.0,
+            frame_count: 0,
+        });
         manifest.layers.push(layer);
 
         let config = build_layer_config_json(&manifest).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
         let ss = &parsed[0]["spriteSheet"];
-        assert_eq!(ss["cols"],       4,    "cols mismatch");
-        assert_eq!(ss["rows"],       4,    "rows mismatch");
-        assert_eq!(ss["fps"],        12.0, "fps mismatch");
-        assert_eq!(ss["frameCount"], 16,   "frameCount should default to cols*rows");
+        assert_eq!(ss["cols"], 4, "cols mismatch");
+        assert_eq!(ss["rows"], 4, "rows mismatch");
+        assert_eq!(ss["fps"], 12.0, "fps mismatch");
+        assert_eq!(
+            ss["frameCount"], 16,
+            "frameCount should default to cols*rows"
+        );
     }
 
     #[test]
@@ -1198,14 +1278,22 @@ mod tests {
         use crate::wallpaper::manifest::SpriteSheet;
         let mut manifest = empty_scene();
         let mut layer = image_layer("frames", "sheet.png");
-        layer.sprite_sheet = Some(SpriteSheet { cols: 4, rows: 4, fps: 24.0, frame_count: 12 });
+        layer.sprite_sheet = Some(SpriteSheet {
+            cols: 4,
+            rows: 4,
+            fps: 24.0,
+            frame_count: 12,
+        });
         manifest.layers.push(layer);
 
         let config = build_layer_config_json(&manifest).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&config).unwrap();
         let ss = &parsed[0]["spriteSheet"];
-        assert_eq!(ss["frameCount"], 12, "explicit frame_count should be preserved");
-        assert_eq!(ss["fps"],        24.0, "fps mismatch");
+        assert_eq!(
+            ss["frameCount"], 12,
+            "explicit frame_count should be preserved"
+        );
+        assert_eq!(ss["fps"], 24.0, "fps mismatch");
     }
 
     #[test]
@@ -1280,38 +1368,38 @@ void main() {
         let mut sprite_layer = image_layer("sprites", "sprite_sheet.png");
         sprite_layer.blend_mode = BlendMode::Screen;
         sprite_layer.transform = LayerTransform {
-            origin:   [0.5, 0.5],
-            scale:    [0.45, 0.45],
+            origin: [0.5, 0.5],
+            scale: [0.45, 0.45],
             rotation: 0.0,
-            anchor:   [0.5, 0.5],
+            anchor: [0.5, 0.5],
         };
         sprite_layer.parallax = 0.15;
         sprite_layer.sprite_sheet = Some(SpriteSheet {
-            cols:        4,
-            rows:        4,
-            fps:         12.0,
+            cols: 4,
+            rows: 4,
+            fps: 12.0,
             frame_count: 0, // all 16 frames
         });
 
         let manifest = MuralManifest {
-            version:      "1".to_string(),
+            version: "1".to_string(),
             wallpaper_type: WallpaperType::Scene,
-            title:        "Sprite Sheet Demo".to_string(),
-            description:  "Demonstrates sprite sheet animation on an image layer.".to_string(),
-            author:       String::new(),
-            tags:         vec!["demo".to_string(), "sprite".to_string()],
-            entry:        "__scene_harness.html".to_string(),
-            preview:      None,
-            audio:        false,
+            title: "Sprite Sheet Demo".to_string(),
+            description: "Demonstrates sprite sheet animation on an image layer.".to_string(),
+            author: String::new(),
+            tags: vec!["demo".to_string(), "sprite".to_string()],
+            entry: "__scene_harness.html".to_string(),
+            preview: None,
+            audio: false,
             audio_gain: None,
             scene_size: None,
-            media:        false,
-            properties:   std::collections::HashMap::new(),
-            loop_video:   true,
-            fit:          crate::wallpaper::manifest::VideoFit::Cover,
-            muted:        false,
-            layers:       vec![shader_layer("bg", "bg.glsl"), sprite_layer],
-            groups:       vec![],
+            media: false,
+            properties: std::collections::HashMap::new(),
+            loop_video: true,
+            fit: crate::wallpaper::manifest::VideoFit::Cover,
+            muted: false,
+            layers: vec![shader_layer("bg", "bg.glsl"), sprite_layer],
+            groups: vec![],
             property_groups: vec![],
         };
 
@@ -1319,12 +1407,16 @@ void main() {
 
         // Verify spriteSheet is in the harness config
         let layers_start = html.find("var LAYERS =").unwrap();
-        let layers_end   = html[layers_start..].find(";\n").unwrap() + layers_start;
+        let layers_end = html[layers_start..].find(";\n").unwrap() + layers_start;
         let layers_json: serde_json::Value =
             serde_json::from_str(&html[layers_start + 12..layers_end]).unwrap();
-        let sprite_entry = layers_json.as_array().unwrap()
-            .iter().find(|l| l["id"] == "sprites").unwrap();
-        assert_eq!(sprite_entry["spriteSheet"]["cols"],       4);
+        let sprite_entry = layers_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == "sprites")
+            .unwrap();
+        assert_eq!(sprite_entry["spriteSheet"]["cols"], 4);
         assert_eq!(sprite_entry["spriteSheet"]["frameCount"], 16);
 
         std::fs::write(dir.join("__scene_harness.html"), &html).unwrap();
@@ -1415,67 +1507,128 @@ void main() {
         std::fs::write(dir.join("snow.glsl"), snow_glsl).unwrap();
 
         let mut rain_props: HashMap<String, PropertyDef> = HashMap::new();
-        rain_props.insert("uCount".to_string(), PropertyDef::Slider {
-            label: "Count".to_string(), default: 200.0, min: 10.0, max: 500.0, step: Some(1.0), uniform: Some("uCount".to_string()),
-        });
-        rain_props.insert("uSpeed".to_string(), PropertyDef::Slider {
-            label: "Speed".to_string(), default: 0.8, min: 0.1, max: 3.0, step: Some(0.05), uniform: Some("uSpeed".to_string()),
-        });
-        rain_props.insert("uWind".to_string(), PropertyDef::Slider {
-            label: "Wind".to_string(), default: 0.5, min: -2.0, max: 2.0, step: Some(0.05), uniform: Some("uWind".to_string()),
-        });
-        rain_props.insert("uColor".to_string(), PropertyDef::Color {
-            label: "Color".to_string(), default: "#aac8e0".to_string(), uniform: Some("uColor".to_string()),
-        });
+        rain_props.insert(
+            "uCount".to_string(),
+            PropertyDef::Slider {
+                label: "Count".to_string(),
+                default: 200.0,
+                min: 10.0,
+                max: 500.0,
+                step: Some(1.0),
+                uniform: Some("uCount".to_string()),
+            },
+        );
+        rain_props.insert(
+            "uSpeed".to_string(),
+            PropertyDef::Slider {
+                label: "Speed".to_string(),
+                default: 0.8,
+                min: 0.1,
+                max: 3.0,
+                step: Some(0.05),
+                uniform: Some("uSpeed".to_string()),
+            },
+        );
+        rain_props.insert(
+            "uWind".to_string(),
+            PropertyDef::Slider {
+                label: "Wind".to_string(),
+                default: 0.5,
+                min: -2.0,
+                max: 2.0,
+                step: Some(0.05),
+                uniform: Some("uWind".to_string()),
+            },
+        );
+        rain_props.insert(
+            "uColor".to_string(),
+            PropertyDef::Color {
+                label: "Color".to_string(),
+                default: "#aac8e0".to_string(),
+                uniform: Some("uColor".to_string()),
+            },
+        );
 
         let mut snow_props: HashMap<String, PropertyDef> = HashMap::new();
-        snow_props.insert("uCount".to_string(), PropertyDef::Slider {
-            label: "Count".to_string(), default: 150.0, min: 10.0, max: 300.0, step: Some(1.0), uniform: Some("uCount".to_string()),
-        });
-        snow_props.insert("uSpeed".to_string(), PropertyDef::Slider {
-            label: "Speed".to_string(), default: 0.3, min: 0.05, max: 1.5, step: Some(0.05), uniform: Some("uSpeed".to_string()),
-        });
-        snow_props.insert("uSize".to_string(), PropertyDef::Slider {
-            label: "Size".to_string(), default: 1.0, min: 0.2, max: 3.0, step: Some(0.1), uniform: Some("uSize".to_string()),
-        });
-        snow_props.insert("uWind".to_string(), PropertyDef::Slider {
-            label: "Wind".to_string(), default: 1.0, min: 0.0, max: 3.0, step: Some(0.1), uniform: Some("uWind".to_string()),
-        });
+        snow_props.insert(
+            "uCount".to_string(),
+            PropertyDef::Slider {
+                label: "Count".to_string(),
+                default: 150.0,
+                min: 10.0,
+                max: 300.0,
+                step: Some(1.0),
+                uniform: Some("uCount".to_string()),
+            },
+        );
+        snow_props.insert(
+            "uSpeed".to_string(),
+            PropertyDef::Slider {
+                label: "Speed".to_string(),
+                default: 0.3,
+                min: 0.05,
+                max: 1.5,
+                step: Some(0.05),
+                uniform: Some("uSpeed".to_string()),
+            },
+        );
+        snow_props.insert(
+            "uSize".to_string(),
+            PropertyDef::Slider {
+                label: "Size".to_string(),
+                default: 1.0,
+                min: 0.2,
+                max: 3.0,
+                step: Some(0.1),
+                uniform: Some("uSize".to_string()),
+            },
+        );
+        snow_props.insert(
+            "uWind".to_string(),
+            PropertyDef::Slider {
+                label: "Wind".to_string(),
+                default: 1.0,
+                min: 0.0,
+                max: 3.0,
+                step: Some(0.1),
+                uniform: Some("uWind".to_string()),
+            },
+        );
 
         let mut rain_layer = shader_layer("rain", "rain.glsl");
-        rain_layer.name       = "Rain".to_string();
+        rain_layer.name = "Rain".to_string();
         rain_layer.blend_mode = BlendMode::Screen;
-        rain_layer.opacity    = 0.85;
+        rain_layer.opacity = 0.85;
         rain_layer.properties = rain_props;
 
         let mut snow_layer = shader_layer("snow", "snow.glsl");
-        snow_layer.name       = "Snow".to_string();
+        snow_layer.name = "Snow".to_string();
         snow_layer.blend_mode = BlendMode::Screen;
-        snow_layer.opacity    = 0.75;
+        snow_layer.opacity = 0.75;
         snow_layer.properties = snow_props;
 
         let mut bg_layer = shader_layer("bg", "bg.glsl");
         bg_layer.name = "Night Sky".to_string();
 
         let manifest = MuralManifest {
-            version:        "1".to_string(),
+            version: "1".to_string(),
             wallpaper_type: WallpaperType::Scene,
-            title:          "Particle Demo".to_string(),
-            description:    "Rain and snow particles over a night sky.".to_string(),
-            author:         String::new(),
-            tags:           vec!["demo".to_string(), "particles".to_string()],
-            entry:          "__scene_harness.html".to_string(),
-            preview:        None,
-            audio:          false,
+            title: "Particle Demo".to_string(),
+            description: "Rain and snow particles over a night sky.".to_string(),
+            author: String::new(),
+            tags: vec!["demo".to_string(), "particles".to_string()],
+            entry: "__scene_harness.html".to_string(),
+            preview: None,
+            audio: false,
             audio_gain: None,
             scene_size: None,
-            media:          false,
-            properties:     HashMap::new(),
-            loop_video:     true,
-            fit:            VideoFit::Cover,
-            muted:          false,
-            layers:         vec![bg_layer, rain_layer, snow_layer],
-            groups:         vec![],
+            media: false,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            layers: vec![bg_layer, rain_layer, snow_layer],
+            groups: vec![],
             property_groups: vec![],
         };
 
@@ -1517,40 +1670,40 @@ void main() {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:            "clock".to_string(),
-            name:          "Clock".to_string(),
-            layer_type:    LayerType::Text,
-            src:           None,
-            visible:       true,
-            opacity:       1.0,
-            blend_mode:    BlendMode::Normal,
-            properties:    HashMap::new(),
-            loop_video:    false,
-            fit:           VideoFit::Cover,
-            muted:         false,
-            color:         None,
-            transform:     LayerTransform {
-                origin:   [0.5, 0.42],
-                scale:    [1.0, 1.0],
+            id: "clock".to_string(),
+            name: "Clock".to_string(),
+            layer_type: LayerType::Text,
+            src: None,
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: false,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: None,
+            transform: LayerTransform {
+                origin: [0.5, 0.42],
+                scale: [1.0, 1.0],
                 rotation: 0.0,
-                anchor:   [0.5, 0.5],
+                anchor: [0.5, 0.5],
             },
-            parallax:      0.0,
-            inputs:        HashMap::new(),
-            mask_id:       None,
-            sprite_sheet:  None,
-            text_config:   Some(TextConfig {
-                content:    "{time}".to_string(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: Some(TextConfig {
+                content: "{time}".to_string(),
                 font_family: "monospace".to_string(),
-                font_size:   120.0,
-                color:       "#ffffff".to_string(),
-                align:       TextAlign::Center,
-                dynamic:     true,
+                font_size: 120.0,
+                color: "#ffffff".to_string(),
+                align: TextAlign::Center,
+                dynamic: true,
             }),
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         };
         // Subtle drop shadow via a slightly offset, dimmer copy would need a separate
         // layer; keep it simple here.
@@ -1560,64 +1713,64 @@ void main() {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
-            id:            "date".to_string(),
-            name:          "Date".to_string(),
-            layer_type:    LayerType::Text,
-            src:           None,
-            visible:       true,
-            opacity:       0.7,
-            blend_mode:    BlendMode::Normal,
-            properties:    HashMap::new(),
-            loop_video:    false,
-            fit:           VideoFit::Cover,
-            muted:         false,
-            color:         None,
-            transform:     LayerTransform {
-                origin:   [0.5, 0.58],
-                scale:    [1.0, 1.0],
+            id: "date".to_string(),
+            name: "Date".to_string(),
+            layer_type: LayerType::Text,
+            src: None,
+            visible: true,
+            opacity: 0.7,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            loop_video: false,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: None,
+            transform: LayerTransform {
+                origin: [0.5, 0.58],
+                scale: [1.0, 1.0],
                 rotation: 0.0,
-                anchor:   [0.5, 0.5],
+                anchor: [0.5, 0.5],
             },
-            parallax:        0.0,
-            inputs:          HashMap::new(),
-            mask_id:         None,
-            sprite_sheet:    None,
-            text_config:     Some(TextConfig {
-                content:    "{weekday}, {date}".to_string(),
+            parallax: 0.0,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: Some(TextConfig {
+                content: "{weekday}, {date}".to_string(),
                 font_family: "sans-serif".to_string(),
-                font_size:   36.0,
-                color:       "#c8d8f0".to_string(),
-                align:       TextAlign::Center,
-                dynamic:     true,
+                font_size: 36.0,
+                color: "#c8d8f0".to_string(),
+                align: TextAlign::Center,
+                dynamic: true,
             }),
-            input_configs:   HashMap::new(),
-            vertex_src:      None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
             particle_config: None,
-            passes:          vec![],
+            passes: vec![],
         };
 
         // Purely cosmetic: make the clock layer's transform a bit different
         clock_layer.parallax = 0.05;
 
         let manifest = MuralManifest {
-            version:        "1".to_string(),
+            version: "1".to_string(),
             wallpaper_type: WallpaperType::Scene,
-            title:          "Text Demo".to_string(),
-            description:    "Live clock and date rendered via Canvas 2D text layers.".to_string(),
-            author:         String::new(),
-            tags:           vec!["demo".to_string(), "text".to_string(), "clock".to_string()],
-            entry:          "__scene_harness.html".to_string(),
-            preview:        None,
-            audio:          false,
+            title: "Text Demo".to_string(),
+            description: "Live clock and date rendered via Canvas 2D text layers.".to_string(),
+            author: String::new(),
+            tags: vec!["demo".to_string(), "text".to_string(), "clock".to_string()],
+            entry: "__scene_harness.html".to_string(),
+            preview: None,
+            audio: false,
             audio_gain: None,
             scene_size: None,
-            media:          false,
-            properties:     HashMap::new(),
-            loop_video:     true,
-            fit:            VideoFit::Cover,
-            muted:          false,
-            layers:         vec![bg_layer, clock_layer, date_layer],
-            groups:         vec![],
+            media: false,
+            properties: HashMap::new(),
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            layers: vec![bg_layer, clock_layer, date_layer],
+            groups: vec![],
             property_groups: vec![],
         };
 
@@ -1637,7 +1790,8 @@ void main() {
         let dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("mural/created/群樱守望4k");
-        let mural_json = std::fs::read_to_string(dir.join("mural.json")).expect("mural.json not found");
+        let mural_json =
+            std::fs::read_to_string(dir.join("mural.json")).expect("mural.json not found");
         let manifest: MuralManifest = serde_json::from_str(&mural_json).expect("parse mural.json");
         let html = generate_scene_harness(&manifest, &dir).expect("generate harness");
         std::fs::write(dir.join("__scene_harness.html"), &html).expect("write harness");
@@ -1653,7 +1807,8 @@ void main() {
         let dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("mural/created/群樱守望4k");
-        let mural_json = std::fs::read_to_string(dir.join("mural.json")).expect("mural.json not found");
+        let mural_json =
+            std::fs::read_to_string(dir.join("mural.json")).expect("mural.json not found");
         let manifest: MuralManifest = serde_json::from_str(&mural_json).expect("parse mural.json");
         let html = generate_preview_harness(&manifest, &dir).expect("generate preview harness");
         let out = dir.join("__preview.html");

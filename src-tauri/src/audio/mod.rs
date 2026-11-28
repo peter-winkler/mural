@@ -36,13 +36,25 @@ pub struct AudioLevels {
 
 impl Default for AudioLevels {
     fn default() -> Self {
-        Self { bass: 0.0, mid: 0.0, high: 0.0, amplitude: 0.0, bands: vec![0.0; mural_audio::N_BANDS] }
+        Self {
+            bass: 0.0,
+            mid: 0.0,
+            high: 0.0,
+            amplitude: 0.0,
+            bands: vec![0.0; mural_audio::N_BANDS],
+        }
     }
 }
 
 impl From<&mural_audio::Levels> for AudioLevels {
     fn from(l: &mural_audio::Levels) -> Self {
-        Self { bass: l.bass, mid: l.mid, high: l.high, amplitude: l.amplitude, bands: l.bands.to_vec() }
+        Self {
+            bass: l.bass,
+            mid: l.mid,
+            high: l.high,
+            amplitude: l.amplitude,
+            bands: l.bands.to_vec(),
+        }
     }
 }
 

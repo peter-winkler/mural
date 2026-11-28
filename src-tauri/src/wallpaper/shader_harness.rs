@@ -31,9 +31,15 @@ pub fn generate_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Resul
     // Both substitutions go inside JS double-quoted string literals, so newlines
     // and backslashes must be escaped or the generated JS has a SyntaxError.
     let html = HARNESS_TEMPLATE
-        .replace("{{UNIFORM_DECLARATIONS}}", &js_string_escape(&manifest.glsl_uniform_declarations()))
+        .replace(
+            "{{UNIFORM_DECLARATIONS}}",
+            &js_string_escape(&manifest.glsl_uniform_declarations()),
+        )
         .replace("{{SHADER_SOURCE}}", &js_string_escape(&shader_source))
-        .replace("{{PROPERTY_UNIFORM_MAP}}", &build_property_uniform_map(manifest))
+        .replace(
+            "{{PROPERTY_UNIFORM_MAP}}",
+            &build_property_uniform_map(manifest),
+        )
         .replace(
             "{{PROPERTY_VALUES_JSON}}",
             &serde_json::to_string(&manifest.default_property_values())
@@ -46,9 +52,9 @@ pub fn generate_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Resul
 /// Escape a string for safe embedding inside a JavaScript double-quoted string literal.
 fn js_string_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
-     .replace('"', "\\\"")
-     .replace('\r', "\\r")
-     .replace('\n', "\\n")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }
 
 /// Prepare a Mural shader wallpaper directory for playback via linux-wallpaperengine.
@@ -214,8 +220,14 @@ mod tests {
                 label: "Mode".to_string(),
                 default: "fast".to_string(),
                 options: vec![
-                    SelectOption { value: "fast".to_string(), label: "Fast".to_string() },
-                    SelectOption { value: "slow".to_string(), label: "Slow".to_string() },
+                    SelectOption {
+                        value: "fast".to_string(),
+                        label: "Fast".to_string(),
+                    },
+                    SelectOption {
+                        value: "slow".to_string(),
+                        label: "Slow".to_string(),
+                    },
                 ],
                 uniform: None,
             },
@@ -238,8 +250,17 @@ mod tests {
         assert!(html.contains(glsl), "shader source not inlined");
         assert!(html.contains("iTime"), "iTime uniform missing");
         assert!(html.contains("iResolution"), "iResolution uniform missing");
-        assert!(!html.contains("{{SHADER_SOURCE}}"), "placeholder not replaced");
-        assert!(!html.contains("{{PROPERTY_UNIFORM_MAP}}"), "placeholder not replaced");
-        assert!(!html.contains("{{PROPERTY_VALUES_JSON}}"), "placeholder not replaced");
+        assert!(
+            !html.contains("{{SHADER_SOURCE}}"),
+            "placeholder not replaced"
+        );
+        assert!(
+            !html.contains("{{PROPERTY_UNIFORM_MAP}}"),
+            "placeholder not replaced"
+        );
+        assert!(
+            !html.contains("{{PROPERTY_VALUES_JSON}}"),
+            "placeholder not replaced"
+        );
     }
 }

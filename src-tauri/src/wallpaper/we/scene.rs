@@ -5,22 +5,22 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
-use crate::wallpaper::manifest::{
-    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, MuralManifest,
-    TextAlign, TextConfig, VideoFit, WallpaperType,
-};
-use crate::wallpaper::pkg::PkgArchive;
 use super::helpers::{
     check_prop_visibility, copy_preview, create_conversion_dir, read_bytes_from_pkg_or_fs,
     read_text_from_pkg_or_fs, sanitize_layer_id, we_color_to_hex, we_visible, write_manifest,
 };
 use super::properties::convert_properties;
-use super::shader::{WeGlslContext, convert_we_glsl_ctx};
+use super::shader::{convert_we_glsl_ctx, WeGlslContext};
 use super::transform::we_transform_to_mural;
 use super::types::{
-    ConversionResult, WeEffect, WeEffectFile, WeObject, WeObjectType, WeProject, WeScene,
-    WeMaterialFile, classify_we_object,
+    classify_we_object, ConversionResult, WeEffect, WeEffectFile, WeMaterialFile, WeObject,
+    WeObjectType, WeProject, WeScene,
 };
+use crate::wallpaper::manifest::{
+    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, MuralManifest, TextAlign,
+    TextConfig, VideoFit, WallpaperType,
+};
+use crate::wallpaper::pkg::PkgArchive;
 
 pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
     let mut warnings = Vec::new();
@@ -48,7 +48,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         .with_context(|| format!("Failed to open scene.pkg in '{}'", we_dir.display()))?;
 
     // Parse scene.json from inside the archive
-    let scene_bytes = match pkg.read_file(&scene_file).context("Failed to read the scene from its pkg")? {
+    let scene_bytes = match pkg
+        .read_file(&scene_file)
+        .context("Failed to read the scene from its pkg")?
+    {
         Some(b) => b,
         None => pkg
             .read_file("scene.json")
@@ -61,10 +64,16 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
     // Determine canvas dimensions
     let (canvas_w, canvas_h) = {
-        let proj = scene.general.as_ref()
+        let proj = scene
+            .general
+            .as_ref()
             .and_then(|g| g.orthogonal_projection.as_ref())
-            .or_else(|| project.general.as_ref()
-                .and_then(|g| g.orthogonal_projection.as_ref()));
+            .or_else(|| {
+                project
+                    .general
+                    .as_ref()
+                    .and_then(|g| g.orthogonal_projection.as_ref())
+            });
         match proj {
             Some(p) if p.auto != Some(true) => (p.width, p.height),
             _ => (1920.0, 1080.0),
@@ -105,17 +114,27 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             // With a pixel size, the texture is stretched into a
                             // size×scale box (not fit to the canvas).
                             let sized = super::transform::we_sized_transform(
-                                &obj.origin, &obj.scale, &obj.angles, &obj.size,
-                                canvas_w, canvas_h,
-                            );
-                            let fit = if sized.is_some() { VideoFit::Stretch } else { VideoFit::Cover };
-                            let transform = sized.unwrap_or_else(|| we_transform_to_mural(
                                 &obj.origin,
                                 &obj.scale,
                                 &obj.angles,
+                                &obj.size,
                                 canvas_w,
                                 canvas_h,
-                            ));
+                            );
+                            let fit = if sized.is_some() {
+                                VideoFit::Stretch
+                            } else {
+                                VideoFit::Cover
+                            };
+                            let transform = sized.unwrap_or_else(|| {
+                                we_transform_to_mural(
+                                    &obj.origin,
+                                    &obj.scale,
+                                    &obj.angles,
+                                    canvas_w,
+                                    canvas_h,
+                                )
+                            });
                             let layer = LayerDef {
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
@@ -180,18 +199,20 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     .and_then(|n| n.to_str())
                                     .filter(|n| !n.is_empty() && *n != "effects")
                                     .unwrap_or_else(|| {
-                                        p.file_stem()
-                                            .and_then(|s| s.to_str())
-                                            .unwrap_or("effect")
+                                        p.file_stem().and_then(|s| s.to_str()).unwrap_or("effect")
                                     })
                             };
-                            let eff_name = effect.name.as_deref()
+                            let eff_name = effect
+                                .name
+                                .as_deref()
                                 .filter(|n| !n.is_empty())
                                 .unwrap_or(eff_fallback);
                             check_prop_visibility(&effect.visible, eff_name, &mut warnings);
-                            let eff_id_base = sanitize_layer_id(
-                                &format!("{}-{}", layer_id, sanitize_layer_id(eff_name))
-                            );
+                            let eff_id_base = sanitize_layer_id(&format!(
+                                "{}-{}",
+                                layer_id,
+                                sanitize_layer_id(eff_name)
+                            ));
                             let existing_ids: std::collections::HashSet<&str> =
                                 layers.iter().map(|l: &LayerDef| l.id.as_str()).collect();
                             let eff_id = if !existing_ids.contains(eff_id_base.as_str()) {
@@ -224,7 +245,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 // Pass 0 → LayerDef.src / inputs; passes[1..] → LayerDef.passes.
                                 let eff_layer = LayerDef {
                                     id: eff_id.clone(),
-                                    name: effect.name.as_deref()
+                                    name: effect
+                                        .name
+                                        .as_deref()
                                         .filter(|n| !n.is_empty())
                                         .map(|s| s.to_string())
                                         .unwrap_or_else(|| eff_name.to_string()),
@@ -232,7 +255,8 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     src: Some(first_pass.src.clone()),
                                     visible: true,
                                     opacity: 1.0,
-                                    blend_mode: effect_passes.last()
+                                    blend_mode: effect_passes
+                                        .last()
                                         .map(|p| p.blend_mode.clone())
                                         .unwrap_or(BlendMode::Normal),
                                     properties: first_pass.properties.clone(),
@@ -342,7 +366,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 }
             }
             WeObjectType::Unknown => {
-                warnings.push(format!("Object '{}': unrecognized object type, skipped", obj_name));
+                warnings.push(format!(
+                    "Object '{}': unrecognized object type, skipped",
+                    obj_name
+                ));
             }
         }
 
@@ -458,19 +485,27 @@ pub fn extract_image_layer(
         let tex_data = match read_bytes_from_pkg_or_fs(pkg, we_dir, texture_path)? {
             Some(d) => d,
             None => {
-                warnings.push(format!("Texture '{}': not found in pkg or filesystem — skipped", texture_path));
+                warnings.push(format!(
+                    "Texture '{}': not found in pkg or filesystem — skipped",
+                    texture_path
+                ));
                 return Ok(None);
             }
         };
         let p = Path::new(texture_path);
-        let name = if texture_path.ends_with(".tex") { p.file_stem() } else { p.file_name() };
+        let name = if texture_path.ends_with(".tex") {
+            p.file_stem()
+        } else {
+            p.file_name()
+        };
         let basename = format!(
             "{}-{}",
             layer_id,
             name.map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "texture".to_string())
         );
-        return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)? {
+        return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)?
+        {
             Some(out_path) => Ok(Some(
                 out_path
                     .file_name()
@@ -480,7 +515,6 @@ pub fn extract_image_layer(
             None => Ok(None),
         };
     }
-
 
     // Derive output filename
     let out_filename = format!(
@@ -494,7 +528,8 @@ pub fn extract_image_layer(
     let out_path = dest.join(&out_filename);
 
     // Try pkg first, then filesystem
-    let found = pkg.extract_file(texture_path, &out_path)
+    let found = pkg
+        .extract_file(texture_path, &out_path)
         .with_context(|| format!("Failed to extract '{}' from pkg", texture_path))?;
 
     if !found {
@@ -553,8 +588,16 @@ pub fn extract_effect_texture(
     // sampling tiles instead of smearing the clamped edge.
     let (clamp, nearest) = crate::wallpaper::tex::parse_tex_flags(&data).unwrap_or((true, false));
     let cfg = InputConfig {
-        wrap: if clamp { TextureWrap::ClampToEdge } else { TextureWrap::Repeat },
-        filter: if nearest { TextureFilter::Nearest } else { TextureFilter::Linear },
+        wrap: if clamp {
+            TextureWrap::ClampToEdge
+        } else {
+            TextureWrap::Repeat
+        },
+        filter: if nearest {
+            TextureFilter::Nearest
+        } else {
+            TextureFilter::Linear
+        },
     };
 
     match crate::wallpaper::tex::extract_tex(&data, dest, &basename, warnings) {
@@ -588,7 +631,9 @@ pub fn extract_shader_layer(
     prev_layer_id: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<LayerDef>> {
-    let display_name: std::borrow::Cow<str> = effect.name.as_deref()
+    let display_name: std::borrow::Cow<str> = effect
+        .name
+        .as_deref()
         .filter(|n| !n.is_empty())
         .map(std::borrow::Cow::Borrowed)
         .unwrap_or_else(|| {
@@ -624,7 +669,9 @@ pub fn extract_shader_layer(
     };
 
     // ── Step 2: Resolve the material path ─────────────────────────────────────
-    let material_path = match effect_json.passes.first()
+    let material_path = match effect_json
+        .passes
+        .first()
         .and_then(|p| p.material.as_deref())
     {
         Some(m) => m.to_string(),
@@ -660,7 +707,9 @@ pub fn extract_shader_layer(
     };
 
     // ── Step 4: Resolve the shader stem and GLSL file path ───────────────────
-    let shader_stem = match material_json.passes.first()
+    let shader_stem = match material_json
+        .passes
+        .first()
         .and_then(|p| p.shader.as_deref())
     {
         Some(s) => s.to_string(),
@@ -687,13 +736,14 @@ pub fn extract_shader_layer(
     let shader_src = String::from_utf8_lossy(&shader_bytes).into_owned();
 
     // ── Step 5: Resolve texture assignments for this effect pass ─────────────
-    let mat_textures: &[serde_json::Value] = material_json.passes.first()
+    let mat_textures: &[serde_json::Value] = material_json
+        .passes
+        .first()
         .map(|p| p.textures.as_slice())
         .unwrap_or(&[]);
     let scene_pass = effect.passes.as_ref().and_then(|ps| ps.first());
-    let scene_textures: &[serde_json::Value] = scene_pass
-        .map(|p| p.textures.as_slice())
-        .unwrap_or(&[]);
+    let scene_textures: &[serde_json::Value] =
+        scene_pass.map(|p| p.textures.as_slice()).unwrap_or(&[]);
 
     // Build assigned_slots: slot N is true when scene or material supplies a texture.
     let max_tex = mat_textures.len().max(scene_textures.len()).min(8);
@@ -714,9 +764,7 @@ pub fn extract_shader_layer(
 
     // ── Step 6: Convert WE GLSL conventions to Mural's ───────────────────────
     let glsl_ctx = WeGlslContext {
-        combo_overrides: scene_pass
-            .map(|p| p.combos.clone())
-            .unwrap_or_default(),
+        combo_overrides: scene_pass.map(|p| p.combos.clone()).unwrap_or_default(),
         const_shader_values: scene_pass
             .map(|p| p.const_shader_values.clone())
             .unwrap_or_default(),
@@ -739,7 +787,10 @@ pub fn extract_shader_layer(
         .with_context(|| format!("Failed to write shader '{}'", glsl_path.display()))?;
 
     for issue in &issues {
-        warnings.push(format!("Effect '{}' ({}): {}", display_name, frag_path, issue));
+        warnings.push(format!(
+            "Effect '{}' ({}): {}",
+            display_name, frag_path, issue
+        ));
     }
     if issues.is_empty() {
         warnings.push(format!(
@@ -749,21 +800,21 @@ pub fn extract_shader_layer(
     }
 
     // ── Step 6b: Read and convert vertex shader if present ────────────────────
-    let vertex_src = super::vertex::read_and_convert_vertex_shader(
-        pkg, &shader_stem, None, Some(_we_dir),
-    ).and_then(|vert_src| {
-        let vert_filename = format!("{}.vert", layer_id);
-        match std::fs::write(dest.join(&vert_filename), &vert_src) {
-            Ok(()) => Some(vert_filename),
-            Err(e) => {
-                warnings.push(format!(
-                    "Effect '{}': failed to write vertex shader: {}",
-                    display_name, e
-                ));
-                None
-            }
-        }
-    });
+    let vertex_src =
+        super::vertex::read_and_convert_vertex_shader(pkg, &shader_stem, None, Some(_we_dir))
+            .and_then(|vert_src| {
+                let vert_filename = format!("{}.vert", layer_id);
+                match std::fs::write(dest.join(&vert_filename), &vert_src) {
+                    Ok(()) => Some(vert_filename),
+                    Err(e) => {
+                        warnings.push(format!(
+                            "Effect '{}': failed to write vertex shader: {}",
+                            display_name, e
+                        ));
+                        None
+                    }
+                }
+            });
 
     // ── Step 7: Build iChannel inputs ─────────────────────────────────────────
     let mut inputs: HashMap<u8, String> = HashMap::new();
@@ -779,9 +830,9 @@ pub fn extract_shader_layer(
             val
         };
         if let Some(tex_ref) = val.as_str() {
-            if let Some((filename, cfg)) = extract_effect_texture(
-                pkg, dest, layer_id, ch as u8, tex_ref, warnings,
-            )? {
+            if let Some((filename, cfg)) =
+                extract_effect_texture(pkg, dest, layer_id, ch as u8, tex_ref, warnings)?
+            {
                 inputs.insert(ch as u8, filename);
                 input_configs.insert(ch as u8, cfg);
             }
@@ -790,7 +841,9 @@ pub fn extract_shader_layer(
 
     let layer = LayerDef {
         id: layer_id.to_string(),
-        name: effect.name.as_deref()
+        name: effect
+            .name
+            .as_deref()
             .filter(|n| !n.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| layer_id.to_string()),
@@ -943,13 +996,7 @@ pub fn convert_text_object(
         }
     }
 
-    let transform = we_transform_to_mural(
-        &obj.origin,
-        &obj.scale,
-        &obj.angles,
-        canvas_w,
-        canvas_h,
-    );
+    let transform = we_transform_to_mural(&obj.origin, &obj.scale, &obj.angles, canvas_w, canvas_h);
 
     Some(LayerDef {
         property_scripts: Default::default(),
@@ -1000,7 +1047,10 @@ mod tests {
         let texv = crate::wallpaper::tex::tests::build_texv(9, 1, 1, 0xFFFF_FFFF, 0, 0, &[200]);
         let pkg_bytes = crate::wallpaper::pkg::tests::build_pkg(&[
             ("models/tree.json", br#"{"material":"materials/tree.json"}"#),
-            ("materials/tree.json", br#"{"passes":[{"textures":["site.com_tree"]}]}"#),
+            (
+                "materials/tree.json",
+                br#"{"passes":[{"textures":["site.com_tree"]}]}"#,
+            ),
             ("materials/site.com_tree.tex", &texv),
         ]);
         let dir = std::env::temp_dir().join(format!("mural-dotted-tex-{}", std::process::id()));
@@ -1009,11 +1059,12 @@ mod tests {
         std::fs::write(&pkg_path, pkg_bytes).unwrap();
         let mut pkg = PkgArchive::open(&pkg_path).unwrap();
         let mut w = vec![];
-        let out = extract_image_layer(&mut pkg, &dir, &dir, "models/tree.json", "obj-1", &mut w).unwrap();
+        let out =
+            extract_image_layer(&mut pkg, &dir, &dir, "models/tree.json", "obj-1", &mut w).unwrap();
         assert_eq!(out.as_deref(), Some("obj-1-site.com_tree.png"), "{w:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
-    use super::super::types::{WeObject};
+    use super::super::types::WeObject;
     use crate::wallpaper::pkg::PkgArchive;
 
     fn make_text_obj(text_val: serde_json::Value) -> WeObject {
@@ -1046,9 +1097,16 @@ mod tests {
         }));
         let mut warnings = Vec::new();
         let layer = convert_text_object(
-            &obj, "obj-99", "Label", &obj.visible, obj.alpha.value,
-            1920.0, 1080.0, &mut warnings,
-        ).expect("should produce a layer");
+            &obj,
+            "obj-99",
+            "Label",
+            &obj.visible,
+            obj.alpha.value,
+            1920.0,
+            1080.0,
+            &mut warnings,
+        )
+        .expect("should produce a layer");
         assert_eq!(layer.layer_type, LayerType::Text);
         assert_eq!(layer.opacity, 0.9);
         assert!(layer.visible);
@@ -1067,9 +1125,16 @@ mod tests {
         let obj = make_text_obj(serde_json::json!({ "text": "Hi" }));
         let mut warnings = Vec::new();
         let layer = convert_text_object(
-            &obj, "obj-99", "Label", &obj.visible, None,
-            1920.0, 1080.0, &mut warnings,
-        ).unwrap();
+            &obj,
+            "obj-99",
+            "Label",
+            &obj.visible,
+            None,
+            1920.0,
+            1080.0,
+            &mut warnings,
+        )
+        .unwrap();
         let tc = layer.text_config.unwrap();
         assert_eq!(tc.font_family, "sans-serif");
         assert!((tc.font_size - 32.0).abs() < 1e-6);
@@ -1083,9 +1148,16 @@ mod tests {
         obj.visible = serde_json::json!({"user": "showLabel", "value": false});
         let mut warnings = Vec::new();
         let layer = convert_text_object(
-            &obj, "obj-99", "Label", &obj.visible, None,
-            1920.0, 1080.0, &mut warnings,
-        ).unwrap();
+            &obj,
+            "obj-99",
+            "Label",
+            &obj.visible,
+            None,
+            1920.0,
+            1080.0,
+            &mut warnings,
+        )
+        .unwrap();
         assert!(!layer.visible); // default state from "value": false
         assert!(warnings.iter().any(|w| w.contains("showLabel")));
     }

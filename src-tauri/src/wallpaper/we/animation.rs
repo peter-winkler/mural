@@ -46,7 +46,9 @@ pub fn parse_we_animation(v: &Value) -> Option<KeyframeTrack> {
 
     let mut channels = Vec::new();
     for i in 0.. {
-        let Some(keys) = anim.get(format!("c{i}")).and_then(Value::as_array) else { break };
+        let Some(keys) = anim.get(format!("c{i}")).and_then(Value::as_array) else {
+            break;
+        };
         let mut ch: Vec<Keyframe> = keys
             .iter()
             .filter_map(|k| {
@@ -67,7 +69,13 @@ pub fn parse_we_animation(v: &Value) -> Option<KeyframeTrack> {
     if channels.is_empty() {
         return None;
     }
-    Some(KeyframeTrack { fps, length, mode, wrap, channels })
+    Some(KeyframeTrack {
+        fps,
+        length,
+        mode,
+        wrap,
+        channels,
+    })
 }
 
 #[cfg(test)]
@@ -86,7 +94,10 @@ mod tests {
                  "back": {"enabled": true, "x": -1, "y": 0}, "front": {"enabled": true, "x": 1.5, "y": -0.25}}
             ]}, "value": 0.0});
         let t = parse_we_animation(&v).unwrap();
-        assert_eq!((t.fps, t.length, t.mode, t.wrap), (15.0, 225.0, TrackMode::Loop, true));
+        assert_eq!(
+            (t.fps, t.length, t.mode, t.wrap),
+            (15.0, 225.0, TrackMode::Loop, true)
+        );
         assert_eq!(t.channels.len(), 1);
         let k = &t.channels[0];
         assert_eq!((k[0].frame, k[0].value), (0.0, 0.0), "sorted by frame");
@@ -110,6 +121,9 @@ mod tests {
         assert!(parse_we_animation(&json!(0.5)).is_none());
         assert!(parse_we_animation(&json!({"user": "x", "value": 1})).is_none());
         assert!(parse_we_animation(&json!({"animation": {"options": {"fps": 0, "length": 5}, "c0": [{"frame": 0, "value": 1}]}})).is_none());
-        assert!(parse_we_animation(&json!({"animation": {"options": {"fps": 5, "length": 5}}})).is_none());
+        assert!(
+            parse_we_animation(&json!({"animation": {"options": {"fps": 5, "length": 5}}}))
+                .is_none()
+        );
     }
 }

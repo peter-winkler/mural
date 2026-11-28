@@ -51,10 +51,7 @@ impl SteamAuth {
     /// Get the workshop content directory
     #[allow(dead_code)]
     pub fn get_workshop_path(&self) -> Result<PathBuf> {
-        let steam_path = self
-            .steam_path
-            .as_ref()
-            .context("Steam is not installed")?;
+        let steam_path = self.steam_path.as_ref().context("Steam is not installed")?;
 
         let workshop_path = steam_path.join("steamapps/workshop/content/431960");
 

@@ -6,7 +6,8 @@ use crate::wallpaper::manifest::LayerTransform;
 /// JSON array `[x, y, z]`.  Returns `None` if the value is absent or unparseable.
 pub fn parse_we_vec3(v: &serde_json::Value) -> Option<[f64; 3]> {
     if let Some(s) = v.as_str() {
-        let parts: Vec<f64> = s.split_whitespace()
+        let parts: Vec<f64> = s
+            .split_whitespace()
             .filter_map(|p| p.parse().ok())
             .collect();
         if parts.len() >= 3 {
@@ -42,7 +43,7 @@ pub fn we_transform_to_mural(
 ) -> LayerTransform {
     let [ox, oy, _] = parse_we_vec3(origin).unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
     let [sx, sy, _] = parse_we_vec3(scale).unwrap_or([1.0, 1.0, 1.0]);
-    let [_, _, rz]  = parse_we_vec3(angles).unwrap_or([0.0, 0.0, 0.0]);
+    let [_, _, rz] = parse_we_vec3(angles).unwrap_or([0.0, 0.0, 0.0]);
 
     // Normalise pixel position to [0,1]; both systems are y-up.
     let nx = ox / canvas_w;
@@ -52,10 +53,10 @@ pub fn we_transform_to_mural(
     // Mural's rotation is in degrees and the harness applies it the same way
     // (a standard rotation matrix in y-up clip space).
     LayerTransform {
-        origin:   [nx, ny],
-        scale:    [sx.max(0.0001), sy.max(0.0001)],
+        origin: [nx, ny],
+        scale: [sx.max(0.0001), sy.max(0.0001)],
         rotation: rz.to_degrees(),
-        anchor:   [0.5, 0.5],
+        anchor: [0.5, 0.5],
     }
 }
 
@@ -63,7 +64,10 @@ pub fn we_transform_to_mural(
 pub fn parse_we_size(v: &serde_json::Value) -> Option<[f64; 2]> {
     let v = v.get("value").unwrap_or(v); // property-bound form
     let parts: Vec<f64> = match v {
-        serde_json::Value::String(s) => s.split_whitespace().filter_map(|p| p.parse().ok()).collect(),
+        serde_json::Value::String(s) => s
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect(),
         serde_json::Value::Array(a) => a.iter().filter_map(|x| x.as_f64()).collect(),
         _ => return None,
     };
@@ -104,7 +108,8 @@ mod tests {
             &serde_json::Value::Null,
             &serde_json::Value::Null,
             &serde_json::Value::Null,
-            1920.0, 1080.0,
+            1920.0,
+            1080.0,
         );
         assert!((t.origin[0] - 0.5).abs() < 1e-9);
         assert!((t.origin[1] - 0.5).abs() < 1e-9);
@@ -119,7 +124,8 @@ mod tests {
             &serde_json::json!("960.0 540.0 0.0"),
             &serde_json::Value::Null,
             &serde_json::Value::Null,
-            1920.0, 1080.0,
+            1920.0,
+            1080.0,
         );
         // nx = 960/1920 = 0.5, ny = 1 - 540/1080 = 0.5
         assert!((t.origin[0] - 0.5).abs() < 1e-9);
@@ -133,7 +139,8 @@ mod tests {
             &serde_json::json!("480.0 0.0 0.0"),
             &serde_json::Value::Null,
             &serde_json::Value::Null,
-            1920.0, 1080.0,
+            1920.0,
+            1080.0,
         );
         // nx = 480/1920 = 0.25, ny = 0/1080 = 0.0 (bottom of the Mural canvas)
         assert!((t.origin[0] - 0.25).abs() < 1e-9);
@@ -146,7 +153,8 @@ mod tests {
             &serde_json::Value::Null,
             &serde_json::Value::Null,
             &serde_json::json!("0.0 0.0 0.78539816"),
-            1920.0, 1080.0,
+            1920.0,
+            1080.0,
         );
         // WE Z angle is radians: π/4 → 45° (same direction)
         assert!((t.rotation - 45.0).abs() < 1e-6);
@@ -155,11 +163,27 @@ mod tests {
     #[test]
     fn sized_transform_scales_relative_to_canvas() {
         let v = |s: &str| serde_json::Value::String(s.into());
-        let t = we_sized_transform(&v("960 540 0"), &v("2 1 1"), &serde_json::Value::Null,
-            &v("4.0 4.0"), 1920.0, 1080.0).unwrap();
-        assert!((t.scale[0] - 8.0 / 1920.0).abs() < 1e-12 && (t.scale[1] - 4.0 / 1080.0).abs() < 1e-12);
-        let full = we_sized_transform(&v("960 540 0"), &v("1 1 1"), &serde_json::Value::Null,
-            &v("1920 1080"), 1920.0, 1080.0).unwrap();
+        let t = we_sized_transform(
+            &v("960 540 0"),
+            &v("2 1 1"),
+            &serde_json::Value::Null,
+            &v("4.0 4.0"),
+            1920.0,
+            1080.0,
+        )
+        .unwrap();
+        assert!(
+            (t.scale[0] - 8.0 / 1920.0).abs() < 1e-12 && (t.scale[1] - 4.0 / 1080.0).abs() < 1e-12
+        );
+        let full = we_sized_transform(
+            &v("960 540 0"),
+            &v("1 1 1"),
+            &serde_json::Value::Null,
+            &v("1920 1080"),
+            1920.0,
+            1080.0,
+        )
+        .unwrap();
         assert!((full.scale[0] - 1.0).abs() < 1e-12 && (full.scale[1] - 1.0).abs() < 1e-12);
         assert!(parse_we_size(&serde_json::Value::Null).is_none());
     }

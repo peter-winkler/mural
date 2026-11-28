@@ -110,7 +110,11 @@ fn extract_tex_as(
     let hdr = parse_texv_header(tex_data)?;
 
     if hdr.data_off > tex_data.len() {
-        bail!("TEXV data offset {} past EOF ({} bytes)", hdr.data_off, tex_data.len());
+        bail!(
+            "TEXV data offset {} past EOF ({} bytes)",
+            hdr.data_off,
+            tex_data.len()
+        );
     }
     let payload = &tex_data[hdr.data_off..];
     let data_len = (hdr.data_size as usize).min(payload.len());
@@ -119,9 +123,11 @@ fn extract_tex_as(
     // ── JPEG / PNG passthrough ────────────────────────────────────────────────
     if hdr.fif == FIF_JPEG {
         if stored.len() < 2 || stored[0] != 0xff || stored[1] != 0xd8 {
-            bail!("TEXV: FIF=JPEG but data magic is {:02x}{:02x}",
+            bail!(
+                "TEXV: FIF=JPEG but data magic is {:02x}{:02x}",
                 stored.first().copied().unwrap_or(0),
-                stored.get(1).copied().unwrap_or(0));
+                stored.get(1).copied().unwrap_or(0)
+            );
         }
         let out = dest_dir.join(format!("{}.jpg", basename));
         std::fs::write(&out, stored)
@@ -141,7 +147,8 @@ fn extract_tex_as(
 
     if hdr.fif != FIF_UNKNOWN {
         warnings.push(format!(
-            "Texture '{}': unsupported FIF={} — skipped", basename, hdr.fif
+            "Texture '{}': unsupported FIF={} — skipped",
+            basename, hdr.fif
         ));
         return Ok(None);
     }
@@ -260,11 +267,15 @@ fn extract_tex_as(
 
     // Crop the visible top-left region when the stored image was padded.
     let final_img = if sw != hdr.w || sh != hdr.h {
-        image::imageops::crop_imm(&decoded, 0, 0, hdr.w, hdr.h).to_image().into()
+        image::imageops::crop_imm(&decoded, 0, 0, hdr.w, hdr.h)
+            .to_image()
+            .into()
     } else {
         decoded
     };
-    final_img.save(&out).with_context(|| format!("Failed to save {}", out.display()))?;
+    final_img
+        .save(&out)
+        .with_context(|| format!("Failed to save {}", out.display()))?;
 
     Ok(Some(out))
 }
@@ -277,24 +288,41 @@ fn expand_dxt1_colours(c0_raw: u16, c1_raw: u16, opaque_mode: bool) -> [[u8; 3];
     let expand5 = |v: u8| -> u8 { (v << 3) | (v >> 2) };
     let expand6 = |v: u8| -> u8 { (v << 2) | (v >> 4) };
     let r0 = expand5(((c0_raw >> 11) & 0x1f) as u8);
-    let g0 = expand6(((c0_raw >>  5) & 0x3f) as u8);
-    let b0 = expand5((c0_raw         & 0x1f) as u8);
+    let g0 = expand6(((c0_raw >> 5) & 0x3f) as u8);
+    let b0 = expand5((c0_raw & 0x1f) as u8);
     let r1 = expand5(((c1_raw >> 11) & 0x1f) as u8);
-    let g1 = expand6(((c1_raw >>  5) & 0x3f) as u8);
-    let b1 = expand5((c1_raw         & 0x1f) as u8);
-    let lerp3 = |a: u8, b: u8, n: u32, d: u32| -> u8 {
-        ((a as u32 * (d - n) + b as u32 * n) / d) as u8
-    };
+    let g1 = expand6(((c1_raw >> 5) & 0x3f) as u8);
+    let b1 = expand5((c1_raw & 0x1f) as u8);
+    let lerp3 =
+        |a: u8, b: u8, n: u32, d: u32| -> u8 { ((a as u32 * (d - n) + b as u32 * n) / d) as u8 };
     if opaque_mode || c0_raw > c1_raw {
         // 4-colour mode: c0, c1, 1/3 mix, 2/3 mix — all opaque
-        [[r0,g0,b0], [r1,g1,b1],
-         [lerp3(r0,r1,1,3), lerp3(g0,g1,1,3), lerp3(b0,b1,1,3)],
-         [lerp3(r0,r1,2,3), lerp3(g0,g1,2,3), lerp3(b0,b1,2,3)]]
+        [
+            [r0, g0, b0],
+            [r1, g1, b1],
+            [
+                lerp3(r0, r1, 1, 3),
+                lerp3(g0, g1, 1, 3),
+                lerp3(b0, b1, 1, 3),
+            ],
+            [
+                lerp3(r0, r1, 2, 3),
+                lerp3(g0, g1, 2, 3),
+                lerp3(b0, b1, 2, 3),
+            ],
+        ]
     } else {
         // 3-colour mode: c0, c1, 50% mix, transparent
-        [[r0,g0,b0], [r1,g1,b1],
-         [lerp3(r0,r1,1,2), lerp3(g0,g1,1,2), lerp3(b0,b1,1,2)],
-         [0, 0, 0]]
+        [
+            [r0, g0, b0],
+            [r1, g1, b1],
+            [
+                lerp3(r0, r1, 1, 2),
+                lerp3(g0, g1, 1, 2),
+                lerp3(b0, b1, 1, 2),
+            ],
+            [0, 0, 0],
+        ]
     }
 }
 
@@ -320,7 +348,7 @@ fn decode_dxt3_alpha(block: &[u8]) -> [u8; 16] {
     let mut alphas = [0u8; 16];
     for i in 0..8 {
         let byte = block[i];
-        alphas[i * 2]     = ((byte & 0x0f) << 4) | (byte & 0x0f); // expand 4→8 bit
+        alphas[i * 2] = ((byte & 0x0f) << 4) | (byte & 0x0f); // expand 4→8 bit
         alphas[i * 2 + 1] = (byte & 0xf0) | (byte >> 4);
     }
     alphas
@@ -337,20 +365,30 @@ fn decode_dxt5_alpha(block: &[u8]) -> [u8; 16] {
         | ((block[5] as u64) << 24)
         | ((block[6] as u64) << 32)
         | ((block[7] as u64) << 40);
-    let lerp7 = |a: u8, b: u8, n: u64| -> u8 {
-        ((a as u64 * (7 - n) + b as u64 * n) / 7) as u8
-    };
-    let lerp5 = |a: u8, b: u8, n: u64| -> u8 {
-        ((a as u64 * (5 - n) + b as u64 * n) / 5) as u8
-    };
+    let lerp7 = |a: u8, b: u8, n: u64| -> u8 { ((a as u64 * (7 - n) + b as u64 * n) / 7) as u8 };
+    let lerp5 = |a: u8, b: u8, n: u64| -> u8 { ((a as u64 * (5 - n) + b as u64 * n) / 5) as u8 };
     let table: [u8; 8] = if a0 > a1 {
-        [a0, a1,
-         lerp7(a0, a1, 1), lerp7(a0, a1, 2), lerp7(a0, a1, 3),
-         lerp7(a0, a1, 4), lerp7(a0, a1, 5), lerp7(a0, a1, 6)]
+        [
+            a0,
+            a1,
+            lerp7(a0, a1, 1),
+            lerp7(a0, a1, 2),
+            lerp7(a0, a1, 3),
+            lerp7(a0, a1, 4),
+            lerp7(a0, a1, 5),
+            lerp7(a0, a1, 6),
+        ]
     } else {
-        [a0, a1,
-         lerp5(a0, a1, 1), lerp5(a0, a1, 2), lerp5(a0, a1, 3),
-         lerp5(a0, a1, 4), 0, 255]
+        [
+            a0,
+            a1,
+            lerp5(a0, a1, 1),
+            lerp5(a0, a1, 2),
+            lerp5(a0, a1, 3),
+            lerp5(a0, a1, 4),
+            0,
+            255,
+        ]
     };
     let mut alphas = [0u8; 16];
     for i in 0..16 {
@@ -378,7 +416,7 @@ fn decompress_dxt1(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
                     let dy = by * 4 + py;
                     if dx < w as usize && dy < h as usize {
                         let o = (dy * w as usize + dx) * 4;
-                        out[o..o+4].copy_from_slice(&pixels[py * 4 + px]);
+                        out[o..o + 4].copy_from_slice(&pixels[py * 4 + px]);
                     }
                 }
             }
@@ -413,7 +451,7 @@ fn decompress_dxt3(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
                     let dy = by * 4 + py;
                     if dx < w as usize && dy < h as usize {
                         let o = (dy * w as usize + dx) * 4;
-                        out[o..o+4].copy_from_slice(&[r, g, b, alphas[i]]);
+                        out[o..o + 4].copy_from_slice(&[r, g, b, alphas[i]]);
                     }
                 }
             }
@@ -447,7 +485,7 @@ fn decompress_dxt5(w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
                     let dy = by * 4 + py;
                     if dx < w as usize && dy < h as usize {
                         let o = (dy * w as usize + dx) * 4;
-                        out[o..o+4].copy_from_slice(&[r, g, b, alphas[i]]);
+                        out[o..o + 4].copy_from_slice(&[r, g, b, alphas[i]]);
                     }
                 }
             }
@@ -472,13 +510,13 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
     if !texi.starts_with("TEXI") {
         bail!("TEXV missing TEXI section (got {:?})", texi);
     }
-    let format  = read_u32le(data, &mut pos)?; // TextureFormat
-    let flags   = read_u32le(data, &mut pos)?;
-    let _rw     = read_u32le(data, &mut pos)?;
-    let _rh     = read_u32le(data, &mut pos)?;
-    let w       = read_u32le(data, &mut pos)?;
-    let h       = read_u32le(data, &mut pos)?;
-    let _bgcol  = read_u32le(data, &mut pos)?;
+    let format = read_u32le(data, &mut pos)?; // TextureFormat
+    let flags = read_u32le(data, &mut pos)?;
+    let _rw = read_u32le(data, &mut pos)?;
+    let _rh = read_u32le(data, &mut pos)?;
+    let w = read_u32le(data, &mut pos)?;
+    let h = read_u32le(data, &mut pos)?;
+    let _bgcol = read_u32le(data, &mut pos)?;
 
     // TEXB section
     let texb = read_ntstr(data, &mut pos).context("TEXV: reading TEXB")?;
@@ -499,31 +537,44 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
     }
 
     // First image, first mipmap
-    let _mip_count   = read_u32le(data, &mut pos)?;
-    let mip_w        = read_u32le(data, &mut pos)?;
-    let mip_h        = read_u32le(data, &mut pos)?;
+    let _mip_count = read_u32le(data, &mut pos)?;
+    let mip_w = read_u32le(data, &mut pos)?;
+    let mip_h = read_u32le(data, &mut pos)?;
 
     let compression;
     let uncompressed;
     let data_size;
 
-    if texb.starts_with("TEXB0003") || texb.starts_with("TEXB0004") || texb.starts_with("TEXB0002") {
-        compression  = read_u32le(data, &mut pos)?;
+    if texb.starts_with("TEXB0003") || texb.starts_with("TEXB0004") || texb.starts_with("TEXB0002")
+    {
+        compression = read_u32le(data, &mut pos)?;
         uncompressed = read_u32le(data, &mut pos)?;
-        data_size    = read_u32le(data, &mut pos)?;
+        data_size = read_u32le(data, &mut pos)?;
     } else {
         // TEXB0001: no compression/size fields, data follows immediately
-        compression  = 0;
+        compression = 0;
         uncompressed = 0;
-        data_size    = (data.len() - pos) as u32;
+        data_size = (data.len() - pos) as u32;
     }
 
-    Ok(TexvHeader { format, flags, fif, w, h, mip_w, mip_h, compression, uncompressed, data_size, data_off: pos })
+    Ok(TexvHeader {
+        format,
+        flags,
+        fif,
+        w,
+        h,
+        mip_w,
+        mip_h,
+        compression,
+        uncompressed,
+        data_size,
+        data_off: pos,
+    })
 }
 
 /// WE `TextureFlags` bits relevant to sampler state.
 const TEX_FLAG_NO_INTERPOLATION: u32 = 1; // nearest-neighbour filtering
-const TEX_FLAG_CLAMP_UVS: u32 = 2;        // clamp instead of repeat
+const TEX_FLAG_CLAMP_UVS: u32 = 2; // clamp instead of repeat
 
 /// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
 /// non-TEXV blobs (raw PNG/JPEG passthrough) that carry no flags. Used by the
@@ -544,8 +595,7 @@ fn read_ntstr(data: &[u8], pos: &mut usize) -> Result<String> {
         .position(|&b| b == 0)
         .map(|i| start + i)
         .ok_or_else(|| anyhow::anyhow!("Unterminated string at offset {}", start))?;
-    let s = std::str::from_utf8(&data[start..end])
-        .context("Non-UTF-8 string in TEXV header")?;
+    let s = std::str::from_utf8(&data[start..end]).context("Non-UTF-8 string in TEXV header")?;
     *pos = end + 1;
     Ok(s.to_string())
 }
@@ -578,15 +628,16 @@ pub(crate) mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"TEXV0005\0");
         buf.extend_from_slice(b"TEXI0001\0");
-        for v in [fmt, 0u32, w, h, w, h, 0u32] { // format, flags, rw, rh, w, h, bgcolor
+        for v in [fmt, 0u32, w, h, w, h, 0u32] {
+            // format, flags, rw, rh, w, h, bgcolor
             buf.extend_from_slice(&v.to_le_bytes());
         }
         buf.extend_from_slice(b"TEXB0003\0");
         buf.extend_from_slice(&1u32.to_le_bytes()); // imageCount
-        buf.extend_from_slice(&fif.to_le_bytes());  // freeImageFormat
+        buf.extend_from_slice(&fif.to_le_bytes()); // freeImageFormat
         buf.extend_from_slice(&1u32.to_le_bytes()); // mipmapCount
-        buf.extend_from_slice(&w.to_le_bytes());    // mip_w
-        buf.extend_from_slice(&h.to_le_bytes());    // mip_h
+        buf.extend_from_slice(&w.to_le_bytes()); // mip_w
+        buf.extend_from_slice(&h.to_le_bytes()); // mip_h
         buf.extend_from_slice(&compression.to_le_bytes());
         buf.extend_from_slice(&uncompressed.to_le_bytes());
         buf.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // data_size
@@ -609,12 +660,16 @@ pub(crate) mod tests {
     #[test]
     fn test_extract_argb8888_raw() {
         // 2×1 pixels: B=0xff,G=0,R=0,A=0xff (blue pixel) and B=0,G=0xff,R=0,A=0xff (green)
-        let pixels: Vec<u8> = vec![0xff, 0x00, 0x00, 0xff,  // BGRA blue
-                                    0x00, 0xff, 0x00, 0xff]; // BGRA green
+        let pixels: Vec<u8> = vec![
+            0xff, 0x00, 0x00, 0xff, // BGRA blue
+            0x00, 0xff, 0x00, 0xff,
+        ]; // BGRA green
         let data = build_texv(FMT_ARGB8888, 2, 1, FIF_UNKNOWN, 0, 0, &pixels);
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&data, &dir, "test_argb", &mut w).unwrap().unwrap();
+        let out = extract_tex(&data, &dir, "test_argb", &mut w)
+            .unwrap()
+            .unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         // Load back and verify channel swap BGRA→RGBA
         let img = image::open(&out).unwrap().into_rgba8();
@@ -628,7 +683,9 @@ pub(crate) mod tests {
         let data = build_texv(FMT_R8, 4, 1, FIF_UNKNOWN, 0, 0, &pixels);
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&data, &dir, "test_r8", &mut w).unwrap().unwrap();
+        let out = extract_tex(&data, &dir, "test_r8", &mut w)
+            .unwrap()
+            .unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         assert_eq!(out.extension().unwrap(), "png");
     }
@@ -638,16 +695,25 @@ pub(crate) mod tests {
         // TEXV0005/TEXB0004 as Wallpaper Engine writes it: R8 2x1, raw.
         let mut buf = Vec::new();
         buf.extend_from_slice(b"TEXV0005\0TEXI0001\0");
-        for v in [FMT_R8, 0, 2, 1, 2, 1, 0] { buf.extend_from_slice(&u32::to_le_bytes(v)); }
+        for v in [FMT_R8, 0, 2, 1, 2, 1, 0] {
+            buf.extend_from_slice(&u32::to_le_bytes(v));
+        }
         buf.extend_from_slice(b"TEXB0004\0");
         // image count, FIF, is-mp4 flag, mip count, w, h, compression, uncompressed, size
-        for v in [1, FIF_UNKNOWN, 0, 1, 2, 1, 0, 0, 2] { buf.extend_from_slice(&u32::to_le_bytes(v)); }
+        for v in [1, FIF_UNKNOWN, 0, 1, 2, 1, 0, 0, 2] {
+            buf.extend_from_slice(&u32::to_le_bytes(v));
+        }
         buf.extend_from_slice(&[10, 20]);
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&buf, &dir, "test_texb4", &mut w).unwrap().unwrap();
+        let out = extract_tex(&buf, &dir, "test_texb4", &mut w)
+            .unwrap()
+            .unwrap();
         let im = image::open(&out).unwrap().to_luma8();
-        assert_eq!((im.width(), im.height(), im.get_pixel(1, 0).0[0]), (2, 1, 20));
+        assert_eq!(
+            (im.width(), im.height(), im.get_pixel(1, 0).0[0]),
+            (2, 1, 20)
+        );
     }
 
     #[test]
@@ -656,17 +722,29 @@ pub(crate) mod tests {
         let mut w = vec![];
         // RG88 as colour: luminance + alpha (WE `rrrg`).
         let data = build_texv(FMT_RG88, 2, 1, FIF_UNKNOWN, 0, 0, &[200, 50, 10, 255]);
-        let out = extract_color_tex(&data, &dir, "test_rg88_color", &mut w).unwrap().unwrap();
+        let out = extract_color_tex(&data, &dir, "test_rg88_color", &mut w)
+            .unwrap()
+            .unwrap();
         let im = image::open(&out).unwrap().to_rgba8();
         assert_eq!(im.get_pixel(0, 0).0, [200, 200, 200, 50]);
         assert_eq!(im.get_pixel(1, 0).0, [10, 10, 10, 255]);
         // ...but raw (an effect mask) keeps R and G.
-        let out = extract_tex(&data, &dir, "test_rg88_raw", &mut w).unwrap().unwrap();
-        assert_eq!(image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0, [200, 50, 0, 255]);
+        let out = extract_tex(&data, &dir, "test_rg88_raw", &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0,
+            [200, 50, 0, 255]
+        );
         // R8 as colour: alpha mask over white (WE `1,1,1,r`).
         let data = build_texv(FMT_R8, 1, 1, FIF_UNKNOWN, 0, 0, &[77]);
-        let out = extract_color_tex(&data, &dir, "test_r8_color", &mut w).unwrap().unwrap();
-        assert_eq!(image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 77]);
+        let out = extract_color_tex(&data, &dir, "test_r8_color", &mut w)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            image::open(&out).unwrap().to_rgba8().get_pixel(0, 0).0,
+            [255, 255, 255, 77]
+        );
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
     }
 
@@ -676,7 +754,9 @@ pub(crate) mod tests {
         let data = build_texv(FMT_ARGB8888, 4, 4, FIF_JPEG, 0, 0, &jpeg_stub);
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&data, &dir, "test_jpeg", &mut w).unwrap().unwrap();
+        let out = extract_tex(&data, &dir, "test_jpeg", &mut w)
+            .unwrap()
+            .unwrap();
         assert!(w.is_empty());
         assert_eq!(out.extension().unwrap(), "jpg");
         assert_eq!(std::fs::read(&out).unwrap(), jpeg_stub);
@@ -688,7 +768,9 @@ pub(crate) mod tests {
         let data = build_texv(FMT_ARGB8888, 4, 4, FIF_PNG, 0, 0, &png_stub);
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&data, &dir, "test_png_pt", &mut w).unwrap().unwrap();
+        let out = extract_tex(&data, &dir, "test_png_pt", &mut w)
+            .unwrap()
+            .unwrap();
         assert!(w.is_empty());
         assert_eq!(out.extension().unwrap(), "png");
         assert_eq!(std::fs::read(&out).unwrap(), png_stub);
@@ -703,10 +785,20 @@ pub(crate) mod tests {
         ];
         let uncompressed = pixels.len() as u32;
         let compressed = lz4_flex::compress(&pixels);
-        let data = build_texv(FMT_ARGB8888, 2, 1, FIF_UNKNOWN, 1, uncompressed, &compressed);
+        let data = build_texv(
+            FMT_ARGB8888,
+            2,
+            1,
+            FIF_UNKNOWN,
+            1,
+            uncompressed,
+            &compressed,
+        );
         let dir = std::env::temp_dir();
         let mut w = vec![];
-        let out = extract_tex(&data, &dir, "test_argb_lz4", &mut w).unwrap().unwrap();
+        let out = extract_tex(&data, &dir, "test_argb_lz4", &mut w)
+            .unwrap()
+            .unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         let img = image::open(&out).unwrap().into_rgba8();
         assert_eq!(img.get_pixel(0, 0).0, [0x00, 0x00, 0xff, 0xff]); // blue → RGBA
@@ -737,13 +829,21 @@ pub(crate) mod tests {
         let pkg_path = std::path::Path::new(
             "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3417620731/scene.pkg",
         );
-        if !pkg_path.exists() { return; }
+        if !pkg_path.exists() {
+            return;
+        }
         let mut pkg = PkgArchive::open(pkg_path).unwrap();
 
         let dir = std::env::temp_dir();
         for (tex_name, stem) in [
-            ("materials/masks/waterripple_mask_82db17cc.tex", "test_mask_r8"),
-            ("materials/effects/waterripplenormal.tex", "test_normal_argb"),
+            (
+                "materials/masks/waterripple_mask_82db17cc.tex",
+                "test_mask_r8",
+            ),
+            (
+                "materials/effects/waterripplenormal.tex",
+                "test_normal_argb",
+            ),
         ] {
             let tex_data = pkg.read_file(tex_name).unwrap().expect("not found");
             let mut w = vec![];

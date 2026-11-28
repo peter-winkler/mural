@@ -7,11 +7,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::blend::object_blend_mode_to_mural;
+use super::shader::{convert_we_glsl_ctx, extract_default_texture_assets, WeGlslContext};
+use super::types::{WeEffect, WeEffectFile, WeMaterialFile};
 use crate::wallpaper::manifest::{BlendMode, ShaderPass};
 use crate::wallpaper::pkg::PkgArchive;
-use super::blend::object_blend_mode_to_mural;
-use super::shader::{WeGlslContext, convert_we_glsl_ctx, extract_default_texture_assets};
-use super::types::{WeEffect, WeEffectFile, WeMaterialFile};
 
 /// Extract a multi-pass WE effect as a sequence of `ShaderPass` entries.
 ///
@@ -31,7 +31,9 @@ pub fn extract_effect_pipeline(
     object_blend_mode: Option<u32>,
     warnings: &mut Vec<String>,
 ) -> Vec<ShaderPass> {
-    let display_name = effect.name.as_deref()
+    let display_name = effect
+        .name
+        .as_deref()
         .filter(|n| !n.is_empty())
         .unwrap_or(effect_file);
 
@@ -127,23 +129,28 @@ pub fn extract_effect_pipeline(
         let scene_textures = scene_pass.map(|p| p.textures.as_slice()).unwrap_or(&[]);
 
         let max_tex = mat_textures.len().max(scene_textures.len()).min(8);
-        let assigned_slots: Vec<bool> = (0..max_tex).map(|i| {
-            let sv = scene_textures.get(i).unwrap_or(&serde_json::Value::Null);
-            let mv = mat_textures.get(i).unwrap_or(&serde_json::Value::Null);
-            !sv.is_null() || !mv.is_null()
-        }).collect();
+        let assigned_slots: Vec<bool> = (0..max_tex)
+            .map(|i| {
+                let sv = scene_textures.get(i).unwrap_or(&serde_json::Value::Null);
+                let mv = mat_textures.get(i).unwrap_or(&serde_json::Value::Null);
+                !sv.is_null() || !mv.is_null()
+            })
+            .collect();
 
         let assigned_slots_copy = assigned_slots.clone();
         let glsl_ctx = WeGlslContext {
             combo_overrides: scene_pass.map(|p| p.combos.clone()).unwrap_or_default(),
-            const_shader_values: scene_pass.map(|p| p.const_shader_values.clone()).unwrap_or_default(),
+            const_shader_values: scene_pass
+                .map(|p| p.const_shader_values.clone())
+                .unwrap_or_default(),
             assigned_slots,
             base_dir: Some(we_dir.to_path_buf()),
             vertex_src,
         };
 
         let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
-        let mut property_scripts = super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
+        let mut property_scripts =
+            super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
         property_scripts.retain(|k, _| extracted_props.contains_key(k));
         let property_animations =
             super::shader::animated_material_uniforms(&shader_src, &glsl_ctx, &extracted_props);
@@ -181,7 +188,8 @@ pub fn extract_effect_pipeline(
         // - Pass 0: iChannel0 = prev_layer_id (the image/layer being processed)
         // - Pass 1..N: iChannel0 is NOT set — harness auto-wires to previous pass FBO
         let mut inputs: HashMap<u8, String> = HashMap::new();
-        let mut input_configs: HashMap<u8, crate::wallpaper::manifest::InputConfig> = HashMap::new();
+        let mut input_configs: HashMap<u8, crate::wallpaper::manifest::InputConfig> =
+            HashMap::new();
         if pass_idx == 0 {
             inputs.insert(0u8, prev_layer_id.to_string());
         }
@@ -195,7 +203,9 @@ pub fn extract_effect_pipeline(
         // Additional channels (1-3) with real texture assets
         let max_ch = mat_textures.len().max(scene_textures.len()).min(4);
         for ch in 1..max_ch {
-            if inputs.contains_key(&(ch as u8)) { continue; }
+            if inputs.contains_key(&(ch as u8)) {
+                continue;
+            }
             let val = scene_textures.get(ch).unwrap_or(&serde_json::Value::Null);
             let val = if val.is_null() {
                 mat_textures.get(ch).unwrap_or(&serde_json::Value::Null)
@@ -215,7 +225,9 @@ pub fn extract_effect_pipeline(
         // Fill unassigned slots that have "default":"ASSET_PATH" annotations.
         let default_assets = extract_default_texture_assets(&shader_src, &assigned_slots_copy);
         for (slot, asset_path) in &default_assets {
-            if inputs.contains_key(slot) { continue; }
+            if inputs.contains_key(slot) {
+                continue;
+            }
             if let Ok(Some((filename, cfg))) = super::scene::extract_effect_texture(
                 pkg, dest, &pass_id, *slot, asset_path, warnings,
             ) {
@@ -226,7 +238,9 @@ pub fn extract_effect_pipeline(
 
         // Blend mode: only the final pass gets the effect's blend mode
         let blend = if pass_idx + 1 == num_passes {
-            object_blend_mode.map(object_blend_mode_to_mural).unwrap_or(BlendMode::Normal)
+            object_blend_mode
+                .map(object_blend_mode_to_mural)
+                .unwrap_or(BlendMode::Normal)
         } else {
             BlendMode::Normal
         };

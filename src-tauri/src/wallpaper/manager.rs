@@ -1305,8 +1305,14 @@ pub(crate) const LWE_CEF_CANDIDATES: &[&str] = &[
 fn is_workshop_web_project(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join("project.json"))
         .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')).ok())
-        .and_then(|v| v.get("type")?.as_str().map(|t| t.eq_ignore_ascii_case("web")))
+        .and_then(|s| {
+            serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')).ok()
+        })
+        .and_then(|v| {
+            v.get("type")?
+                .as_str()
+                .map(|t| t.eq_ignore_ascii_case("web"))
+        })
         .unwrap_or(false)
 }
 

@@ -17,9 +17,7 @@ pub async fn start_audio_capture(
         .audio_manager
         .start(device_name.clone())
         .map_err(|e| e.to_string())?;
-    state
-        .wallpaper_manager
-        .set_capture_audio(true, device_name);
+    state.wallpaper_manager.set_capture_audio(true, device_name);
     Ok(())
 }
 

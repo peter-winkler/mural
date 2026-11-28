@@ -154,7 +154,9 @@ async fn serve(stream: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
     let mut file = tokio::fs::File::open(&path).await?;
 
     if let Some((start, end_opt)) = range {
-        let end = end_opt.unwrap_or(file_size.saturating_sub(1)).min(file_size.saturating_sub(1));
+        let end = end_opt
+            .unwrap_or(file_size.saturating_sub(1))
+            .min(file_size.saturating_sub(1));
         if start > end {
             write_status(stream, 416).await?;
             return Ok(());
@@ -201,7 +203,9 @@ async fn pipe_bytes(
     while remaining > 0 {
         let to_read = (remaining as usize).min(buf.len());
         let n = file.read(&mut buf[..to_read]).await?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         stream.write_all(&buf[..n]).await?;
         remaining -= n as u64;
     }
@@ -215,7 +219,9 @@ async fn write_status(stream: &mut tokio::net::TcpStream, code: u16) -> anyhow::
         416 => "416 Range Not Satisfiable",
         _ => "400 Bad Request",
     };
-    stream.write_all(format!("HTTP/1.1 {msg}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
+    stream
+        .write_all(format!("HTTP/1.1 {msg}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+        .await?;
     Ok(())
 }
 
@@ -225,29 +231,34 @@ fn is_allowed(path: &Path) -> bool {
 }
 
 fn mime_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
         // Video
-        Some("mp4")  => "video/mp4",
+        Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
-        Some("mkv")  => "video/x-matroska",
-        Some("mov")  => "video/quicktime",
-        Some("avi")  => "video/x-msvideo",
-        Some("ogv")  => "video/ogg",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
+        Some("avi") => "video/x-msvideo",
+        Some("ogv") => "video/ogg",
         // Web
         Some("html") | Some("htm") => "text/html; charset=utf-8",
-        Some("js") | Some("mjs")   => "text/javascript",
-        Some("css")                => "text/css",
-        Some("json")               => "application/json",
-        Some("wasm")               => "application/wasm",
-        Some("svg")                => "image/svg+xml",
-        Some("png")                => "image/png",
+        Some("js") | Some("mjs") => "text/javascript",
+        Some("css") => "text/css",
+        Some("json") => "application/json",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif")                => "image/gif",
-        Some("webp")               => "image/webp",
-        Some("woff")               => "font/woff",
-        Some("woff2")              => "font/woff2",
-        Some("ttf")                => "font/ttf",
-        _                          => "application/octet-stream",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("woff") => "font/woff",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        _ => "application/octet-stream",
     }
 }
 
@@ -262,28 +273,28 @@ fn inject_mural_bridge(html: &str) -> String {
     let bridge = concat!(
         "<script>",
         "(function(){",
-          "var p={};",
-          "new URLSearchParams(location.search).forEach(function(v,k){",
-            "var n=parseFloat(v);",
-            "p[k]={value:isNaN(n)?(v==='true'?true:v==='false'?false:v):n};",
-          "});",
-          "function a(){",
-            "if(Object.keys(p).length",
-              "&&window.wallpaperPropertyListener",
-              "&&window.wallpaperPropertyListener.applyUserProperties)",
-              "window.wallpaperPropertyListener.applyUserProperties(p);",
-          "}",
-          "if(document.readyState==='loading')",
-            "{document.addEventListener('DOMContentLoaded',a);}",
-          "else{a();}",
-          "window.addEventListener('message',function(e){",
-            "var d=e.data;",
-            "if(d&&d.type==='mural:params'",
-              "&&window.wallpaperPropertyListener",
-              "&&window.wallpaperPropertyListener.applyUserProperties)",
-              "window.wallpaperPropertyListener.applyUserProperties(d.params);",
-          "});",
-          "window.mural={params:p};",
+        "var p={};",
+        "new URLSearchParams(location.search).forEach(function(v,k){",
+        "var n=parseFloat(v);",
+        "p[k]={value:isNaN(n)?(v==='true'?true:v==='false'?false:v):n};",
+        "});",
+        "function a(){",
+        "if(Object.keys(p).length",
+        "&&window.wallpaperPropertyListener",
+        "&&window.wallpaperPropertyListener.applyUserProperties)",
+        "window.wallpaperPropertyListener.applyUserProperties(p);",
+        "}",
+        "if(document.readyState==='loading')",
+        "{document.addEventListener('DOMContentLoaded',a);}",
+        "else{a();}",
+        "window.addEventListener('message',function(e){",
+        "var d=e.data;",
+        "if(d&&d.type==='mural:params'",
+        "&&window.wallpaperPropertyListener",
+        "&&window.wallpaperPropertyListener.applyUserProperties)",
+        "window.wallpaperPropertyListener.applyUserProperties(d.params);",
+        "});",
+        "window.mural={params:p};",
         "})();",
         "</script>",
     );

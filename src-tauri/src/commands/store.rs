@@ -13,8 +13,7 @@ use std::path::PathBuf;
 const DEFAULT_STORE_URL: &str = "https://mural-store.workers.dev";
 
 fn store_base_url() -> String {
-    std::env::var("MURAL_STORE_URL")
-        .unwrap_or_else(|_| DEFAULT_STORE_URL.to_string())
+    std::env::var("MURAL_STORE_URL").unwrap_or_else(|_| DEFAULT_STORE_URL.to_string())
 }
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -80,9 +79,7 @@ fn store_install_dir() -> Result<PathBuf> {
 
 /// List/search community store wallpapers.
 #[tauri::command]
-pub async fn list_store_wallpapers(
-    params: StoreListParams,
-) -> Result<Vec<StoreWallpaper>, String> {
+pub async fn list_store_wallpapers(params: StoreListParams) -> Result<Vec<StoreWallpaper>, String> {
     let base = store_base_url();
     let mut url = format!("{base}/v1/wallpapers");
     let mut query: Vec<String> = Vec::new();
@@ -225,7 +222,10 @@ pub async fn publish_to_store(
         .preview
         .as_ref()
         .and_then(|p| std::fs::read(path.join(p)).ok());
-    let preview_name = manifest.preview.clone().unwrap_or_else(|| "preview.png".to_string());
+    let preview_name = manifest
+        .preview
+        .clone()
+        .unwrap_or_else(|| "preview.png".to_string());
 
     #[derive(serde::Deserialize)]
     struct PublishResponse {
@@ -286,7 +286,9 @@ fn zip_directory(dir: &std::path::Path) -> Result<Vec<u8>> {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
 
-        let walker = walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok());
+        let walker = walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_map(|e| e.ok());
         for entry in walker {
             let path = entry.path();
             let name = path.strip_prefix(dir).unwrap_or(path);

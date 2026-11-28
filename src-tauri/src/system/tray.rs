@@ -31,7 +31,11 @@ impl TrayManager {
     }
 
     fn build_menu(app: &AppHandle, paused: bool) -> tauri::Result<Menu<tauri::Wry>> {
-        let pp_label = if paused { "Resume Wallpaper" } else { "Pause Wallpaper" };
+        let pp_label = if paused {
+            "Resume Wallpaper"
+        } else {
+            "Pause Wallpaper"
+        };
         let play_pause = MenuItem::with_id(app, "play_pause", pp_label, true, None::<&str>)?;
         let next_wallpaper = MenuItem::with_id(app, "next", "Next Wallpaper", true, None::<&str>)?;
         let show = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;

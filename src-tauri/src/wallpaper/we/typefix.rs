@@ -105,16 +105,76 @@ fn call(name: &str, args: Vec<Expr>) -> Expr {
 
 /// Built-ins that return the type of their first argument (genType).
 const GEN_FIRST: &[&str] = &[
-    "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "log", "exp2",
-    "log2", "sqrt", "inversesqrt", "abs", "sign", "floor", "ceil", "fract", "round", "trunc",
-    "mod", "min", "max", "clamp", "normalize", "reflect", "refract", "radians", "degrees",
-    "fwidth", "dFdx", "dFdy", "saturate", "log10", "roundEven",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "sinh",
+    "cosh",
+    "tanh",
+    "exp",
+    "log",
+    "exp2",
+    "log2",
+    "sqrt",
+    "inversesqrt",
+    "abs",
+    "sign",
+    "floor",
+    "ceil",
+    "fract",
+    "round",
+    "trunc",
+    "mod",
+    "min",
+    "max",
+    "clamp",
+    "normalize",
+    "reflect",
+    "refract",
+    "radians",
+    "degrees",
+    "fwidth",
+    "dFdx",
+    "dFdy",
+    "saturate",
+    "log10",
+    "roundEven",
 ];
 /// Built-ins that only take floating-point arguments.
 const FLOAT_ONLY: &[&str] = &[
-    "sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "exp2", "log2", "sqrt",
-    "inversesqrt", "floor", "ceil", "fract", "round", "trunc", "mod", "normalize", "pow", "mix",
-    "step", "smoothstep", "length", "distance", "dot", "radians", "degrees", "saturate", "log10",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "exp",
+    "log",
+    "exp2",
+    "log2",
+    "sqrt",
+    "inversesqrt",
+    "floor",
+    "ceil",
+    "fract",
+    "round",
+    "trunc",
+    "mod",
+    "normalize",
+    "pow",
+    "mix",
+    "step",
+    "smoothstep",
+    "length",
+    "distance",
+    "dot",
+    "radians",
+    "degrees",
+    "saturate",
+    "log10",
 ];
 
 #[derive(Default)]
@@ -182,7 +242,11 @@ impl TypeFixer {
             Expr::Binary(op, a, b) => self.infer_binary(op, a, b),
             Expr::Ternary(_, a, b) => {
                 let (ta, tb) = (self.infer(a), self.infer(b));
-                if ta == tb { ta } else { Ty::Unknown }
+                if ta == tb {
+                    ta
+                } else {
+                    Ty::Unknown
+                }
             }
             Expr::Assignment(l, _, _) => self.infer(l),
             Expr::Bracket(base, spec) => {
@@ -236,7 +300,9 @@ impl TypeFixer {
                     return Ty::Unknown;
                 }
                 match (ta, tb) {
-                    (Ty::Mat(n), Ty::Float(m)) | (Ty::Float(m), Ty::Mat(n)) if m == n => Ty::Float(n),
+                    (Ty::Mat(n), Ty::Float(m)) | (Ty::Float(m), Ty::Mat(n)) if m == n => {
+                        Ty::Float(n)
+                    }
                     (Ty::Mat(n), Ty::Float(1)) | (Ty::Float(1), Ty::Mat(n)) => Ty::Mat(n),
                     (Ty::Mat(n), Ty::Mat(_)) => Ty::Mat(n),
                     _ => {
@@ -269,13 +335,26 @@ impl TypeFixer {
             "smoothstep" => arg(2).to_float(),
             "pow" | "mix" => {
                 let (a, b) = (arg(0), arg(1));
-                if a.dim() == b.dim() || b.dim() == 1 { a.to_float() } else { Ty::Unknown }
+                if a.dim() == b.dim() || b.dim() == 1 {
+                    a.to_float()
+                } else {
+                    Ty::Unknown
+                }
             }
             n if GEN_FIRST.contains(&n) => {
                 let a = arg(0);
-                if FLOAT_ONLY.contains(&n) { a.to_float() } else { a }
+                if FLOAT_ONLY.contains(&n) {
+                    a.to_float()
+                } else {
+                    a
+                }
             }
-            n => self.s.functions.get(n).map(|(r, _)| *r).unwrap_or(Ty::Unknown),
+            n => self
+                .s
+                .functions
+                .get(n)
+                .map(|(r, _)| *r)
+                .unwrap_or(Ty::Unknown),
         }
     }
 
@@ -359,13 +438,20 @@ impl TypeFixer {
             {
                 let n = field.0.len() as u8;
                 let b = std::mem::replace(base.as_mut(), Expr::IntConst(0));
-                *e = if n == 1 { b } else { call(float_ctor(n), vec![b]) };
+                *e = if n == 1 {
+                    b
+                } else {
+                    call(float_ctor(n), vec![b])
+                };
                 self.changes += 1;
             }
             Expr::Binary(op, a, b) => {
                 use BinaryOp::*;
                 let (ta, tb) = (self.infer(a), self.infer(b));
-                let arith = matches!(op, Add | Sub | Mult | Div | LT | GT | LTE | GTE | Equal | NonEqual);
+                let arith = matches!(
+                    op,
+                    Add | Sub | Mult | Div | LT | GT | LTE | GTE | Equal | NonEqual
+                );
                 if arith && ta.is_float() && tb.is_intlike() {
                     self.coerce(b, Ty::Float(tb.dim()), tb);
                 } else if arith && tb.is_float() && ta.is_intlike() {
@@ -393,7 +479,10 @@ impl TypeFixer {
                 let (tl, tr) = (self.infer(l), self.infer(r));
                 match op {
                     AssignmentOp::Equal => self.coerce(r, tl, tr),
-                    AssignmentOp::Add | AssignmentOp::Sub | AssignmentOp::Mult | AssignmentOp::Div => {
+                    AssignmentOp::Add
+                    | AssignmentOp::Sub
+                    | AssignmentOp::Mult
+                    | AssignmentOp::Div => {
                         if tl.is_float() && tr.is_intlike() {
                             self.coerce(r, Ty::Float(tr.dim()), tr);
                         } else if tl.is_float() && tr.is_float() && tr.dim() > tl.dim() {
@@ -419,9 +508,15 @@ impl TypeFixer {
                         }
                     }
                 }
-                if matches!(name.as_str(), "texture" | "texture2D" | "texSample2D" | "textureLod"
-                    | "texture2DLod" | "texSample2DLod")
-                {
+                if matches!(
+                    name.as_str(),
+                    "texture"
+                        | "texture2D"
+                        | "texSample2D"
+                        | "textureLod"
+                        | "texture2DLod"
+                        | "texSample2DLod"
+                ) {
                     if let Some(uv) = args.get_mut(1) {
                         let t = self.infer(uv);
                         if t.is_float() && t.dim() > 2 {
@@ -446,7 +541,10 @@ impl TypeFixer {
     /// const variables and numeric `#define`s).
     fn is_const_expr(&self, e: &Expr) -> bool {
         match e {
-            Expr::IntConst(_) | Expr::UIntConst(_) | Expr::FloatConst(_) | Expr::DoubleConst(_)
+            Expr::IntConst(_)
+            | Expr::UIntConst(_)
+            | Expr::FloatConst(_)
+            | Expr::DoubleConst(_)
             | Expr::BoolConst(_) => true,
             Expr::Variable(id) => self.consts.contains(&id.0),
             Expr::Unary(_, x) | Expr::Dot(x, _) => self.is_const_expr(x),
@@ -466,7 +564,10 @@ impl TypeFixer {
             Declaration::InitDeclaratorList(InitDeclaratorList { head, tail }) => {
                 let ty = ty_of_spec(&head.ty.ty.ty);
                 let is_const = head.ty.qualifier.as_ref().is_some_and(|q| {
-                    q.qualifiers.0.iter().any(|x| matches!(x, TypeQualifierSpec::Storage(StorageQualifier::Const)))
+                    q.qualifiers
+                        .0
+                        .iter()
+                        .any(|x| matches!(x, TypeQualifierSpec::Storage(StorageQualifier::Const)))
                 });
                 if is_const {
                     let all_const = std::iter::once(head.initializer.as_ref())
@@ -505,7 +606,8 @@ impl TypeFixer {
                     }
                 }
                 if let Some(n) = &head.name {
-                    self.s.set(&n.0, ty, head_arr || head.array_specifier.is_some());
+                    self.s
+                        .set(&n.0, ty, head_arr || head.array_specifier.is_some());
                 }
                 for t in tail.iter_mut() {
                     let arr = head_arr || t.ident.array_spec.is_some();
@@ -605,10 +707,18 @@ impl TypeFixer {
         let mut f = TypeFixer::new();
         for (name, ty) in extra {
             let t = match ty.as_str() {
-                "float" => Ty::Float(1), "vec2" => Ty::Float(2), "vec3" => Ty::Float(3), "vec4" => Ty::Float(4),
-                "int" => Ty::Int(1), "ivec2" => Ty::Int(2), "ivec3" => Ty::Int(3), "ivec4" => Ty::Int(4),
+                "float" => Ty::Float(1),
+                "vec2" => Ty::Float(2),
+                "vec3" => Ty::Float(3),
+                "vec4" => Ty::Float(4),
+                "int" => Ty::Int(1),
+                "ivec2" => Ty::Int(2),
+                "ivec3" => Ty::Int(3),
+                "ivec4" => Ty::Int(4),
                 "bool" => Ty::Bool(1),
-                "mat2" => Ty::Mat(2), "mat3" => Ty::Mat(3), "mat4" => Ty::Mat(4),
+                "mat2" => Ty::Mat(2),
+                "mat3" => Ty::Mat(3),
+                "mat4" => Ty::Mat(4),
                 _ => continue,
             };
             f.s.stack[0].insert(name.clone(), (t, false));
@@ -623,7 +733,10 @@ impl TypeFixer {
                         .parameters
                         .iter()
                         .map(|p| match p {
-                            FunctionParameterDeclaration::Named(_, d) if d.ty.array_specifier.is_none() && d.ident.array_spec.is_none() => {
+                            FunctionParameterDeclaration::Named(_, d)
+                                if d.ty.array_specifier.is_none()
+                                    && d.ident.array_spec.is_none() =>
+                            {
                                 ty_of_spec(&d.ty.ty)
                             }
                             _ => Ty::Unknown,
@@ -631,9 +744,11 @@ impl TypeFixer {
                         .collect();
                     // Overloaded user functions: do not guess between them.
                     if f.s.functions.contains_key(&fd.prototype.name.0) {
-                        f.s.functions.insert(fd.prototype.name.0.clone(), (Ty::Unknown, vec![]));
+                        f.s.functions
+                            .insert(fd.prototype.name.0.clone(), (Ty::Unknown, vec![]));
                     } else {
-                        f.s.functions.insert(fd.prototype.name.0.clone(), (ret, params));
+                        f.s.functions
+                            .insert(fd.prototype.name.0.clone(), (ret, params));
                     }
                 }
                 ExternalDeclaration::Preprocessor(Preprocessor::Define(
@@ -642,7 +757,9 @@ impl TypeFixer {
                     let v = value.trim();
                     let t = if v.parse::<i32>().is_ok() {
                         Ty::Int(1)
-                    } else if v.parse::<f32>().is_ok() || v.trim_end_matches('f').parse::<f32>().is_ok() {
+                    } else if v.parse::<f32>().is_ok()
+                        || v.trim_end_matches('f').parse::<f32>().is_ok()
+                    {
                         Ty::Float(1)
                     } else {
                         Ty::Unknown
@@ -665,7 +782,8 @@ impl TypeFixer {
                     f.s.stack.push(HashMap::new());
                     for p in &fd.prototype.parameters {
                         if let FunctionParameterDeclaration::Named(_, d) = p {
-                            let arr = d.ty.array_specifier.is_some() || d.ident.array_spec.is_some();
+                            let arr =
+                                d.ty.array_specifier.is_some() || d.ident.array_spec.is_some();
                             f.s.set(&d.ident.ident.0, ty_of_spec(&d.ty.ty), arr);
                         }
                     }
@@ -741,7 +859,8 @@ mod tests {
 
     #[test]
     fn define_int_constant_with_float() {
-        let o = fix("#define RES 64\nuniform float u; void main() { float f = floor(u) / u * RES; }");
+        let o =
+            fix("#define RES 64\nuniform float u; void main() { float f = floor(u) / u * RES; }");
         assert!(has(&o, "float(RES)"), "{o}");
     }
 
@@ -765,7 +884,10 @@ mod tests {
     #[test]
     fn local_const_with_runtime_initializer() {
         let o = fix("uniform sampler2D s; const int N = 4; void main() { const vec4 a = texture(s, vec2(0.0)); const float k = 2.0 * float(N); float arr[N]; }");
-        assert!(has(&o, "vec4 a = texture(") && !has(&o, "const vec4 a"), "{o}");
+        assert!(
+            has(&o, "vec4 a = texture(") && !has(&o, "const vec4 a"),
+            "{o}"
+        );
         assert!(has(&o, "const float k"), "{o}");
         assert!(has(&o, "const int N"), "{o}");
     }

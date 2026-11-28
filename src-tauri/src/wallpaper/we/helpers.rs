@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use super::types::WeProject;
 use crate::wallpaper::manifest::MuralManifest;
 use crate::wallpaper::pkg::PkgArchive;
-use super::types::WeProject;
 
 /// Sanitize a string into a valid Mural layer ID (lowercase alphanumeric + hyphens).
 pub fn sanitize_layer_id(s: &str) -> String {
@@ -30,7 +30,11 @@ pub fn sanitize_layer_id(s: &str) -> String {
         }
     }
     let result = result.trim_matches('-').to_string();
-    if result.is_empty() { "layer".to_string() } else { result }
+    if result.is_empty() {
+        "layer".to_string()
+    } else {
+        result
+    }
 }
 
 /// Create a new directory under the Mural creator directory for the converted
@@ -44,12 +48,22 @@ pub fn create_conversion_dir(title: &str) -> Result<PathBuf> {
 
     let slug: String = title
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect::<String>()
         .trim_matches('_')
         .to_lowercase()
         .to_string();
-    let slug = if slug.is_empty() { "converted".to_string() } else { slug };
+    let slug = if slug.is_empty() {
+        "converted".to_string()
+    } else {
+        slug
+    };
 
     // Append counter to avoid collisions
     let mut dir = base.join(&slug);
@@ -58,7 +72,8 @@ pub fn create_conversion_dir(title: &str) -> Result<PathBuf> {
         dir = base.join(format!("{}-{}", slug, counter));
         counter += 1;
     }
-    std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create '{}'", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create '{}'", dir.display()))?;
     Ok(dir)
 }
 
@@ -79,10 +94,8 @@ pub fn copy_preview(project: &WeProject, we_dir: &Path, dest: &Path) -> Option<S
 
 /// Write a serialised `mural.json` to the wallpaper directory.
 pub fn write_manifest(dest: &Path, manifest: &MuralManifest) -> Result<()> {
-    let json = serde_json::to_string_pretty(manifest)
-        .context("Failed to serialise manifest")?;
-    std::fs::write(dest.join("mural.json"), json)
-        .context("Failed to write mural.json")
+    let json = serde_json::to_string_pretty(manifest).context("Failed to serialise manifest")?;
+    std::fs::write(dest.join("mural.json"), json).context("Failed to write mural.json")
 }
 
 /// Read a text file from the pkg archive first, falling back to the filesystem.
@@ -124,7 +137,8 @@ pub fn read_bytes_from_pkg_or_fs(
 /// Convert a Wallpaper Engine color string ("R G B" floats in 0-1 range) to
 /// a CSS hex string ("#rrggbb").
 pub fn we_color_to_hex(value: &str) -> Option<String> {
-    let parts: Vec<f64> = value.split_whitespace()
+    let parts: Vec<f64> = value
+        .split_whitespace()
         .filter_map(|s| s.parse().ok())
         .collect();
     if parts.len() < 3 {
@@ -214,7 +228,7 @@ mod tests {
         assert_eq!(sanitize_layer_id("obj-42"), "obj-42");
         assert_eq!(sanitize_layer_id("  hello  "), "hello");
         assert_eq!(sanitize_layer_id("!!!"), "layer"); // all-special → fallback
-        assert_eq!(sanitize_layer_id("a--b"), "a-b");  // collapsed hyphens
+        assert_eq!(sanitize_layer_id("a--b"), "a-b"); // collapsed hyphens
     }
 
     #[test]
@@ -223,7 +237,9 @@ mod tests {
         let mut warnings = Vec::new();
         let prop = check_prop_visibility(&vis, "MyObject", &mut warnings);
         assert_eq!(prop, Some("myProp"));
-        assert!(warnings.iter().any(|w| w.contains("myProp") && w.contains("MyObject")));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("myProp") && w.contains("MyObject")));
     }
 
     #[test]

@@ -1,8 +1,8 @@
+use chrono::Utc;
 use log::{Log, Metadata, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
-use chrono::Utc;
 
 /// Maximum number of log entries to keep in memory
 const MAX_LOG_ENTRIES: usize = 1000;
@@ -47,7 +47,15 @@ impl LogBuffer {
     /// Get the last N entries
     pub fn get_recent(&self, count: usize) -> Vec<LogEntry> {
         let entries = self.entries.read().unwrap();
-        entries.iter().rev().take(count).cloned().collect::<Vec<_>>().into_iter().rev().collect()
+        entries
+            .iter()
+            .rev()
+            .take(count)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect()
     }
 
     /// Get entries since a specific timestamp

@@ -23,7 +23,9 @@ fn main() -> Result<()> {
         .nth(1)
         .map(PathBuf::from)
         .context("Usage: mural-preview <wallpaper_dir>")?;
-    let dir = dir.canonicalize().with_context(|| format!("Not found: {}", dir.display()))?;
+    let dir = dir
+        .canonicalize()
+        .with_context(|| format!("Not found: {}", dir.display()))?;
 
     // 1. Load manifest and regenerate harness
     let manifest = MuralManifest::load(&dir).context("Failed to read mural.json")?;
@@ -68,12 +70,15 @@ fn handle(mut stream: std::net::TcpStream, wallpaper_dir: &Path) -> Result<()> {
     let first_line = request.lines().next().unwrap_or("");
     let mut parts = first_line.splitn(3, ' ');
     let method = parts.next().unwrap_or("GET");
-    let url    = parts.next().unwrap_or("/");
+    let url = parts.next().unwrap_or("/");
 
     // POST /__log — forwarded console message from browser JS
     if method == "POST" && url.starts_with("/__log") {
         // Body follows the blank line
-        let body_start = request.find("\r\n\r\n").map(|i| i + 4).unwrap_or(request.len());
+        let body_start = request
+            .find("\r\n\r\n")
+            .map(|i| i + 4)
+            .unwrap_or(request.len());
         let body = &request[body_start..];
         print_log(body);
         let response = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
@@ -155,20 +160,20 @@ fn handle(mut stream: std::net::TcpStream, wallpaper_dir: &Path) -> Result<()> {
 fn print_log(body: &str) {
     // Expected: {"level":"error","msg":"..."}
     let level = extract_json_str(body, "level").unwrap_or("log");
-    let msg   = extract_json_str(body, "msg").unwrap_or(body);
+    let msg = extract_json_str(body, "msg").unwrap_or(body);
     let prefix = match level {
         "error" => "\x1b[31m[ERROR]\x1b[0m",
-        "warn"  => "\x1b[33m[WARN ]\x1b[0m",
-        _       => "\x1b[90m[log  ]\x1b[0m",
+        "warn" => "\x1b[33m[WARN ]\x1b[0m",
+        _ => "\x1b[90m[log  ]\x1b[0m",
     };
     println!("{prefix} {msg}");
 }
 
 fn extract_json_str<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("\"{key}\":\"");
-    let start  = json.find(&needle)? + needle.len();
-    let rest   = &json[start..];
-    let end    = rest.find('"')?;
+    let start = json.find(&needle)? + needle.len();
+    let rest = &json[start..];
+    let end = rest.find('"')?;
     Some(&rest[..end])
 }
 
@@ -201,16 +206,21 @@ fn inject_log_bridge(html: &str) -> String {
 }
 
 fn mime_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("html") | Some("htm") => "text/html; charset=utf-8",
-        Some("js")                 => "text/javascript",
-        Some("css")                => "text/css",
-        Some("json")               => "application/json",
-        Some("png")                => "image/png",
-        Some("jpg") | Some("jpeg")=> "image/jpeg",
-        Some("gif")                => "image/gif",
-        Some("webp")               => "image/webp",
-        Some("glsl")               => "text/plain",
-        _                          => "application/octet-stream",
+        Some("js") => "text/javascript",
+        Some("css") => "text/css",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("glsl") => "text/plain",
+        _ => "application/octet-stream",
     }
 }

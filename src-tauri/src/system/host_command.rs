@@ -57,9 +57,14 @@ pub fn session_env_assignments() -> String {
         return String::new();
     }
     use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1000);
+    let uid = std::fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .unwrap_or(1000);
     let vars = [
-        ("DISPLAY", std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into())),
+        (
+            "DISPLAY",
+            std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into()),
+        ),
         (
             "WAYLAND_DISPLAY",
             std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".into()),
@@ -138,6 +143,9 @@ mod tests {
         if is_flatpak() {
             return;
         }
-        assert_eq!(runtime_launch_prefix("/x/mural-runtime"), vec!["/x/mural-runtime"]);
+        assert_eq!(
+            runtime_launch_prefix("/x/mural-runtime"),
+            vec!["/x/mural-runtime"]
+        );
     }
 }

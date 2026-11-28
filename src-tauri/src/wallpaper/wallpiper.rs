@@ -727,21 +727,30 @@ recommends a clean install that has never been launched through Proton.";
 /// missing, so leftovers from an earlier install are never replaced.
 fn stale_distribution_files(install: &Path) -> Vec<PathBuf> {
     fn secs(t: std::time::SystemTime) -> u64 {
-        t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        t.duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
     }
     fn walk(src: &Path, dst: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(src) else { return };
+        let Ok(entries) = std::fs::read_dir(src) else {
+            return;
+        };
         for e in entries.flatten() {
             let name = e.file_name();
             if name == "config.json" {
                 continue;
             }
             let (s, d, r) = (e.path(), dst.join(&name), rel.join(&name));
-            let Ok(meta) = std::fs::symlink_metadata(&s) else { continue };
+            let Ok(meta) = std::fs::symlink_metadata(&s) else {
+                continue;
+            };
             if meta.is_dir() {
                 walk(&s, &d, &r, out);
             } else if meta.is_file() {
-                let newer = match (meta.modified(), std::fs::metadata(&d).and_then(|m| m.modified())) {
+                let newer = match (
+                    meta.modified(),
+                    std::fs::metadata(&d).and_then(|m| m.modified()),
+                ) {
                     // Whole seconds, like wallpiper's st_mtime compare: copies
                     // made by Steam keep timestamps rounded to microseconds.
                     (Ok(src_t), Ok(dst_t)) => secs(src_t) > secs(dst_t),
@@ -754,7 +763,12 @@ fn stale_distribution_files(install: &Path) -> Vec<PathBuf> {
         }
     }
     let mut out = Vec::new();
-    walk(&install.join("distribution"), install, Path::new(""), &mut out);
+    walk(
+        &install.join("distribution"),
+        install,
+        Path::new(""),
+        &mut out,
+    );
     out.sort();
     out
 }
@@ -781,7 +795,13 @@ fn check_we_install(ctx: &ProbeContext, root: &Path) -> WallpiperCheck {
         .map(PathBuf::from)
         .unwrap_or_else(|| we_exe_in(root));
     let Some(install) = exe.parent().filter(|d| d.is_dir()) else {
-        return check(ID, LABEL, CheckStatus::Info, "Not checked: no install folder", None);
+        return check(
+            ID,
+            LABEL,
+            CheckStatus::Info,
+            "Not checked: no install folder",
+            None,
+        );
     };
 
     let mut problems = Vec::new();
@@ -795,7 +815,11 @@ fn check_we_install(ctx: &ProbeContext, root: &Path) -> WallpiperCheck {
     }
     let stale = stale_distribution_files(install);
     if !stale.is_empty() {
-        let shown: Vec<String> = stale.iter().take(5).map(|p| p.display().to_string()).collect();
+        let shown: Vec<String> = stale
+            .iter()
+            .take(5)
+            .map(|p| p.display().to_string())
+            .collect();
         problems.push(format!(
             "{} file(s) older than their copy in distribution/ (e.g. {}{})",
             stale.len(),
@@ -813,11 +837,18 @@ or use a wallpiper build that replaces outdated files.",
     let config = std::fs::read_to_string(install.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    let user = config.as_ref().and_then(|c| c.pointer("/steamuser/general/user"));
+    let user = config
+        .as_ref()
+        .and_then(|c| c.pointer("/steamuser/general/user"));
     if let Some(user) = user {
         if user.get("hasshownwelcomedialog").and_then(|v| v.as_bool()) == Some(false) {
-            problems.push("the first-run welcome dialog has not been dismissed; it opens over the desktop".into());
-            hints.push("Set steamuser.general.user.hasshownwelcomedialog to true in config.json.".into());
+            problems.push(
+                "the first-run welcome dialog has not been dismissed; it opens over the desktop"
+                    .into(),
+            );
+            hints.push(
+                "Set steamuser.general.user.hasshownwelcomedialog to true in config.json.".into(),
+            );
         }
         if user.get("safemode").and_then(|v| v.as_bool()) == Some(true) {
             problems.push("safe mode is on (set after unclean exits; reduces quality)".into());
@@ -826,7 +857,13 @@ or use a wallpiper build that replaces outdated files.",
     }
 
     if problems.is_empty() {
-        return check(ID, LABEL, CheckStatus::Ok, format!("{} is up to date", install.display()), None);
+        return check(
+            ID,
+            LABEL,
+            CheckStatus::Ok,
+            format!("{} is up to date", install.display()),
+            None,
+        );
     }
     WallpiperCheck {
         hint: (!hints.is_empty()).then(|| hints.join(" ")),

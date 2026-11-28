@@ -81,16 +81,26 @@ fn find_theme_css_path(theme_name: &str) -> Option<PathBuf> {
     // Try various theme locations
     let locations = vec![
         // User themes
-        home.join(".themes").join(theme_name).join("gtk-4.0/gtk.css"),
-        home.join(".themes").join(theme_name).join("gtk-4.0/gtk-dark.css"),
+        home.join(".themes")
+            .join(theme_name)
+            .join("gtk-4.0/gtk.css"),
+        home.join(".themes")
+            .join(theme_name)
+            .join("gtk-4.0/gtk-dark.css"),
         // Linked from ~/.config/gtk-4.0/
         home.join(".config/gtk-4.0/gtk.css"),
         home.join(".config/gtk-4.0/gtk-dark.css"),
         // System themes
-        PathBuf::from("/usr/share/themes").join(theme_name).join("gtk-4.0/gtk.css"),
-        PathBuf::from("/usr/share/themes").join(theme_name).join("gtk-4.0/gtk-dark.css"),
+        PathBuf::from("/usr/share/themes")
+            .join(theme_name)
+            .join("gtk-4.0/gtk.css"),
+        PathBuf::from("/usr/share/themes")
+            .join(theme_name)
+            .join("gtk-4.0/gtk-dark.css"),
         // Flatpak themes
-        home.join(".local/share/themes").join(theme_name).join("gtk-4.0/gtk.css"),
+        home.join(".local/share/themes")
+            .join(theme_name)
+            .join("gtk-4.0/gtk.css"),
     ];
 
     // Also try with variations like removing -dark or similar suffixes
@@ -98,7 +108,10 @@ fn find_theme_css_path(theme_name: &str) -> Option<PathBuf> {
         theme_name.to_string(),
         theme_name.replace("-standard+default", ""),
         theme_name.replace("+default", ""),
-        format!("{}-Dark", theme_name.split('-').next().unwrap_or(theme_name)),
+        format!(
+            "{}-Dark",
+            theme_name.split('-').next().unwrap_or(theme_name)
+        ),
     ];
 
     for variation in &theme_variations {
@@ -137,7 +150,10 @@ fn find_theme_css_path(theme_name: &str) -> Option<PathBuf> {
 /// Extract color from a class definition like .accent { color: #xxx; }
 fn extract_class_color(css: &str, class_name: &str) -> Option<String> {
     // Pattern like: .accent {\n  color: #ca9ee6;\n}
-    let pattern = format!(r"\.{}\s*\{{\s*color:\s*#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{3}})", regex::escape(class_name));
+    let pattern = format!(
+        r"\.{}\s*\{{\s*color:\s*#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{3}})",
+        regex::escape(class_name)
+    );
     let re = Regex::new(&pattern).ok()?;
 
     if let Some(caps) = re.captures(css) {
@@ -150,7 +166,9 @@ fn extract_class_color(css: &str, class_name: &str) -> Option<String> {
 
 /// Extract the first background-color from the CSS (usually the base)
 fn extract_first_background(css: &str) -> Option<String> {
-    let re = Regex::new(r"\.background\s*\{[^}]*background-color:\s*#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})").ok()?;
+    let re =
+        Regex::new(r"\.background\s*\{[^}]*background-color:\s*#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})")
+            .ok()?;
     if let Some(caps) = re.captures(css) {
         if let Some(color) = caps.get(1) {
             return Some(format!("#{}", color.as_str()));
@@ -162,7 +180,8 @@ fn extract_first_background(css: &str) -> Option<String> {
 /// Extract text color (eff1f5 pattern from .background or .view)
 fn extract_text_color(css: &str) -> Option<String> {
     // Look for color in .background or .view selector
-    let re = Regex::new(r"\.background\s*\{[^}]*\bcolor:\s*#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})").ok()?;
+    let re =
+        Regex::new(r"\.background\s*\{[^}]*\bcolor:\s*#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})").ok()?;
     if let Some(caps) = re.captures(css) {
         if let Some(color) = caps.get(1) {
             return Some(format!("#{}", color.as_str()));
@@ -288,8 +307,12 @@ fn parse_gtk_css(css: &str, theme_name: &str) -> GtkThemeColors {
     colors.surface_hover = lighten_color(&colors.background, 0.15);
     colors.border = lighten_color(&colors.background, 0.12);
 
-    log::info!("Extracted GTK theme colors: bg={}, fg={}, accent={}",
-        colors.background, colors.foreground, colors.accent);
+    log::info!(
+        "Extracted GTK theme colors: bg={}, fg={}, accent={}",
+        colors.background,
+        colors.foreground,
+        colors.accent
+    );
 
     colors
 }
@@ -308,8 +331,14 @@ mod tests {
   color: #a6d189;
 }
 "#;
-        assert_eq!(extract_class_color(css, "accent"), Some("#ca9ee6".to_string()));
-        assert_eq!(extract_class_color(css, "success"), Some("#a6d189".to_string()));
+        assert_eq!(
+            extract_class_color(css, "accent"),
+            Some("#ca9ee6".to_string())
+        );
+        assert_eq!(
+            extract_class_color(css, "success"),
+            Some("#a6d189".to_string())
+        );
     }
 
     #[test]

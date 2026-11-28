@@ -103,7 +103,7 @@ pub async fn has_steam_api_key() -> bool {
 pub async fn get_steam_api_key_masked() -> Option<String> {
     get_api_key_from_keyring().map(|key| {
         if key.len() > 8 {
-            format!("{}...{}", &key[..4], &key[key.len()-4..])
+            format!("{}...{}", &key[..4], &key[key.len() - 4..])
         } else {
             "*".repeat(key.len())
         }

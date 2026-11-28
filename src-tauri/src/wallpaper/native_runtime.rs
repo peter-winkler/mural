@@ -289,7 +289,10 @@ mod tests {
         std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
         std::fs::write(&exe, "").unwrap();
         std::fs::write(&runtime, "").unwrap();
-        assert_eq!(find_mural_runtime_from(Some(&exe)).unwrap(), runtime.canonicalize().unwrap());
+        assert_eq!(
+            find_mural_runtime_from(Some(&exe)).unwrap(),
+            runtime.canonicalize().unwrap()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

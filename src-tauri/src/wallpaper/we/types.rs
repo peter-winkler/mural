@@ -1,7 +1,7 @@
 //! Wallpaper Engine data types used during conversion.
 
-use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Extract an f64 from a WE scalar field that may be either a plain number, a
 /// property-bound map `{"user": "<prop>", "value": <number>}`, or a numeric
@@ -26,7 +26,10 @@ pub struct WeScalar {
 
 impl WeScalar {
     pub fn fixed(v: f64) -> Self {
-        WeScalar { value: Some(v), animation: None }
+        WeScalar {
+            value: Some(v),
+            animation: None,
+        }
     }
 }
 
@@ -79,8 +82,12 @@ pub struct WeProjection {
     pub auto: Option<bool>,
 }
 
-fn default_1920() -> f64 { 1920.0 }
-fn default_1080() -> f64 { 1080.0 }
+fn default_1920() -> f64 {
+    1920.0
+}
+fn default_1080() -> f64 {
+    1080.0
+}
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct WeProperty {

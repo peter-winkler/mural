@@ -5,10 +5,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::wallpaper::manifest::{MuralManifest, VideoFit, WallpaperType};
 use super::helpers::{copy_preview, create_conversion_dir, write_manifest};
 use super::properties::convert_properties;
 use super::types::{ConversionResult, WeProject};
+use crate::wallpaper::manifest::{MuralManifest, VideoFit, WallpaperType};
 
 pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
     let mut warnings = Vec::new();

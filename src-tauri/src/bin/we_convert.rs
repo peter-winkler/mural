@@ -27,9 +27,15 @@ fn convert_one(we_dir: &Path) -> serde_json::Value {
         let dir = PathBuf::from(&conv.path);
         let manifest = MuralManifest::load(&dir)?;
         let prepared = match manifest.wallpaper_type {
-            WallpaperType::Scene => scene_harness::prepare_scene_wallpaper(&manifest, &dir).map(|_| ()),
-            WallpaperType::Shader => shader_harness::prepare_shader_wallpaper(&manifest, &dir).map(|_| ()),
-            WallpaperType::Web => shader_harness::prepare_web_wallpaper(&manifest, &dir).map(|_| ()),
+            WallpaperType::Scene => {
+                scene_harness::prepare_scene_wallpaper(&manifest, &dir).map(|_| ())
+            }
+            WallpaperType::Shader => {
+                shader_harness::prepare_shader_wallpaper(&manifest, &dir).map(|_| ())
+            }
+            WallpaperType::Web => {
+                shader_harness::prepare_web_wallpaper(&manifest, &dir).map(|_| ())
+            }
             WallpaperType::Video => Ok(()),
         };
         let mut warnings = conv.warnings;

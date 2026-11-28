@@ -21,8 +21,8 @@ pub mod web;
 
 pub use types::ConversionResult;
 
-use std::path::Path;
 use anyhow::{bail, Context, Result};
+use std::path::Path;
 
 /// Convert a Wallpaper Engine workshop directory to a Mural native wallpaper.
 ///
@@ -35,20 +35,33 @@ pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
         bail!("No project.json found in '{}'", we_dir.display());
     }
 
-    let raw = std::fs::read_to_string(&project_path)
-        .with_context(|| format!("Failed to read project.json at '{}'", project_path.display()))?;
+    let raw = std::fs::read_to_string(&project_path).with_context(|| {
+        format!(
+            "Failed to read project.json at '{}'",
+            project_path.display()
+        )
+    })?;
     let json: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-        .with_context(|| format!("Failed to parse project.json at '{}'", project_path.display()))?;
+        .with_context(|| {
+            format!(
+                "Failed to parse project.json at '{}'",
+                project_path.display()
+            )
+        })?;
     let (json, we_dir) = resolve_preset(json, we_dir)?;
-    let project: types::WeProject = serde_json::from_value(json)
-        .with_context(|| format!("Failed to parse project.json at '{}'", project_path.display()))?;
+    let project: types::WeProject = serde_json::from_value(json).with_context(|| {
+        format!(
+            "Failed to parse project.json at '{}'",
+            project_path.display()
+        )
+    })?;
     let we_dir = we_dir.as_path();
 
     match project.wallpaper_type.to_lowercase().as_str() {
         "video" => video::convert_video(we_dir, &project),
-        "web"   => web::convert_web(we_dir, &project),
+        "web" => web::convert_web(we_dir, &project),
         "scene" => scene::convert_scene(we_dir, &project),
-        other   => bail!(
+        other => bail!(
             "Unsupported Wallpaper Engine type '{}' — only video/web/scene are convertible",
             other
         ),
@@ -65,7 +78,10 @@ fn resolve_preset(
     we_dir: &Path,
 ) -> Result<(serde_json::Value, std::path::PathBuf)> {
     let has_type = json.get("type").is_some_and(|t| !t.is_null());
-    let dependency = json.get("dependency").and_then(|d| d.as_str()).map(str::to_string);
+    let dependency = json
+        .get("dependency")
+        .and_then(|d| d.as_str())
+        .map(str::to_string);
     let Some(dep) = dependency.filter(|_| !has_type) else {
         return Ok((json, we_dir.to_path_buf()));
     };
@@ -81,7 +97,8 @@ fn resolve_preset(
         .with_context(|| format!("Failed to parse project.json of Workshop item {dep}"))?;
     if let (Some(preset), Some(props)) = (
         json.get("preset").and_then(|p| p.as_object()),
-        base.pointer_mut("/general/properties").and_then(|p| p.as_object_mut()),
+        base.pointer_mut("/general/properties")
+            .and_then(|p| p.as_object_mut()),
     ) {
         for (key, value) in preset {
             if let Some(prop) = props.get_mut(key).and_then(|p| p.as_object_mut()) {
@@ -124,7 +141,10 @@ mod preset_tests {
         assert_eq!(out["title"], "Fast preset");
         assert_eq!(out["general"]["properties"]["speed"]["value"], 5);
         let missing: serde_json::Value = serde_json::from_str(r#"{"dependency":"999"}"#).unwrap();
-        assert!(resolve_preset(missing, &preset).unwrap_err().to_string().contains("999"));
+        assert!(resolve_preset(missing, &preset)
+            .unwrap_err()
+            .to_string()
+            .contains("999"));
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -143,13 +163,12 @@ mod tests {
     #[test]
     #[ignore]
     fn batch_analyse_workshop() {
-        use crate::wallpaper::pkg::PkgArchive;
         use super::shader::convert_we_glsl;
+        use crate::wallpaper::pkg::PkgArchive;
         use std::collections::BTreeMap;
 
-        let workshop_dir = std::path::Path::new(
-            "/home/peter/.steam/steam/steamapps/workshop/content/431960"
-        );
+        let workshop_dir =
+            std::path::Path::new("/home/peter/.steam/steam/steamapps/workshop/content/431960");
         if !workshop_dir.exists() {
             println!("Workshop dir not found, skipping.");
             return;
@@ -159,9 +178,9 @@ mod tests {
         let mut issue_counts: BTreeMap<String, (usize, String)> = BTreeMap::new();
         let mut n_scene = 0usize;
         let mut n_video = 0usize;
-        let mut n_web   = 0usize;
+        let mut n_web = 0usize;
         let mut n_other = 0usize;
-        let mut n_err   = 0usize;
+        let mut n_err = 0usize;
         let mut n_shaders = 0usize;
 
         let mut entries: Vec<_> = std::fs::read_dir(workshop_dir)
@@ -173,40 +192,70 @@ mod tests {
         for entry in &entries {
             let we_dir = entry.path();
             let proj_path = we_dir.join("project.json");
-            if !proj_path.exists() { continue; }
+            if !proj_path.exists() {
+                continue;
+            }
 
             let raw = match std::fs::read_to_string(&proj_path) {
                 Ok(s) => s,
-                Err(_) => { n_err += 1; continue; }
+                Err(_) => {
+                    n_err += 1;
+                    continue;
+                }
             };
             let proj: serde_json::Value = match serde_json::from_str(&raw) {
                 Ok(v) => v,
-                Err(_) => { n_err += 1; continue; }
+                Err(_) => {
+                    n_err += 1;
+                    continue;
+                }
             };
-            let wtype = proj.get("type").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let wtype = proj
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             let wid = entry.file_name().to_string_lossy().to_string();
 
             match wtype {
-                "video" => { n_video += 1; continue; }
-                "web"   => { n_web   += 1; continue; }
+                "video" => {
+                    n_video += 1;
+                    continue;
+                }
+                "web" => {
+                    n_web += 1;
+                    continue;
+                }
                 "scene" => n_scene += 1,
-                _       => { n_other += 1; continue; }
+                _ => {
+                    n_other += 1;
+                    continue;
+                }
             }
 
             // Find scene.pkg
             let pkg_path = we_dir.join("scene.pkg");
-            if !pkg_path.exists() { continue; }
+            if !pkg_path.exists() {
+                continue;
+            }
             let mut pkg = match PkgArchive::open(&pkg_path) {
                 Ok(p) => p,
                 Err(e) => {
-                    let key = format!("pkg-open-error: {}", e.to_string().lines().next().unwrap_or("?"));
-                    issue_counts.entry(key).and_modify(|(c,_)| *c+=1).or_insert((1, wid.clone()));
+                    let key = format!(
+                        "pkg-open-error: {}",
+                        e.to_string().lines().next().unwrap_or("?")
+                    );
+                    issue_counts
+                        .entry(key)
+                        .and_modify(|(c, _)| *c += 1)
+                        .or_insert((1, wid.clone()));
                     continue;
                 }
             };
 
             // Collect GLSL shader filenames from the pkg
-            let glsl_names: Vec<String> = pkg.entries().iter()
+            let glsl_names: Vec<String> = pkg
+                .entries()
+                .iter()
                 .filter(|e| {
                     let n = e.name.to_lowercase();
                     n.ends_with(".glsl") || n.ends_with(".frag") || n.ends_with(".vert")
@@ -228,10 +277,13 @@ mod tests {
                 let (_out, _props, issues) = convert_we_glsl(&src);
                 for issue in issues {
                     // Normalise to a short prefix so similar issues group together
-                    let key = issue.char_indices().nth(80)
+                    let key = issue
+                        .char_indices()
+                        .nth(80)
                         .map(|(i, _)| issue[..i].to_string())
                         .unwrap_or_else(|| issue.clone());
-                    issue_counts.entry(key)
+                    issue_counts
+                        .entry(key)
                         .and_modify(|(c, _)| *c += 1)
                         .or_insert((1, wid.clone()));
                 }
@@ -254,7 +306,7 @@ mod tests {
         } else {
             // Sort by count descending
             let mut sorted: Vec<_> = issue_counts.iter().collect();
-            sorted.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+            sorted.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
             println!("{:<6}  {:<12}  {}", "COUNT", "EXAMPLE ID", "ISSUE");
             println!("{}", "-".repeat(100));
             for (issue, (count, example)) in &sorted {
@@ -270,12 +322,14 @@ mod tests {
     #[ignore]
     fn reconvert_sakura() {
         let workshop_path = std::path::PathBuf::from(
-            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3006959414"
+            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3006959414",
         );
         match convert_wallpaper(&workshop_path) {
             Ok(r) => {
                 println!("OK: {}", r.path);
-                for w in &r.warnings { println!("  warn: {}", w); }
+                for w in &r.warnings {
+                    println!("  warn: {}", w);
+                }
             }
             Err(e) => println!("ERR: {}", e),
         }
@@ -288,12 +342,14 @@ mod tests {
     #[ignore]
     fn reconvert_wallpaper() {
         let workshop_path = std::path::PathBuf::from(
-            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3139665355"
+            "/home/peter/.local/share/Steam/steamapps/workshop/content/431960/3139665355",
         );
         match convert_wallpaper(&workshop_path) {
             Ok(r) => {
                 println!("OK: {}", r.path);
-                for w in &r.warnings { println!("  warn: {}", w); }
+                for w in &r.warnings {
+                    println!("  warn: {}", w);
+                }
             }
             Err(e) => println!("ERR: {}", e),
         }
@@ -328,38 +384,42 @@ mod tests {
             "/home/peter/.steam/steam/steamapps/workshop/content/431960",
             "/home/peter/.local/share/Steam/steamapps/workshop/content/431960",
         ];
-        let workshop_dir = workshop_dirs.iter()
+        let workshop_dir = workshop_dirs
+            .iter()
             .map(std::path::Path::new)
             .find(|p| p.exists());
         let workshop_dir = match workshop_dir {
             Some(d) => d,
-            None => { println!("No workshop dir found, skipping."); return; }
+            None => {
+                println!("No workshop dir found, skipping.");
+                return;
+            }
         };
 
         let out_base = std::path::Path::new("/tmp/mural-batch-test");
         std::fs::create_dir_all(out_base).expect("create /tmp/mural-batch-test");
 
         // ── Per-wallpaper counters ─────────────────────────────────────────────
-        let mut n_total   = 0usize;
-        let mut n_scene   = 0usize;
-        let mut n_video   = 0usize;
-        let mut n_web     = 0usize;
-        let mut n_other   = 0usize;
-        let mut n_ok      = 0usize;
-        let mut n_fail    = 0usize;
+        let mut n_total = 0usize;
+        let mut n_scene = 0usize;
+        let mut n_video = 0usize;
+        let mut n_web = 0usize;
+        let mut n_other = 0usize;
+        let mut n_ok = 0usize;
+        let mut n_fail = 0usize;
         let mut n_warn_only = 0usize;
 
         // ── Shader parse counters ──────────────────────────────────────────────
-        let mut shaders_total  = 0usize;
-        let mut shaders_ok     = 0usize;
-        let mut shaders_fail   = 0usize;
+        let mut shaders_total = 0usize;
+        let mut shaders_ok = 0usize;
+        let mut shaders_fail = 0usize;
         let mut shaders_vertex = 0usize;
 
         // ── Feature coverage ──────────────────────────────────────────────────
-        let mut n_with_particles  = 0usize;
-        let mut n_with_effects    = 0usize;
-        let mut n_with_vert       = 0usize;
-        let mut n_multipass       = 0usize;   // wallpapers with ≥2 shader layers per effect
+        let mut n_with_particles = 0usize;
+        let mut n_with_effects = 0usize;
+        let mut n_with_vert = 0usize;
+        let mut n_multipass = 0usize; // wallpapers with ≥2 shader layers per effect
 
         // ── Warning histogram ─────────────────────────────────────────────────
         let mut warn_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -381,22 +441,40 @@ mod tests {
             let we_dir = entry.path();
             let wid = entry.file_name().to_string_lossy().to_string();
             let proj_path = we_dir.join("project.json");
-            if !proj_path.exists() { continue; }
+            if !proj_path.exists() {
+                continue;
+            }
 
             let raw = match std::fs::read_to_string(&proj_path) {
                 Ok(s) => s,
-                Err(_) => { n_fail += 1; continue; }
+                Err(_) => {
+                    n_fail += 1;
+                    continue;
+                }
             };
             let wtype = serde_json::from_str::<serde_json::Value>(&raw)
                 .ok()
-                .and_then(|v| v.get("type").and_then(|v| v.as_str()).map(|s| s.to_lowercase()))
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_lowercase())
+                })
                 .unwrap_or_default();
 
             match wtype.as_str() {
-                "video" => { n_video += 1; continue; }
-                "web"   => { n_web   += 1; continue; }
-                "scene" => n_scene   += 1,
-                _       => { n_other += 1; continue; }
+                "video" => {
+                    n_video += 1;
+                    continue;
+                }
+                "web" => {
+                    n_web += 1;
+                    continue;
+                }
+                "scene" => n_scene += 1,
+                _ => {
+                    n_other += 1;
+                    continue;
+                }
             }
 
             // Create per-wallpaper output dir
@@ -411,7 +489,10 @@ mod tests {
             match result {
                 Err(e) => {
                     n_fail += 1;
-                    fail_log.push((wid.clone(), e.to_string().lines().next().unwrap_or("?").to_string()));
+                    fail_log.push((
+                        wid.clone(),
+                        e.to_string().lines().next().unwrap_or("?").to_string(),
+                    ));
                     continue;
                 }
                 Ok(r) => {
@@ -421,7 +502,9 @@ mod tests {
                     } else {
                         n_warn_only += 1;
                         for w in &r.warnings {
-                            let key = w.char_indices().nth(70)
+                            let key = w
+                                .char_indices()
+                                .nth(70)
                                 .map(|(i, _)| w[..i].to_string())
                                 .unwrap_or_else(|| w.clone());
                             *warn_counts.entry(key).or_insert(0) += 1;
@@ -434,12 +517,13 @@ mod tests {
                     // Parse mural.json to get layer info
                     let manifest_path = out_dir.join("mural.json");
                     let manifest_str = std::fs::read_to_string(&manifest_path).unwrap_or_default();
-                    let manifest: serde_json::Value = serde_json::from_str(&manifest_str).unwrap_or_default();
+                    let manifest: serde_json::Value =
+                        serde_json::from_str(&manifest_str).unwrap_or_default();
                     let layers = manifest.get("layers").and_then(|v| v.as_array());
 
-                    let mut local_shader_layers   = 0usize;
+                    let mut local_shader_layers = 0usize;
                     let mut local_particle_layers = 0usize;
-                    let mut local_vert_layers     = 0usize;
+                    let mut local_vert_layers = 0usize;
 
                     if let Some(layers) = layers {
                         for layer in layers {
@@ -456,11 +540,19 @@ mod tests {
                         }
                     }
 
-                    if local_particle_layers > 0 { n_with_particles += 1; }
-                    if local_shader_layers > 1   { n_with_effects += 1; }
-                    if local_vert_layers > 0      { n_with_vert += 1; }
+                    if local_particle_layers > 0 {
+                        n_with_particles += 1;
+                    }
+                    if local_shader_layers > 1 {
+                        n_with_effects += 1;
+                    }
+                    if local_vert_layers > 0 {
+                        n_with_vert += 1;
+                    }
                     // If >2× shader layers the wallpaper likely has multi-pass effects
-                    if local_shader_layers >= 4   { n_multipass += 1; }
+                    if local_shader_layers >= 4 {
+                        n_multipass += 1;
+                    }
 
                     // Parse every generated .glsl with the glsl crate
                     let glsl_files: Vec<_> = std::fs::read_dir(out_dir)
@@ -494,9 +586,15 @@ mod tests {
                         };
 
                         match TranslationUnit::parse(&parse_src) {
-                            Ok(_) => { if !is_vert { shaders_ok += 1; } }
+                            Ok(_) => {
+                                if !is_vert {
+                                    shaders_ok += 1;
+                                }
+                            }
                             Err(_) => {
-                                if !is_vert { shaders_fail += 1; }
+                                if !is_vert {
+                                    shaders_fail += 1;
+                                }
                             }
                         }
                     }
@@ -506,7 +604,12 @@ mod tests {
                 }
             }
 
-            let _ = write!(lock, "\r  [{}/{}] scenes processed...", n_ok + n_warn_only + n_fail, n_scene);
+            let _ = write!(
+                lock,
+                "\r  [{}/{}] scenes processed...",
+                n_ok + n_warn_only + n_fail,
+                n_scene
+            );
             let _ = lock.flush();
         }
 
@@ -524,17 +627,46 @@ mod tests {
         println!("  other/unknown     : {n_other}");
         println!();
         println!("── Conversion results ──────────────────────────────────");
-        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 / b as f64 * 100.0 };
-        println!("  OK (no warnings)  : {:4}  ({:.1}%)", n_ok, pct(n_ok, n_scene));
-        println!("  OK with warnings  : {:4}  ({:.1}%)", n_warn_only, pct(n_warn_only, n_scene));
-        println!("  Errors            : {:4}  ({:.1}%)", n_fail, pct(n_fail, n_scene));
+        let pct = |a: usize, b: usize| {
+            if b == 0 {
+                0.0
+            } else {
+                a as f64 / b as f64 * 100.0
+            }
+        };
+        println!(
+            "  OK (no warnings)  : {:4}  ({:.1}%)",
+            n_ok,
+            pct(n_ok, n_scene)
+        );
+        println!(
+            "  OK with warnings  : {:4}  ({:.1}%)",
+            n_warn_only,
+            pct(n_warn_only, n_scene)
+        );
+        println!(
+            "  Errors            : {:4}  ({:.1}%)",
+            n_fail,
+            pct(n_fail, n_scene)
+        );
         let n_converted = n_ok + n_warn_only;
-        println!("  → Converted       : {n_converted}/{n_scene}  ({:.1}%)", pct(n_converted, n_scene));
+        println!(
+            "  → Converted       : {n_converted}/{n_scene}  ({:.1}%)",
+            pct(n_converted, n_scene)
+        );
         println!();
         println!("── Shader parse (fragment only) ────────────────────────");
         println!("  Total parsed      : {shaders_total}");
-        println!("  Parse OK          : {:4}  ({:.1}%)", shaders_ok, pct(shaders_ok, shaders_total));
-        println!("  Parse FAIL        : {:4}  ({:.1}%)", shaders_fail, pct(shaders_fail, shaders_total));
+        println!(
+            "  Parse OK          : {:4}  ({:.1}%)",
+            shaders_ok,
+            pct(shaders_ok, shaders_total)
+        );
+        println!(
+            "  Parse FAIL        : {:4}  ({:.1}%)",
+            shaders_fail,
+            pct(shaders_fail, shaders_total)
+        );
         println!("  Vertex shaders    : {shaders_vertex}");
         println!();
         println!("── Feature coverage (converted wallpapers) ─────────────");
@@ -545,7 +677,10 @@ mod tests {
         println!();
 
         if !fail_log.is_empty() {
-            println!("── Conversion errors ({}) ──────────────────────────────", fail_log.len());
+            println!(
+                "── Conversion errors ({}) ──────────────────────────────",
+                fail_log.len()
+            );
             for (wid, err) in fail_log.iter().take(30) {
                 println!("  {:<14} {}", wid, err);
             }
@@ -568,11 +703,27 @@ mod tests {
         // These are soft targets — report but don't panic (batch test is for
         // measurement, not CI gates).
         let convert_pct = pct(n_converted, n_scene);
-        let shader_pct  = pct(shaders_ok, shaders_total);
+        let shader_pct = pct(shaders_ok, shaders_total);
         println!();
         println!("── Targets ─────────────────────────────────────────────");
-        println!("  Convert ≥80%: {} ({:.1}%)", if convert_pct >= 80.0 { "PASS ✓" } else { "MISS ✗" }, convert_pct);
-        println!("  Shaders ≥95%: {} ({:.1}%)", if shader_pct  >= 95.0 { "PASS ✓" } else { "MISS ✗" }, shader_pct);
+        println!(
+            "  Convert ≥80%: {} ({:.1}%)",
+            if convert_pct >= 80.0 {
+                "PASS ✓"
+            } else {
+                "MISS ✗"
+            },
+            convert_pct
+        );
+        println!(
+            "  Shaders ≥95%: {} ({:.1}%)",
+            if shader_pct >= 95.0 {
+                "PASS ✓"
+            } else {
+                "MISS ✗"
+            },
+            shader_pct
+        );
     }
 
     /// Convert a known wallpaper twice and assert the `mural.json` output is
@@ -587,12 +738,16 @@ mod tests {
             "/home/peter/.steam/steam/steamapps/workshop/content/431960",
             "/home/peter/.local/share/Steam/steamapps/workshop/content/431960",
         ];
-        let workshop_dir = workshop_dirs.iter()
+        let workshop_dir = workshop_dirs
+            .iter()
             .map(std::path::Path::new)
             .find(|p| p.exists());
         let workshop_dir = match workshop_dir {
             Some(d) => d,
-            None => { println!("No workshop dir found, skipping."); return; }
+            None => {
+                println!("No workshop dir found, skipping.");
+                return;
+            }
         };
 
         // Pick the first scene wallpaper available.
@@ -601,7 +756,9 @@ mod tests {
             .flatten()
             .filter(|e| {
                 let proj = e.path().join("project.json");
-                if !proj.exists() { return false; }
+                if !proj.exists() {
+                    return false;
+                }
                 let raw = std::fs::read_to_string(&proj).unwrap_or_default();
                 let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
                 v.get("type").and_then(|t| t.as_str()) == Some("scene")
@@ -611,7 +768,10 @@ mod tests {
 
         let test_path = match test_path {
             Some(p) => p,
-            None => { println!("No scene wallpaper found, skipping."); return; }
+            None => {
+                println!("No scene wallpaper found, skipping.");
+                return;
+            }
         };
 
         println!("Testing determinism with: {}", test_path.display());
@@ -648,8 +808,10 @@ mod tests {
         }
 
         // Compare warning sets (order may vary — compare as sorted sets).
-        let mut w1 = r1.warnings.clone(); w1.sort();
-        let mut w2 = r2.warnings.clone(); w2.sort();
+        let mut w1 = r1.warnings.clone();
+        w1.sort();
+        let mut w2 = r2.warnings.clone();
+        w2.sort();
         assert_eq!(w1, w2, "Warning sets differ between conversions");
 
         // Clean up
@@ -682,13 +844,24 @@ mod tests {
             let mut prev_digit = false;
             for c in s.chars() {
                 if c == '\'' {
-                    if !in_q { out.push_str("'X"); in_q = true; } else { out.push('\''); in_q = false; }
+                    if !in_q {
+                        out.push_str("'X");
+                        in_q = true;
+                    } else {
+                        out.push('\'');
+                        in_q = false;
+                    }
                     prev_digit = false;
                     continue;
                 }
-                if in_q { continue; }
+                if in_q {
+                    continue;
+                }
                 if c.is_ascii_digit() {
-                    if !prev_digit { out.push('#'); prev_digit = true; }
+                    if !prev_digit {
+                        out.push('#');
+                        prev_digit = true;
+                    }
                     continue;
                 }
                 prev_digit = false;
@@ -707,15 +880,24 @@ mod tests {
             "/home/peter/.steam/steam/steamapps/workshop/content/431960",
             "/home/peter/.local/share/Steam/steamapps/workshop/content/431960",
         ];
-        let workshop_dir = workshop_dirs.iter().map(std::path::Path::new).find(|p| p.exists());
+        let workshop_dir = workshop_dirs
+            .iter()
+            .map(std::path::Path::new)
+            .find(|p| p.exists());
         let workshop_dir = match workshop_dir {
             Some(d) => d,
-            None => { println!("No workshop dir found, skipping."); return; }
+            None => {
+                println!("No workshop dir found, skipping.");
+                return;
+            }
         };
 
         let mut log = std::fs::File::create("/tmp/mural-scan-progress.log").expect("create log");
 
-        let mut entries: Vec<_> = std::fs::read_dir(workshop_dir).expect("read workshop").flatten().collect();
+        let mut entries: Vec<_> = std::fs::read_dir(workshop_dir)
+            .expect("read workshop")
+            .flatten()
+            .collect();
         entries.sort_by_key(|e| e.file_name());
 
         let mut n_scene = 0usize;
@@ -730,12 +912,21 @@ mod tests {
             let we_dir = entry.path();
             let wid = entry.file_name().to_string_lossy().to_string();
             let proj = we_dir.join("project.json");
-            if !proj.exists() { continue; }
+            if !proj.exists() {
+                continue;
+            }
             let raw = std::fs::read_to_string(&proj).unwrap_or_default();
-            let wtype = serde_json::from_str::<serde_json::Value>(&raw).ok()
-                .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|s| s.to_lowercase()))
+            let wtype = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s.to_lowercase())
+                })
                 .unwrap_or_default();
-            if wtype != "scene" { continue; }
+            if wtype != "scene" {
+                continue;
+            }
             n_scene += 1;
 
             match convert_wallpaper(&we_dir) {
@@ -764,16 +955,38 @@ mod tests {
 
         // Build the ranked report.
         let mut rep = String::new();
-        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 / b as f64 * 100.0 };
+        let pct = |a: usize, b: usize| {
+            if b == 0 {
+                0.0
+            } else {
+                a as f64 / b as f64 * 100.0
+            }
+        };
         rep.push_str("=== Mural WE Scene Conversion Scan ===\n\n");
         rep.push_str(&format!("Scene wallpapers : {n_scene}\n"));
-        rep.push_str(&format!("  OK (clean)     : {n_ok:4}  ({:.1}%)\n", pct(n_ok, n_scene)));
-        rep.push_str(&format!("  OK (warnings)  : {n_warn:4}  ({:.1}%)\n", pct(n_warn, n_scene)));
-        rep.push_str(&format!("  FAILED         : {n_fail:4}  ({:.1}%)\n", pct(n_fail, n_scene)));
-        rep.push_str(&format!("  → Converted    : {}/{n_scene}  ({:.1}%)\n\n", n_ok + n_warn, pct(n_ok + n_warn, n_scene)));
+        rep.push_str(&format!(
+            "  OK (clean)     : {n_ok:4}  ({:.1}%)\n",
+            pct(n_ok, n_scene)
+        ));
+        rep.push_str(&format!(
+            "  OK (warnings)  : {n_warn:4}  ({:.1}%)\n",
+            pct(n_warn, n_scene)
+        ));
+        rep.push_str(&format!(
+            "  FAILED         : {n_fail:4}  ({:.1}%)\n",
+            pct(n_fail, n_scene)
+        ));
+        rep.push_str(&format!(
+            "  → Converted    : {}/{n_scene}  ({:.1}%)\n\n",
+            n_ok + n_warn,
+            pct(n_ok + n_warn, n_scene)
+        ));
 
         let rank = |m: &BTreeMap<String, (usize, String)>| {
-            let mut v: Vec<_> = m.iter().map(|(k, (c, ex))| (k.clone(), *c, ex.clone())).collect();
+            let mut v: Vec<_> = m
+                .iter()
+                .map(|(k, (c, ex))| (k.clone(), *c, ex.clone()))
+                .collect();
             v.sort_by(|a, b| b.1.cmp(&a.1));
             v
         };
@@ -796,8 +1009,14 @@ mod tests {
         println!("SCAN COMPLETE — report at /tmp/mural-scan-report.txt");
     }
 
-    fn fail_or_warn(m: &mut std::collections::BTreeMap<String, (usize, String)>, key: &str, wid: &str) {
-        m.entry(key.to_string()).and_modify(|(c, _)| *c += 1).or_insert((1, wid.to_string()));
+    fn fail_or_warn(
+        m: &mut std::collections::BTreeMap<String, (usize, String)>,
+        key: &str,
+        wid: &str,
+    ) {
+        m.entry(key.to_string())
+            .and_modify(|(c, _)| *c += 1)
+            .or_insert((1, wid.to_string()));
     }
 
     /// The outer fragment preamble that `scene_harness.html buildShaderProg`
@@ -881,8 +1100,13 @@ uniform float g_Daytime;\n";
     /// identifiers, and digits so similar errors across wallpapers group together.
     fn norm_glslang_err(s: &str) -> String {
         // Take the most informative ERROR line.
-        let line = s.lines()
-            .find(|l| l.contains("ERROR:") && !l.contains("compilation errors") && !l.contains("compilation terminated"))
+        let line = s
+            .lines()
+            .find(|l| {
+                l.contains("ERROR:")
+                    && !l.contains("compilation errors")
+                    && !l.contains("compilation terminated")
+            })
             .or_else(|| s.lines().find(|l| l.contains("ERROR:")))
             .unwrap_or("")
             .trim();
@@ -891,13 +1115,24 @@ uniform float g_Daytime;\n";
         let mut prev_digit = false;
         for c in line.chars() {
             if c == '\'' {
-                if !in_q { out.push_str("'X"); in_q = true; } else { out.push('\''); in_q = false; }
+                if !in_q {
+                    out.push_str("'X");
+                    in_q = true;
+                } else {
+                    out.push('\'');
+                    in_q = false;
+                }
                 prev_digit = false;
                 continue;
             }
-            if in_q { continue; }
+            if in_q {
+                continue;
+            }
             if c.is_ascii_digit() {
-                if !prev_digit { out.push('#'); prev_digit = true; }
+                if !prev_digit {
+                    out.push('#');
+                    prev_digit = true;
+                }
                 continue;
             }
             prev_digit = false;
@@ -931,24 +1166,35 @@ uniform float g_Daytime;\n";
         std::fs::remove_dir_all(fails_dir).ok();
         std::fs::create_dir_all(fails_dir).ok();
 
-        let limit: usize = std::env::var("MURAL_SCAN_LIMIT").ok()
-            .and_then(|s| s.parse().ok()).unwrap_or(0);
+        let limit: usize = std::env::var("MURAL_SCAN_LIMIT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
 
         let workshop_dirs = [
             "/home/peter/.steam/steam/steamapps/workshop/content/431960",
             "/home/peter/.local/share/Steam/steamapps/workshop/content/431960",
         ];
-        let workshop_dir = workshop_dirs.iter().map(std::path::Path::new).find(|p| p.exists());
+        let workshop_dir = workshop_dirs
+            .iter()
+            .map(std::path::Path::new)
+            .find(|p| p.exists());
         let workshop_dir = match workshop_dir {
             Some(d) => d,
-            None => { println!("No workshop dir found, skipping."); return; }
+            None => {
+                println!("No workshop dir found, skipping.");
+                return;
+            }
         };
 
         let mut log = std::fs::File::create("/tmp/mural-val-progress.log").expect("log");
-        let mut entries: Vec<_> = std::fs::read_dir(workshop_dir).expect("read").flatten().collect();
+        let mut entries: Vec<_> = std::fs::read_dir(workshop_dir)
+            .expect("read")
+            .flatten()
+            .collect();
         entries.sort_by_key(|e| e.file_name());
 
-        let mut n_wp = 0usize;          // scene wallpapers processed
+        let mut n_wp = 0usize; // scene wallpapers processed
         let mut n_wp_convert_fail = 0usize;
         let mut n_shaders = 0usize;
         let mut n_ok = 0usize;
@@ -956,36 +1202,61 @@ uniform float g_Daytime;\n";
         let mut err_hist: BTreeMap<String, (usize, String)> = BTreeMap::new();
 
         for entry in &entries {
-            if limit != 0 && n_wp >= limit { break; }
+            if limit != 0 && n_wp >= limit {
+                break;
+            }
             let we_dir = entry.path();
             let wid = entry.file_name().to_string_lossy().to_string();
             let proj = we_dir.join("project.json");
-            if !proj.exists() { continue; }
+            if !proj.exists() {
+                continue;
+            }
             let raw = std::fs::read_to_string(&proj).unwrap_or_default();
-            let wtype = serde_json::from_str::<serde_json::Value>(&raw).ok()
-                .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|s| s.to_lowercase()))
+            let wtype = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(|t| t.as_str())
+                        .map(|s| s.to_lowercase())
+                })
                 .unwrap_or_default();
-            if wtype != "scene" { continue; }
+            if wtype != "scene" {
+                continue;
+            }
             n_wp += 1;
 
             let r = match convert_wallpaper(&we_dir) {
                 Ok(r) => r,
-                Err(_) => { n_wp_convert_fail += 1; writeln!(log, "[{n_wp}] CONVFAIL {wid}").ok(); log.flush().ok(); continue; }
+                Err(_) => {
+                    n_wp_convert_fail += 1;
+                    writeln!(log, "[{n_wp}] CONVFAIL {wid}").ok();
+                    log.flush().ok();
+                    continue;
+                }
             };
             let dir = std::path::PathBuf::from(&r.path);
             let manifest: MuralManifest = match std::fs::read_to_string(dir.join("mural.json"))
-                .ok().and_then(|s| serde_json::from_str(&s).ok()) {
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+            {
                 Some(m) => m,
-                None => { std::fs::remove_dir_all(&dir).ok(); continue; }
+                None => {
+                    std::fs::remove_dir_all(&dir).ok();
+                    continue;
+                }
             };
 
             let mut wp_bad = 0usize;
             for layer in &manifest.layers {
-                if layer.layer_type != LayerType::Shader && layer.layer_type != LayerType::Particle {
+                if layer.layer_type != LayerType::Shader && layer.layer_type != LayerType::Particle
+                {
                     continue;
                 }
                 // Collect (file, extra props) for the main src + each pass.
-                let mut targets: Vec<(String, &std::collections::HashMap<String, crate::wallpaper::manifest::PropertyDef>)> = Vec::new();
+                let mut targets: Vec<(
+                    String,
+                    &std::collections::HashMap<String, crate::wallpaper::manifest::PropertyDef>,
+                )> = Vec::new();
                 if let Some(src) = &layer.src {
                     targets.push((src.clone(), &layer.properties));
                 }
@@ -1013,7 +1284,8 @@ uniform float g_Daytime;\n";
                         n_bad += 1;
                         wp_bad += 1;
                         let key = norm_glslang_err(&errout);
-                        err_hist.entry(key)
+                        err_hist
+                            .entry(key)
                             .and_modify(|(c, _)| *c += 1)
                             .or_insert((1, format!("{wid}/{file}")));
                         // Save the failing assembled shader + error for inspection.
@@ -1028,16 +1300,31 @@ uniform float g_Daytime;\n";
             std::fs::remove_dir_all(&dir).ok();
         }
 
-        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 / b as f64 * 100.0 };
+        let pct = |a: usize, b: usize| {
+            if b == 0 {
+                0.0
+            } else {
+                a as f64 / b as f64 * 100.0
+            }
+        };
         let mut rep = String::new();
         rep.push_str("=== Mural Shader ES-3.00 Validation (glslangValidator) ===\n\n");
         rep.push_str(&format!("Scene wallpapers     : {n_wp}\n"));
         rep.push_str(&format!("  convert failures   : {n_wp_convert_fail}\n"));
         rep.push_str(&format!("Shaders validated    : {n_shaders}\n"));
-        rep.push_str(&format!("  compile OK         : {n_ok:5}  ({:.1}%)\n", pct(n_ok, n_shaders)));
-        rep.push_str(&format!("  compile FAIL       : {n_bad:5}  ({:.1}%)\n\n", pct(n_bad, n_shaders)));
+        rep.push_str(&format!(
+            "  compile OK         : {n_ok:5}  ({:.1}%)\n",
+            pct(n_ok, n_shaders)
+        ));
+        rep.push_str(&format!(
+            "  compile FAIL       : {n_bad:5}  ({:.1}%)\n\n",
+            pct(n_bad, n_shaders)
+        ));
 
-        let mut ranked: Vec<_> = err_hist.iter().map(|(k, (c, ex))| (k.clone(), *c, ex.clone())).collect();
+        let mut ranked: Vec<_> = err_hist
+            .iter()
+            .map(|(k, (c, ex))| (k.clone(), *c, ex.clone()))
+            .collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1));
         rep.push_str("── glslang error patterns (count × pattern — example) ──\n");
         for (k, c, ex) in &ranked {

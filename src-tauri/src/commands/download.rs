@@ -244,10 +244,7 @@ pub async fn get_wallpaper_path(
     workshop_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    log::info!(
-        "get_wallpaper_path called for workshop_id: {}",
-        workshop_id
-    );
+    log::info!("get_wallpaper_path called for workshop_id: {}", workshop_id);
 
     let path = state
         .steam_session

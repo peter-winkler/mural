@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::wallpaper::pkg::PkgArchive;
 use super::assets;
-use super::shader::{parse_combo_defaults, evaluate_preprocessor, fix_int_float_arithmetic};
+use super::shader::{evaluate_preprocessor, fix_int_float_arithmetic, parse_combo_defaults};
+use crate::wallpaper::pkg::PkgArchive;
 
 /// Convert a WE vertex shader to Mural-compatible GLSL ES 3.00.
 ///
@@ -86,15 +86,28 @@ pub fn convert_we_vertex(src: &str, assets_dir: Option<&Path>) -> String {
 
         // Drop engine-internal uniforms
         let engine_uniforms = [
-            "g_Time", "g_Resolution", "g_ModelViewProjectionMatrix",
-            "g_ModelViewProjectionMatrixInverse", "g_EffectTextureProjectionMatrix",
-            "g_LayerModelMatrix", "g_ModelMatrix", "g_PointerPosition",
-            "g_PointerPositionLast", "g_PointerState", "g_Frametime", "g_Screen",
+            "g_Time",
+            "g_Resolution",
+            "g_ModelViewProjectionMatrix",
+            "g_ModelViewProjectionMatrixInverse",
+            "g_EffectTextureProjectionMatrix",
+            "g_LayerModelMatrix",
+            "g_ModelMatrix",
+            "g_PointerPosition",
+            "g_PointerPositionLast",
+            "g_PointerState",
+            "g_Frametime",
+            "g_Screen",
             // g_TextureNResolution: declared vec4 in WE vertex shaders but vec2 in the
             // harness fragment preamble — dropping avoids a type-mismatch link error.
-            "g_Texture0Resolution", "g_Texture1Resolution", "g_Texture2Resolution",
-            "g_Texture3Resolution", "g_Texture4Resolution", "g_Texture5Resolution",
-            "g_Texture6Resolution", "g_Texture7Resolution",
+            "g_Texture0Resolution",
+            "g_Texture1Resolution",
+            "g_Texture2Resolution",
+            "g_Texture3Resolution",
+            "g_Texture4Resolution",
+            "g_Texture5Resolution",
+            "g_Texture6Resolution",
+            "g_Texture7Resolution",
         ];
         if t.starts_with("uniform ") && engine_uniforms.iter().any(|n| t.contains(n)) {
             continue;
@@ -190,7 +203,8 @@ mod tests {
 
     #[test]
     fn test_convert_we_vertex_strips_version_and_precision() {
-        let src = "#version 120\nprecision mediump float;\nvoid main() { gl_Position = vec4(0.0); }\n";
+        let src =
+            "#version 120\nprecision mediump float;\nvoid main() { gl_Position = vec4(0.0); }\n";
         let out = convert_we_vertex(src, None);
         // Only the harness-injected #version 300 es should appear, not the original
         assert_eq!(out.matches("#version").count(), 1);
@@ -232,7 +246,8 @@ mod tests {
 
     #[test]
     fn test_convert_we_vertex_drops_engine_uniforms() {
-        let src = "uniform mat4 g_ModelViewProjectionMatrix;\nuniform float g_Time;\nvoid main() {}\n";
+        let src =
+            "uniform mat4 g_ModelViewProjectionMatrix;\nuniform float g_Time;\nvoid main() {}\n";
         let out = convert_we_vertex(src, None);
         assert!(!out.contains("uniform mat4 g_ModelViewProjectionMatrix;"));
         assert!(!out.contains("uniform float g_Time;"));
@@ -240,7 +255,8 @@ mod tests {
 
     #[test]
     fn test_convert_we_vertex_replaces_mvp_in_body() {
-        let src = "void main() { gl_Position = g_ModelViewProjectionMatrix * vec4(a_Position, 1.0); }\n";
+        let src =
+            "void main() { gl_Position = g_ModelViewProjectionMatrix * vec4(a_Position, 1.0); }\n";
         let out = convert_we_vertex(src, None);
         assert!(!out.contains("g_ModelViewProjectionMatrix"));
         assert!(out.contains("mat4(1.0)"));
@@ -327,7 +343,10 @@ mod tests {
     fn test_convert_we_vertex_effect_projection_matrix_replaced() {
         let src = "uniform mat4 g_EffectTextureProjectionMatrixInverse;\nvoid main() { mat3 m = mat3(g_EffectTextureProjectionMatrixInverse); }\n";
         let out = convert_we_vertex(src, None);
-        assert!(!out.contains("g_EffectTextureProjectionMatrixInverse"), "matrix not replaced: {out}");
+        assert!(
+            !out.contains("g_EffectTextureProjectionMatrixInverse"),
+            "matrix not replaced: {out}"
+        );
         assert!(out.contains("mat4(1.0)"), "{out}");
     }
 
