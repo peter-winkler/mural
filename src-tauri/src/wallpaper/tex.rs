@@ -26,7 +26,7 @@
 //!
 //! | TextureFormat | FIF         | Compression | Handling        |
 //! |---------------|-------------|-------------|-----------------|
-//! | ARGB8888 (0)  | raw (-1)    | 0 or 1 (LZ4)| BGRA→RGBA PNG  |
+//! | ARGB8888 (0)  | raw (-1)    | 0 or 1 (LZ4)| RGBA PNG        |
 //! | ARGB8888 (0)  | JPEG (2)    | 0           | JPEG passthrough|
 //! | ARGB8888 (0)  | PNG  (13)   | 0           | PNG passthrough |
 //! | R8 (9)        | raw (-1)    | 0 or 1 (LZ4)| grayscale PNG   |
@@ -173,18 +173,15 @@ fn extract_tex_as(
 
     let decoded: image::DynamicImage = match hdr.format {
         FMT_ARGB8888 => {
-            // WE stores pixels as little-endian u32 ARGB: in memory bytes are B,G,R,A.
+            // Despite the name, the bytes are R,G,B,A in memory (RePKG and
+            // linux-wallpaperengine upload them as GL_RGBA unswapped). Evidence:
+            // WE's tangent-space waterripplenormal.tex has its high Z in byte 2,
+            // and 1236288449's warm main texture came out blue when swapped.
             let expected = (sw as usize) * (sh as usize) * 4;
             if raw.len() < expected {
                 bail!("Texture '{}': ARGB8888 needs {} bytes, got {}", basename, expected, raw.len());
             }
-            let mut rgba = Vec::with_capacity(expected);
-            for chunk in raw[..expected].chunks_exact(4) {
-                rgba.push(chunk[2]); // R
-                rgba.push(chunk[1]); // G
-                rgba.push(chunk[0]); // B
-                rgba.push(chunk[3]); // A
-            }
+            let rgba = raw[..expected].to_vec();
             image::DynamicImage::ImageRgba8(
                 image::RgbaImage::from_raw(sw, sh, rgba).context("ARGB8888: RgbaImage creation failed")?,
             )
@@ -659,11 +656,11 @@ pub(crate) mod tests {
 
     #[test]
     fn test_extract_argb8888_raw() {
-        // 2×1 pixels: B=0xff,G=0,R=0,A=0xff (blue pixel) and B=0,G=0xff,R=0,A=0xff (green)
+        // 2×1 pixels stored R,G,B,A: red, then green.
         let pixels: Vec<u8> = vec![
-            0xff, 0x00, 0x00, 0xff, // BGRA blue
-            0x00, 0xff, 0x00, 0xff,
-        ]; // BGRA green
+            0xff, 0x00, 0x00, 0xff, // red
+            0x00, 0xff, 0x00, 0xff, // green
+        ];
         let data = build_texv(FMT_ARGB8888, 2, 1, FIF_UNKNOWN, 0, 0, &pixels);
         let dir = std::env::temp_dir();
         let mut w = vec![];
@@ -671,10 +668,10 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
-        // Load back and verify channel swap BGRA→RGBA
+        // Byte order is kept: no BGRA swap.
         let img = image::open(&out).unwrap().into_rgba8();
-        assert_eq!(img.get_pixel(0, 0).0, [0x00, 0x00, 0xff, 0xff]); // RGBA: blue
-        assert_eq!(img.get_pixel(1, 0).0, [0x00, 0xff, 0x00, 0xff]); // RGBA: green
+        assert_eq!(img.get_pixel(0, 0).0, [0xff, 0x00, 0x00, 0xff]); // red
+        assert_eq!(img.get_pixel(1, 0).0, [0x00, 0xff, 0x00, 0xff]); // green
     }
 
     #[test]
@@ -778,10 +775,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_extract_argb8888_lz4() {
-        // Compress a 2×1 BGRA image with lz4 and verify extraction
+        // Compress a 2×1 RGBA image with lz4 and verify extraction
         let pixels: Vec<u8> = vec![
-            0xff, 0x00, 0x00, 0xff, // BGRA: blue
-            0x00, 0x00, 0xff, 0xff, // BGRA: red
+            0xff, 0x00, 0x00, 0xff, // red
+            0x00, 0x00, 0xff, 0xff, // blue
         ];
         let uncompressed = pixels.len() as u32;
         let compressed = lz4_flex::compress(&pixels);
@@ -801,8 +798,8 @@ pub(crate) mod tests {
             .unwrap();
         assert!(w.is_empty(), "unexpected warnings: {w:?}");
         let img = image::open(&out).unwrap().into_rgba8();
-        assert_eq!(img.get_pixel(0, 0).0, [0x00, 0x00, 0xff, 0xff]); // blue → RGBA
-        assert_eq!(img.get_pixel(1, 0).0, [0xff, 0x00, 0x00, 0xff]); // red  → RGBA
+        assert_eq!(img.get_pixel(0, 0).0, [0xff, 0x00, 0x00, 0xff]); // red
+        assert_eq!(img.get_pixel(1, 0).0, [0x00, 0x00, 0xff, 0xff]); // blue
     }
 
     #[test]

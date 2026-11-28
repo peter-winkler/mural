@@ -9,8 +9,24 @@ use std::collections::HashMap;
 pub fn we_value_to_f64(v: &serde_json::Value) -> Option<f64> {
     match v {
         serde_json::Value::Number(n) => n.as_f64(),
-        serde_json::Value::Object(m) => m.get("value").and_then(|x| x.as_f64()),
+        serde_json::Value::Object(m) => m.get("value").and_then(we_value_to_f64),
         serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Extract a bool from a plain WE field or recursively from its property-bound
+/// `{ "value": ... }` wrapper.
+pub fn we_value_to_bool(v: &serde_json::Value) -> Option<bool> {
+    match v {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::Object(m) => m.get("value").and_then(we_value_to_bool),
+        serde_json::Value::Number(n) => n.as_i64().map(|n| n != 0),
+        serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -68,6 +84,8 @@ pub struct WeProject {
 
 #[derive(Debug, Deserialize)]
 pub struct WeGeneral {
+    #[serde(default, rename = "supportsaudioprocessing")]
+    pub supports_audio_processing: bool,
     pub properties: Option<HashMap<String, WeProperty>>,
     #[serde(rename = "orthogonalprojection")]
     pub orthogonal_projection: Option<WeProjection>,
@@ -117,6 +135,30 @@ pub struct WeScene {
 pub struct WeSceneGeneral {
     #[serde(rename = "orthogonalprojection")]
     pub orthogonal_projection: Option<WeProjection>,
+    #[serde(default)]
+    pub bloom: serde_json::Value,
+    #[serde(default, rename = "bloomstrength")]
+    pub bloom_strength: serde_json::Value,
+    #[serde(default, rename = "bloomthreshold")]
+    pub bloom_threshold: serde_json::Value,
+    #[serde(default)]
+    pub hdr: serde_json::Value,
+    #[serde(default, rename = "cameraparallax")]
+    pub camera_parallax: serde_json::Value,
+    #[serde(default, rename = "cameraparallaxamount")]
+    pub camera_parallax_amount: serde_json::Value,
+    #[serde(default, rename = "cameraparallaxmouseinfluence")]
+    pub camera_parallax_mouse_influence: serde_json::Value,
+    #[serde(default, rename = "cameraparallaxdelay")]
+    pub camera_parallax_delay: serde_json::Value,
+    #[serde(default, rename = "camerashake")]
+    pub camera_shake: serde_json::Value,
+    #[serde(default, rename = "camerashakeamplitude")]
+    pub camera_shake_amplitude: serde_json::Value,
+    #[serde(default, rename = "camerashakespeed")]
+    pub camera_shake_speed: serde_json::Value,
+    #[serde(default, rename = "camerashakeroughness")]
+    pub camera_shake_roughness: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -132,6 +174,9 @@ pub struct WeObject {
     // `{"user": "<prop>", "value": <number>}` or animates it — accept any form.
     #[serde(default)]
     pub alpha: WeScalar,
+    /// Object colour, "r g b" in 0–1 (solid layers fill with it).
+    #[serde(default)]
+    pub color: serde_json::Value,
     // WE stores these as space-separated strings: "x y z"
     // They may also be absent (separators, sound-only objects, etc.)
     #[serde(default)]
@@ -143,6 +188,14 @@ pub struct WeObject {
     /// Pixel size of an image object ("w h"); drawn `size × scale` large.
     #[serde(default)]
     pub size: serde_json::Value,
+    /// Per-axis Wallpaper Engine camera parallax depth (usually "x y").
+    #[serde(default, rename = "parallaxDepth")]
+    pub parallax_depth: serde_json::Value,
+    /// `copybackground` layers sample the scene behind them; a solid layer that
+    /// also carries effects provides that composite context without drawing
+    /// itself. Accept any form (plain bool or `{value: bool}`) for safety.
+    #[serde(default)]
+    pub copybackground: serde_json::Value,
     pub effects: Option<Vec<WeEffect>>,
     pub text: Option<serde_json::Value>,
     pub particle: Option<serde_json::Value>,

@@ -680,6 +680,14 @@ export interface InputConfig {
   filter?: TextureFilter;
 }
 
+export interface WeParallax {
+  enabled: boolean;
+  amount: number;
+  influence: number;
+  delay: number;
+  depth: [number, number];
+}
+
 export interface LayerDef {
   id: string;
   name: string;
@@ -695,8 +703,10 @@ export interface LayerDef {
   color?: string;
   /** Spatial transform. Omitted = identity (fullscreen, no rotation). */
   transform?: LayerTransform;
-  /** Mouse-parallax strength. 0 = static. */
+  /** Native Mural mouse-parallax strength. 0 = static. */
   parallax?: number;
+  /** Converted Wallpaper Engine per-axis camera-parallax contract. */
+  we_parallax?: WeParallax;
   /** iChannel inputs for shader layers: channel index (0-3) → source layer ID. */
   inputs?: Record<number, string>;
   /** Layer ID to use as an alpha mask (luminance → alpha multiplier). */

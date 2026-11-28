@@ -75,6 +75,14 @@ pub fn convert_we_glsl_ctx(
 
     // 1. Parse COMBO defaults from annotation comments
     let mut combos = parse_combo_defaults(src);
+    // A permutation used by the fragment may be declared only by its paired
+    // vertex shader (e.g. the number of rays in Shine). Keep fragment defaults
+    // on conflicts; explicit scene values are applied below.
+    if let Some(vertex) = ctx.vertex_src.as_deref() {
+        for (name, default) in parse_combo_defaults(vertex) {
+            combos.entry(name).or_insert(default);
+        }
+    }
 
     // Derive texture-presence combos
     derive_texture_combos(src, &ctx.assigned_slots, &mut combos);
@@ -86,6 +94,10 @@ pub fn convert_we_glsl_ctx(
 
     // 2. Evaluate `#if/#ifdef/#ifndef/#elif/#else/#endif` using those defaults
     let src = evaluate_preprocessor(src, &combos);
+    // WE's built-in effects/transform applies its authored transform to the UV
+    // varying in MODE 0. Preserve that exact vertex-side convention before the
+    // ordinary v_TexCoord -> vUv fallback discards it.
+    let src = apply_builtin_transform_uv(src, ctx, &combos);
     // Inline the effect's vertex shader so its varyings (v_TexCoordMask,
     // v_Cycles, …) are computed per pixel with their real types and values,
     // instead of falling back to the static stubs in the preamble.
@@ -239,8 +251,11 @@ pub fn convert_we_glsl_ctx(
                 extracted_props.insert(name, prop);
                 continue;
             }
-            Some(MaterialUniformResult::BakedConst(replacement)) => {
-                out.push(replacement);
+            Some(MaterialUniformResult::BakedConst(ty, name, mat_key, default)) => {
+                let scene_val = mat_key
+                    .as_ref()
+                    .and_then(|k| ctx.const_shader_values.get(k));
+                out.push(baked_vector_decl(&ty, &name, &default, scene_val));
                 continue;
             }
             None => {}
@@ -308,7 +323,15 @@ pub fn convert_we_glsl_ctx(
     };
 
     // Fix GLSL ES 1.00 strict int/float type mismatches.
-    let body = match try_ast_int_float_fix(&body, &property_uniform_types) {
+    // COMBO constants become `#define NAME <int>` only after this pass, so give
+    // the type fixer their type now (2801953171: `float * RESOLUTION`).
+    let mut typed_globals = property_uniform_types.clone();
+    for name in combos.keys() {
+        if !typed_globals.iter().any(|(n, _)| n == name) {
+            typed_globals.push((name.clone(), "int".to_string()));
+        }
+    }
+    let body = match try_ast_int_float_fix(&body, &typed_globals) {
         Some(ast_fixed) => fix_int_float_arithmetic(&ast_fixed),
         None => fix_int_float_arithmetic(&body),
     };
@@ -1008,7 +1031,49 @@ fn is_we_varying_decl(line: &str) -> bool {
 
 enum MaterialUniformResult {
     Property(String, Option<String>, PropertyDef),
-    BakedConst(String),
+    /// A vector constant the UI has no property kind for: baked into a
+    /// global (`glsl_type`, name, material key, default components).
+    BakedConst(String, String, Option<String>, Vec<f64>),
+}
+
+/// `vecN name = vecN(...);` for a baked material vector, from the scene's
+/// value for it (`"x y"`, a number, or `{"value": ...}`) or else its default,
+/// padded with zeros.
+fn baked_vector_decl(
+    ty: &str,
+    name: &str,
+    default: &[f64],
+    scene_val: Option<&JsonValue>,
+) -> String {
+    let n: usize = ty.trim_start_matches("vec").parse().unwrap_or(4);
+    let scene_val = scene_val.map(|v| v.get("value").unwrap_or(v));
+    let from_scene: Option<Vec<f64>> = scene_val
+        .and_then(|v| match v {
+            JsonValue::String(s) => Some(
+                s.split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect(),
+            ),
+            JsonValue::Number(x) => x.as_f64().map(|x| vec![x; n]),
+            _ => None,
+        })
+        .filter(|v: &Vec<f64>| !v.is_empty());
+    let vals = from_scene.as_deref().unwrap_or(default);
+    let mut comps: Vec<String> = vals
+        .iter()
+        .take(n)
+        .map(|f| {
+            if f.fract() == 0.0 && f.abs() < 1e15 {
+                format!("{}.0", *f as i64)
+            } else {
+                format!("{f}")
+            }
+        })
+        .collect();
+    while comps.len() < n {
+        comps.push("0.0".to_string());
+    }
+    format!("{ty} {name} = {ty}({});", comps.join(", "))
 }
 
 fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
@@ -1096,8 +1161,8 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
                 uniform: Some(name.to_string()),
             }
         }
-        "vec3" | "vec4" => {
-            let n = if glsl_type == "vec3" { 3usize } else { 4 };
+        "vec2" | "vec3" | "vec4" => {
+            let n: usize = glsl_type[3..].parse().unwrap_or(4);
             let floats: Vec<f64> = default_val
                 .as_str()
                 .unwrap_or("")
@@ -1105,7 +1170,7 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
                 .filter_map(|s| s.parse::<f64>().ok())
                 .collect();
 
-            if floats.len() >= n && floats.iter().all(|&v| (0.0..=1.0).contains(&v)) {
+            if n >= 3 && floats.len() >= n && floats.iter().all(|&v| (0.0..=1.0).contains(&v)) {
                 let hex = we_rgb_to_hex(
                     &floats[..3]
                         .iter()
@@ -1120,30 +1185,12 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
                     uniform: Some(name.to_string()),
                 }
             } else {
-                let comps: Vec<String> = {
-                    let mut v: Vec<String> = floats[..floats.len().min(n)]
-                        .iter()
-                        .map(|f| {
-                            if f.fract() == 0.0 {
-                                format!("{}.0", *f as i64)
-                            } else {
-                                format!("{}", f)
-                            }
-                        })
-                        .collect();
-                    while v.len() < n {
-                        v.push("0.0".to_string());
-                    }
-                    v
-                };
-                let replacement = format!(
-                    "{} {} = {}({});",
-                    glsl_type,
-                    name,
-                    glsl_type,
-                    comps.join(", ")
-                );
-                return Some(MaterialUniformResult::BakedConst(replacement));
+                return Some(MaterialUniformResult::BakedConst(
+                    glsl_type.to_string(),
+                    name.to_string(),
+                    mat_key,
+                    floats,
+                ));
             }
         }
         _ => return None,
@@ -1157,7 +1204,7 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
 }
 
 /// Convert a WE `"R G B"` float-triplet string to `"#rrggbb"` hex.
-fn we_rgb_to_hex(s: &str) -> Option<String> {
+pub(super) fn we_rgb_to_hex(s: &str) -> Option<String> {
     let parts: Vec<f64> = s
         .split_whitespace()
         .filter_map(|x| x.parse().ok())
@@ -1444,14 +1491,31 @@ fn inline_vertex_varyings(
         .collect();
 
     let re_define = Regex::new(r"(?m)^\s*#define\s+(\w+)").unwrap();
-    let frag_define_lines: HashMap<String, String> = frag
-        .lines()
-        .filter_map(|l| {
-            re_define
-                .captures(l)
-                .map(|c| (c[1].to_string(), l.trim().to_string()))
-        })
-        .collect();
+    // Only treat *top-level* fragment #defines as shared with the vertex stage.
+    // A #define inside a function body (e.g. `#define res …` inside main()) is
+    // position-dependent: it is hoisted to just before that function later, so it
+    // does NOT cover the inlined `_we_vertex_main()` spliced before main(). WE
+    // compiles the two stages separately, so the vertex's own #define must be
+    // kept in that case.
+    let mut frag_define_lines: HashMap<String, String> = HashMap::new();
+    {
+        let mut depth = 0i32;
+        for l in frag.lines() {
+            let t = l.trim_start();
+            if depth == 0 && t.starts_with('#') {
+                if let Some(c) = re_define.captures(l) {
+                    frag_define_lines.insert(c[1].to_string(), l.trim().to_string());
+                }
+            }
+            for ch in l.chars() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth = (depth - 1).max(0),
+                    _ => {}
+                }
+            }
+        }
+    }
     // Macros the vertex code defines differently: WE compiles the stages
     // separately, so the vertex code keeps its own value under another name.
     let mut shadowed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -1582,6 +1646,82 @@ fn inline_vertex_varyings(
         merged,
         inlined_names.iter().map(|s| s.to_string()).collect(),
     ))
+}
+
+/// Reproduce the installed WE `effects/transform` vertex shader's MODE 0 UV
+/// convention. MODE 1 transforms geometry and deliberately remains outside this
+/// fragment converter; scene geometry/translation handling must not be changed.
+fn apply_builtin_transform_uv(
+    frag: String,
+    ctx: &WeGlslContext,
+    combos: &HashMap<String, i64>,
+) -> String {
+    let Some(vertex) = ctx.vertex_src.as_deref() else {
+        return frag;
+    };
+    if combos.get("MODE").copied().unwrap_or(0) != 0
+        || !vertex.contains("uniform vec2 g_Offset")
+        || !vertex.contains("uniform vec2 g_Scale")
+        || !vertex.contains("uniform float g_Direction")
+        || !vertex.contains("v_TexCoord = applyFx(v_TexCoord)")
+        || !uses_word(&frag, "v_TexCoord")
+    {
+        return frag;
+    }
+
+    let value = |key: &str| {
+        ctx.const_shader_values
+            .get(key)
+            .map(|v| v.get("value").unwrap_or(v))
+    };
+    let vector = |key: &str, default: [f64; 2]| {
+        let Some(v) = value(key) else {
+            return default;
+        };
+        if let Some(n) = v.as_f64() {
+            return [n, n];
+        }
+        let vals: Vec<f64> = v
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if vals.len() >= 2 {
+            [vals[0], vals[1]]
+        } else {
+            default
+        }
+    };
+    let scalar = |key: &str, default: f64| {
+        value(key)
+            .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(default)
+    };
+    let scale = vector("scale", [1.0, 1.0]);
+    let offset = vector("offset", [0.0, 0.0]);
+    let angle = scalar("angle", 0.0);
+    let literal = |v: f64| {
+        if v.fract() == 0.0 {
+            format!("{v:.1}")
+        } else {
+            v.to_string()
+        }
+    };
+    let helper = format!(
+        "\n// Mural: WE effects/transform MODE 0 UV semantics\n\
+         vec2 _we_transform_uv(vec2 v) {{\n\
+         \x20   v = rotateVec2(v - vec2(0.5), {});\n\
+         \x20   return (v + vec2({}, {})) * vec2({}, {}) + vec2(0.5);\n\
+         }}\n",
+        literal(angle),
+        literal(offset[0]),
+        literal(offset[1]),
+        literal(scale[0]),
+        literal(scale[1]),
+    );
+    let transformed = replace_word(&frag, "v_TexCoord", "_we_transform_uv(vUv)");
+    format!("{helper}{transformed}")
 }
 
 // ── Array-varying (blur tap-coordinate) reconstruction ──────────────────────────
@@ -1852,6 +1992,21 @@ fn inject_into_main(body: &str, block: &str) -> String {
 // ── Identifier remapping ──────────────────────────────────────────────────────
 
 fn remap_line(line: &str, skip_texcoord: bool) -> String {
+    // WE shaders often `#define iResolution` from g_TexelSize/g_Resolution to get
+    // the screen size in pixels. The harness already provides `iResolution` as a
+    // `uniform vec2`, and both those globals remap to `iResolution` below — so
+    // keeping the define yields a self-referential macro that fails to compile.
+    // Drop such defines; the uniform already carries the right value.
+    {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("#define iResolution") {
+            let is_name_end = !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            let is_self_ref = line.contains("g_TexelSize") || line.contains("g_Resolution");
+            if is_name_end && is_self_ref {
+                return String::new();
+            }
+        }
+    }
     let mut s = line.to_string();
 
     // Remap sampler references g_TextureN → iChannelN, but never the resolution
@@ -1881,7 +2036,11 @@ fn remap_line(line: &str, skip_texcoord: bool) -> String {
     s = replace_word(&s, "g_ModelMatrix", "mat4(1.0)");
     s = replace_word(&s, "g_PointerPosition", "(iMouse/iResolution)");
     s = replace_word(&s, "g_PointerPositionLast", "(iMouse/iResolution)");
-    s = replace_word(&s, "g_PointerState", "0.0");
+    s = replace_word(&s, "g_PointerState", "vec4(iMouse/iResolution, 0.0, 0.0)");
+    // WE fragment shaders read `gl_Position` as the interpolated clip-space
+    // vertex position; for a fullscreen quad that is vUv*2-1. Without this the
+    // identifier is undeclared in a fragment shader (`noise(gl_Position.xy)`).
+    s = replace_word(&s, "gl_Position", "vec4(vUv * 2.0 - 1.0, 0.0, 1.0)");
     s = replace_word(&s, "g_Frametime", "(1.0/60.0)");
     s = replace_word(&s, "g_Screen", "iResolution");
     s = replace_word(&s, "g_ModelViewProjectionMatrix", "mat4(1.0)");
@@ -2172,7 +2331,11 @@ pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) ->
                     active = false;
                 }
             }
-        } else if t == "#else" {
+        } else if t == "#else"
+            || t.starts_with("#else ")
+            || t.starts_with("#else\t")
+            || t.starts_with("#else/")
+        {
             if let Some(frame) = stack.last_mut() {
                 active = frame.parent_active && !frame.any_branch_taken;
                 if active {
@@ -2207,6 +2370,11 @@ fn eval_condition(cond: &str, vals: &HashMap<String, i64>) -> bool {
         t.parse::<i64>().unwrap_or(0)
     }
     let cond = cond.trim();
+    // WE writes trailing comments on condition lines (`#if TYPE == 4 // Cutout …`).
+    // Without stripping them, `resolve` sees `"4 // Cutout…"`, fails to parse it
+    // as an int, and falls back to 0 — so `TYPE == 4` matches TYPE==0 and every
+    // `#if TYPE == N // comment` block is taken (the `offset` redefinition bug).
+    let cond = cond.split("//").next().unwrap_or(cond).trim();
     // Boolean combinations (precedence: && binds tighter than ||). WE shaders use
     // e.g. `#if SHAPE == CIRCLE_INNER || SHAPE == CIRCLE_OUTER`.
     if cond.contains("||") {
@@ -2725,9 +2893,16 @@ fn fix_int_variable_casts(body: &str) -> String {
                     .replace_all(&s, format!("${{1}}float({var})"))
                     .into_owned();
             }
-            // intvar OP → float(intvar) OP
-            if let Ok(re) = Regex::new(&format!(r"\b{}\b(\s*[+\-*/])", regex::escape(var))) {
-                s = re.replace_all(&s, format!("float({var})$1")).into_owned();
+            // intvar OP → float(intvar) OP. The `(^|[^.\w])` guard stops this
+            // from matching a `.x` swizzle component (`hsl.x + 1`): `.` is a word
+            // boundary, so `\bx\b` alone would turn `hsl.x` into `hsl.float(x)`
+            // whenever an unrelated `int x` exists in the shader.
+            if let Ok(re) = Regex::new(&format!(r"(^|[^.\w]){}\b(\s*[+\-*/])", regex::escape(var))) {
+                s = re
+                    .replace_all(&s, |caps: &regex::Captures| {
+                        format!("{}float({var}){}", &caps[1], &caps[2])
+                    })
+                    .into_owned();
             }
             // Undo incorrect wrapping of ++ and -- (Rust regex has no lookahead/lookbehind,
             // so we fix up the cases that were wrongly wrapped above).
@@ -2764,7 +2939,14 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
     // Literal integer immediately before an arithmetic operator (covers `2 * x`, `1 / y`)
     let re_before_op = Regex::new(r"(^|[^.\d\w])(\d+)(\s*[*/\-+])").unwrap();
     // Literal integer immediately after an arithmetic operator (covers `x * 2`, `x + 3`, etc.)
-    let re_after_op = Regex::new(r"([*/+,\-]\s*)(\d+)([^.\d])").unwrap();
+    // NOTE: `,` is deliberately excluded — comma-separated literals are function
+    // arguments or constructor components, where int literals are either required
+    // (an `int` parameter like `texSample(int x, int y, …)`) or already valid
+    // (GLSL constructors auto-convert int → float). Float-converting them turned
+    // `texSample(0, 0, …)` into `texSample(0, 0.0, …)` and broke the overload.
+    // Unary `+`/`-` signs are handled in the replace closure below, not the regex.
+    // A literal followed by a letter is suffixed (`1u`) and left alone.
+    let re_after_op = Regex::new(r"([*/+\-]\s*)(\d+)([^.\dA-Za-z_])").unwrap();
     // float/vec variable initialized from an integer literal (`float x = 1;`)
     let re_float_init =
         Regex::new(r"((?:float|vec2|vec3|vec4|mat2|mat3|mat4)\s+\w+\s*=\s*)(\d+)(\s*;)").unwrap();
@@ -2781,7 +2963,11 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 64);
     for line in body.lines() {
         let t = line.trim();
-        let processed = if t.is_empty() || t.starts_with("//") || t.starts_with('#') {
+        // A `uint`/`uvec` declaration is integer arithmetic: float-converting its
+        // literals (`uint b = (a+1)%N` → `a+1.0`) cannot compile. The AST pass
+        // gives those literals the `u` suffix instead.
+        let uint_decl = t.starts_with("uint ") || t.starts_with("uvec");
+        let processed = if t.is_empty() || t.starts_with("//") || t.starts_with('#') || uint_decl {
             line.to_string()
         } else {
             // Replace each sci-notation literal with a digit-free placeholder so
@@ -2797,7 +2983,27 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
             let s = re_before_op
                 .replace_all(&protected, "${1}${2}.0${3}")
                 .into_owned();
-            let s = re_after_op.replace_all(&s, "${1}${2}.0${3}").into_owned();
+            let s = re_after_op
+                .replace_all(&s, |caps: &regex::Captures| {
+                    let op = &caps[1];
+                    // A unary `+`/`-` is a sign, not an operator: `texSample(-1, …)`
+                    // must keep the int `-1` for its `int` parameter. Look back past
+                    // whitespace to the real context char — a sign follows an
+                    // operator/paren/comma/`=`, not an operand (word, `)`, `]`).
+                    let is_sign = (op.starts_with('-') || op.starts_with('+')) && {
+                        let start = caps.get(0).unwrap().start();
+                        match s[..start].chars().rev().find(|c| !c.is_whitespace()) {
+                            Some(c) => !(c.is_alphanumeric() || c == '_' || c == ')' || c == ']'),
+                            None => true,
+                        }
+                    };
+                    if is_sign {
+                        caps[0].to_string()
+                    } else {
+                        format!("{}{}.0{}", &caps[1], &caps[2], &caps[3])
+                    }
+                })
+                .into_owned();
             let s = re_float_init.replace_all(&s, "${1}${2}.0${3}").into_owned();
             let s = re_return_int.replace_all(&s, "${1}${2}.0${3}").into_owned();
             let mut s = re_swizzle_assign
@@ -3034,6 +3240,15 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
     }
 
     #[test]
+    fn paired_vertex_default_and_scene_override_select_fragment_branch() {
+        let mut ctx = WeGlslContext { vertex_src: Some("// [COMBO] {\"combo\":\"EDGES\",\"default\":4}".into()), ..Default::default() };
+        let src = "#if EDGES == 4\nfloat rays = 4.0;\n#else\nfloat rays = 2.0;\n#endif";
+        assert!(convert_we_glsl_ctx(src, &ctx).0.contains("rays = 4.0"));
+        ctx.combo_overrides.insert("EDGES".into(), 2);
+        assert!(convert_we_glsl_ctx(src, &ctx).0.contains("rays = 2.0"));
+    }
+
+    #[test]
     fn test_combo_evaluation_else_taken() {
         let src = "// [COMBO] {\"combo\":\"SHADING\",\"default\":7}\n\
                    #if SHADING == 100\nfloat shading = special;\n#else\nfloat shading = normal;\n#endif";
@@ -3124,6 +3339,38 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
     }
 
     #[test]
+    fn test_int_function_args_not_float_converted() {
+        // `texSample(int, int, vec2)` must keep its int arguments intact —
+        // converting them to float breaks the overload resolution. This covers
+        // both positive and negative (unary-minus) literals.
+        let src = "vec3 texSample(int x, int y, vec2 fragCoord) { return vec3(0.0); }\nvec3 c = texSample(-1, -1, vUv) + texSample(0, 0, vUv);";
+        let result = fix_int_float_arithmetic(src);
+        assert!(
+            result.contains("texSample(-1, -1, vUv)"),
+            "negative int args must stay int: {}",
+            result
+        );
+        assert!(
+            result.contains("texSample(0, 0, vUv)"),
+            "int args must stay int: {}",
+            result
+        );
+        assert!(!result.contains("-1.0") && !result.contains("0.0,"), "{}", result);
+        // Binary arithmetic must still convert: `x - 1` → `x - 1.0`.
+        let arith = fix_int_float_arithmetic("float y = x - 1;");
+        assert!(arith.contains("- 1.0"), "binary minus must convert: {}", arith);
+    }
+
+    #[test]
+    fn test_uint_literals_not_float_converted() {
+        let decl = fix_int_float_arithmetic("uint b = (a + 1u) % 64u;");
+        assert_eq!(decl, "uint b = (a + 1u) % 64u;");
+        // A suffixed literal elsewhere keeps its suffix.
+        let idx = fix_int_float_arithmetic("float v = arr[i + 1u];");
+        assert!(idx.contains("+ 1u]"), "{}", idx);
+    }
+
+    #[test]
     fn test_binary_minus_int() {
         let result = fix_int_float_arithmetic("vec3 n = v.xyz * 2.0 - 1;");
         assert!(result.contains("- 1.0"), "expected - 1.0: {}", result);
@@ -3132,6 +3379,11 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
             "raw int should be gone: {}",
             result
         );
+        // No-space case: the char right before `-` is the digit of `2.0`, which
+        // must not stop the conversion (this was the silent-blank root cause).
+        let tight = fix_int_float_arithmetic("vec3 n = g_P*2.0-1;");
+        assert!(tight.contains("2.0-1.0"), "tight float-minus-int: {}", tight);
+        assert!(fix_int_float_arithmetic("float x = f(v)-1;").contains(")-1.0"));
     }
 
     #[test]
@@ -3249,6 +3501,44 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
             "tiling y baked wrong: {}",
             out
         );
+    }
+
+    #[test]
+    fn baked_vectors_use_the_scene_value_and_include_vec2() {
+        // The sparkles ("nitro") effect: with its bounds left at zero, every
+        // pixel sparkled; the scene sets them, and a vertex vec4 too.
+        let src = concat!(
+            "uniform vec2 g_NitroRanges; // {\"default\":\"0.3 0.25\",\"material\":\"bounds\"}\n",
+            "uniform vec2 g_NitroScales; // {\"default\":\"1 2\",\"material\":\"scale\"}\n",
+            "uniform vec4 g_NitroSpeeds; // {\"default\":\"-0.1 0.7 0.1 -0.5\",\"material\":\"speed\"}\n",
+            "void main() { gl_FragColor = vec4(g_NitroRanges, g_NitroScales) + g_NitroSpeeds; }\n",
+        );
+        let ctx = WeGlslContext {
+            const_shader_values: [
+                ("bounds".to_string(), serde_json::json!("0.60000 0.60000")),
+                (
+                    "speed".to_string(),
+                    serde_json::json!({"value": "0.05 0 -0.05 0"}),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let (out, props, _) = convert_we_glsl_ctx(src, &ctx);
+        assert!(props.is_empty(), "{props:?}");
+        assert!(
+            out.contains("vec2 g_NitroRanges = vec2(0.6, 0.6);"),
+            "{out}"
+        );
+        assert!(
+            out.contains("vec2 g_NitroScales = vec2(1.0, 2.0);"),
+            "default kept: {out}"
+        );
+        assert!(
+            out.contains("vec4 g_NitroSpeeds = vec4(0.05, 0.0, -0.05, 0.0);"),
+            "{out}"
+        );
+        assert!(!out.contains("uniform vec2"), "{out}");
     }
 
     #[test]
@@ -3380,6 +3670,55 @@ void main() {
     }
 
     #[test]
+    fn test_builtin_transform_uv_identity_preserves_we_formula() {
+        let frag = r#"varying vec2 v_TexCoord;
+uniform sampler2D g_Texture0; // {"material":"Framebuffer","hidden":true}
+void main() { gl_FragColor = texSample2D(g_Texture0, v_TexCoord); }"#;
+        let vertex = r#"// [COMBO] {"material":"Mode","combo":"MODE","type":"options","default":0}
+uniform vec2 g_Offset; // {"material":"Offset","default":"0 0"}
+uniform vec2 g_Scale; // {"material":"Scale","default":"1 1"}
+uniform float g_Direction; // {"material":"Angle","default":0}
+varying vec2 v_TexCoord;
+vec2 applyFx(vec2 v) { return v; }
+void main() { v_TexCoord = applyFx(v_TexCoord); }"#;
+        let ctx = WeGlslContext {
+            vertex_src: Some(vertex.to_string()),
+            ..Default::default()
+        };
+        let (out, _, _) = convert_we_glsl_ctx(frag, &ctx);
+        assert!(out.contains("vec2 _we_transform_uv(vec2 v)"), "{out}");
+        assert!(out.contains("vec2(0.0, 0.0))*vec2(1.0, 1.0)"), "{out}");
+        assert!(out.contains("texture2D(iChannel0, _we_transform_uv(vUv))"), "{out}");
+    }
+
+    #[test]
+    fn test_builtin_transform_uv_authored_scale_angle_offset() {
+        let frag = "varying vec2 v_TexCoord;\nvoid main() { gl_FragColor = texture2D(iChannel0, v_TexCoord); }";
+        let vertex = r#"// [COMBO] {"material":"Mode","combo":"MODE","type":"options","default":0}
+uniform vec2 g_Offset; // {"material":"Offset","default":"0 0"}
+uniform vec2 g_Scale; // {"material":"Scale","default":"1 1"}
+uniform float g_Direction; // {"material":"Angle","default":0}
+varying vec2 v_TexCoord;
+vec2 applyFx(vec2 v) { return v; }
+void main() { v_TexCoord = applyFx(v_TexCoord); }"#;
+        let ctx = WeGlslContext {
+            const_shader_values: [
+                ("scale".to_string(), serde_json::json!("0.5 1")),
+                ("angle".to_string(), serde_json::json!(0.25)),
+                ("offset".to_string(), serde_json::json!("0.1 -0.2")),
+            ]
+            .into_iter()
+            .collect(),
+            vertex_src: Some(vertex.to_string()),
+            ..Default::default()
+        };
+        let (out, _, _) = convert_we_glsl_ctx(frag, &ctx);
+        assert!(out.contains("rotateVec2(v-vec2(0.5), 0.25)"), "{out}");
+        assert!(out.contains("vec2(0.1, -0.2))*vec2(0.5, 1.0)"), "{out}");
+        assert!(out.contains("texture2D(iChannel0, _we_transform_uv(vUv))"), "{out}");
+    }
+
+    #[test]
     fn test_foliage_sway_v_texcoordnoise_scaled() {
         let src = r#"
 uniform sampler2D g_Texture0; // {"hidden":true}
@@ -3432,6 +3771,18 @@ albedo += sample*(i/sampleDrop);
 }
 
 #[test]
+fn define_iResolution_from_texelsize_is_dropped() {
+    // `#define iResolution vec2(1./g_TexelSize.x, ...)` remaps to a
+    // self-referential macro (`iResolution` in terms of itself) and must be
+    // dropped — the harness `uniform vec2 iResolution` already holds screen size.
+    let out = remap_line("#define iResolution vec2(1./g_TexelSize.x, 1./g_TexelSize.y)", false);
+    assert!(out.trim().is_empty(), "should drop self-referential define: {out}");
+    // A non-screen override (texture resolution) must be preserved.
+    let kept = remap_line("#define iResolution g_Texture0Resolution.xy", false);
+    assert!(kept.contains("iResolution"), "unrelated define must be kept: {kept}");
+}
+
+#[test]
 fn texel_size_uniform_decl_is_dropped() {
     // `uniform vec2 g_TexelSize;` used to become `uniform;` (the name was
     // remapped to an expression but the declaration was kept).
@@ -3475,6 +3826,59 @@ fn texcoord_four_component_swizzle() {
     assert_eq!(remap_line("a = v_TexCoord.xyxy;", false), "a = vUv.xyxy;");
     assert_eq!(remap_line("a = v_TexCoord.xyzw;", false), "a = vUv.xyxy;");
     assert_eq!(remap_line("a = v_TexCoord.xy;", false), "a = vUv;");
+}
+
+#[test]
+fn pointer_state_keeps_a_vec4_so_swizzles_compile() {
+    // g_PointerState is a vec4; a scalar `0.0` replacement produced `0..z`
+    // (`g_PointerState.z` -> `0.0.z`), a hard GLSL syntax error.
+    let out = remap_line("float s = g_PointerState.z * 5.0;", false);
+    assert!(
+        out.contains("vec4(iMouse/iResolution, 0.0, 0.0).z"),
+        "{out}"
+    );
+    assert!(!out.contains("0.."), "{out}");
+}
+
+#[test]
+fn fragment_gl_position_maps_to_clip_space() {
+    // WE fragment shaders read `gl_Position` (interpolated clip-space vertex
+    // position); it is otherwise undeclared in a fragment shader.
+    let out = remap_line("float rnd = noise(gl_Position.xy);", false);
+    assert!(
+        out.contains("noise(vec4(vUv * 2.0 - 1.0, 0.0, 1.0).xy)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn eval_condition_ignores_trailing_comments() {
+    let mut vals = std::collections::HashMap::new();
+    vals.insert("TYPE".to_string(), 0i64);
+    // `4 // Cutout…` must not resolve to 0 (which would equal TYPE==0).
+    assert!(!eval_condition("TYPE == 4 // Cutout square + 45° cut", &vals));
+    assert!(eval_condition("TYPE == 0 // round", &vals));
+    assert!(!eval_condition("TYPE == 1 // 45° cut", &vals));
+}
+
+#[test]
+fn preprocessor_handles_else_with_trailing_comment() {
+    let src = "#if FOO\nint a = 1;\n#else // the other branch\nint a = 2;\n#endif\n";
+    let mut combos = std::collections::HashMap::new();
+    combos.insert("FOO".to_string(), 0i64);
+    let out = evaluate_preprocessor(src, &combos);
+    assert!(out.contains("int a = 2;"), "{out}");
+    assert!(!out.contains("int a = 1;"), "{out}");
+}
+
+#[test]
+fn int_cast_does_not_mangle_swizzle_components() {
+    // `hsl.x`/`hsl.y` are vec3 swizzles, not the int variables `x`/`y` declared
+    // elsewhere. Wrapping them produced `hsl.float(x)` (invalid method syntax).
+    let body = "int x = 0;\nint y = 1;\nvec3 f(vec3 hsl) {\n    return hsl.x + hsl.y - hsl.y * hsl.z;\n}";
+    let out = fix_int_variable_casts(body);
+    assert!(out.contains("hsl.x + hsl.y - hsl.y * hsl.z"), "{out}");
+    assert!(!out.contains("hsl.float"), "{out}");
 }
 
 #[test]

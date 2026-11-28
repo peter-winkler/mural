@@ -28,6 +28,7 @@ pub fn extract_effect_pipeline(
     effect: &WeEffect,
     base_layer_id: &str,
     prev_layer_id: &str,
+    self_object_id: u64,
     object_blend_mode: Option<u32>,
     warnings: &mut Vec<String>,
 ) -> Vec<ShaderPass> {
@@ -213,7 +214,12 @@ pub fn extract_effect_pipeline(
                 val
             };
             if let Some(tex_ref) = val.as_str() {
-                if let Ok(Some((filename, cfg))) = super::scene::extract_effect_texture(
+                if let Some(object_id) = super::scene::image_layer_composite_object_id(tex_ref) {
+                    inputs.insert(
+                        ch as u8,
+                        resolve_composite_input(object_id, self_object_id, prev_layer_id),
+                    );
+                } else if let Ok(Some((filename, cfg))) = super::scene::extract_effect_texture(
                     pkg, dest, &pass_id, ch as u8, tex_ref, warnings,
                 ) {
                     inputs.insert(ch as u8, filename);
@@ -259,9 +265,36 @@ pub fn extract_effect_pipeline(
     passes
 }
 
+/// Resolve an effect texture that names `_rt_imageLayerComposite_<object_id>_a`.
+///
+/// A reference to the object's OWN composite from within its own effect chain
+/// reads the composite *as built so far* (image + prior effects), which is this
+/// effect's input. Resolving it to the object's terminal layer would form a
+/// feedback cycle and leave that terminal layer consumed and never drawn (the
+/// silent blanks in 2062877434 and 3357402729). A cross-object reference keeps
+/// a marker that scene conversion rewrites to the referenced object's final
+/// effect layer once all objects exist.
+fn resolve_composite_input(object_id: u64, self_object_id: u64, prev_layer_id: &str) -> String {
+    if object_id == self_object_id {
+        prev_layer_id.to_string()
+    } else {
+        super::scene::image_layer_composite_marker(object_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_layer_composite_resolves_to_previous_layer_not_a_cycle() {
+        assert_eq!(resolve_composite_input(13, 13, "obj-13-godrays"), "obj-13-godrays");
+        assert_eq!(resolve_composite_input(13, 13, "obj-13"), "obj-13");
+        // Another object's composite stays a forward-resolvable marker.
+        let marker = crate::wallpaper::we::scene::image_layer_composite_marker(7);
+        assert_eq!(resolve_composite_input(7, 13, "obj-13"), marker);
+        assert_ne!(marker, "obj-13");
+    }
     use crate::wallpaper::pkg::PkgArchive;
 
     fn make_empty_pkg(path: &std::path::Path) -> PkgArchive {
@@ -299,6 +332,7 @@ mod tests {
             &effect,
             "obj1-bloom",
             "obj1",
+            1,
             None,
             &mut warnings,
         );

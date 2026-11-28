@@ -150,6 +150,10 @@ pub enum LayerType {
     Color,
     Text,
     Particle,
+    /// The composited layers beneath this one, within its transform's
+    /// rectangle, stretched to fill the layer: the input of the layers that
+    /// consume it (`inputs`), like an adjustment layer. Not drawn itself.
+    Backdrop,
 }
 
 /// Color stop for particle gradient.
@@ -223,6 +227,12 @@ pub struct ParticleConfig {
     /// Alpha ramps from 1→0 between `fade_out` and end of lifetime.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fade_out: Option<f64>,
+    /// Signed local XY scale applied before object rotation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sprite_scale: Option<[f64; 2]>,
+    /// Birth orientation in radians; absent preserves native random orientation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub birth_angle: Option<[f64; 2]>,
     /// Angular velocity range in radians/sec [min, max].
     /// Each particle spawns with a random angular velocity in this range.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -440,10 +450,14 @@ pub struct LayerDef {
     /// Defaults to identity — fullscreen quad, no rotation.
     #[serde(default)]
     pub transform: LayerTransform,
-    /// Mouse-parallax strength.  The layer origin is offset by `parallax × mouseCenterXY`.
-    /// 0.0 = no movement.  Typical range −2.0 – 2.0.
+    /// Native Mural mouse-parallax strength. The layer origin is offset by
+    /// `parallax × mouseCenterXY`. Kept scalar for manifest compatibility.
     #[serde(default)]
     pub parallax: f64,
+    /// Wallpaper Engine camera-parallax parameters. Converted layers use this
+    /// per-axis contract instead of the native scalar above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub we_parallax: Option<WeParallax>,
 
     // ── Phase 2: iChannel inputs and mask ─────────────────────────────────────
     /// iChannel texture inputs for shader layers.
@@ -477,6 +491,17 @@ pub struct LayerDef {
     /// Intermediate results are chained via iChannel0 automatically.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passes: Vec<ShaderPass>,
+}
+
+/// Wallpaper Engine camera parallax retained without collapsing its two depth
+/// axes. `amount`, `influence`, and `delay` are the authored scene settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WeParallax {
+    pub enabled: bool,
+    pub amount: f64,
+    pub influence: f64,
+    pub delay: f64,
+    pub depth: [f64; 2],
 }
 
 fn default_opacity() -> f64 {
@@ -627,6 +652,25 @@ pub enum AudioGainMode {
     Fixed,
 }
 
+/// Legacy SDR camera bloom authored by Wallpaper Engine scenes.
+///
+/// This is deliberately separate from layer effects: it is a final scene
+/// post-process and is only emitted by the WE converter for non-HDR scenes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LegacyBloom {
+    pub strength: f64,
+    pub threshold: f64,
+}
+
+/// Wallpaper Engine camera shake (`general.camerashake*`): a whole-scene
+/// camera offset the harness adds to every transformed layer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CameraShake {
+    pub amplitude: f64,
+    pub speed: f64,
+    pub roughness: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MuralManifest {
     pub version: String,
@@ -654,10 +698,21 @@ pub struct MuralManifest {
     /// cropping the excess; absent = layers stretch to the screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene_size: Option<[f64; 2]>,
+    /// Optional final-pass bloom for explicitly enabled legacy SDR WE scenes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_bloom: Option<LegacyBloom>,
+    /// Camera shake for WE scenes that enable it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_shake: Option<CameraShake>,
     /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
     /// uniforms): MPRIS metadata, album art, and synced lyrics.
     #[serde(default)]
     pub media: bool,
+    /// Compatibility switch: run this wallpaper's `mural-runtime` with WebKit's
+    /// DMA-BUF renderer disabled (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) for pages
+    /// it composites blank. Affects only this wallpaper's process.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_dmabuf: bool,
     #[serde(default)]
     pub properties: HashMap<String, PropertyDef>,
 

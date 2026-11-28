@@ -135,6 +135,23 @@ def first_output(env: dict) -> str:
         return "HEADLESS-1"
 
 
+def park_cursor(env: dict) -> None:
+    """Put the pointer at the output centre for Wallpaper Engine, which reads it
+    directly. Parallax scenes follow the cursor, so an unparked pointer makes
+    references depend on wherever it was left. Mural's background surface gets
+    no pointer events and assumes this same centred cursor (scene harness):
+    matched, 1819732462 scores 0.95; mismatched 0.47-0.69."""
+    try:
+        o = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], env=env,
+                                      capture_output=True, text=True, timeout=10).stdout)[0]
+        r = o["rect"]
+        cx, cy = r["x"] + r["width"] // 2, r["y"] + r["height"] // 2
+        subprocess.run(["swaymsg", "seat", "-", "cursor", "set", str(cx), str(cy)],
+                       env=env, capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
 def rss_kb(pid: int) -> int:
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
@@ -208,6 +225,7 @@ class Wallpiperd:
 
     def __init__(self, out: Path, env: dict):
         self.out, self.env, self.proc, self.starts = out, env, None, 0
+        self.mute_hung = False
 
     def start(self) -> float:
         self.starts += 1
@@ -226,7 +244,15 @@ class Wallpiperd:
             raise RuntimeError("wallpiperd did not start Wallpaper Engine within 120 s")
         secs = round(time.monotonic() - t0, 1)
         time.sleep(10)
-        self.ctl("mute")
+        # Muting only silences captures; `wallpaper64.exe -control mute` can
+        # hang indefinitely. Never let it block the run: short timeout, then
+        # kill just the stuck control process.
+        try:
+            self.ctl("mute", timeout=15)
+        except subprocess.TimeoutExpired:
+            self.mute_hung = True
+            subprocess.run(["pkill", "-f", "wallpaper64.exe -control mute"],
+                           env=self.env, capture_output=True)
         return secs
 
     def stop(self) -> None:
@@ -254,6 +280,36 @@ class Wallpiperd:
         return png.exists()
 
 
+BURST_INTERVAL = 1.0
+
+
+def grab_burst(grab, out: Path, stem: str, n: int) -> list[str]:
+    """Grab n more frames, BURST_INTERVAL apart, as <stem>-b<k>.png. Animated
+    wallpapers and video are scored on the best-matching pair of frames, since
+    one frame per renderer mostly measures where each one's clock was."""
+    names = []
+    for k in range(n):
+        time.sleep(BURST_INTERVAL)
+        png = out / f"{stem}-b{k}.png"
+        png.unlink(missing_ok=True)
+        grab(png)
+        if png.exists():
+            names.append(png.name)
+    return names
+
+
+def burst_frames(out: Path, stem: str) -> list[Path]:
+    """The primary frame plus any burst frames on disk for it."""
+    primary = out / f"{stem}.png"
+    return ([primary] if primary.exists() else []) + sorted(out.glob(f"{stem}-b*.png"))
+
+
+def best_pair(a: list[Path], b: list[Path]) -> float | None:
+    """Highest similarity over every pair of frames from a and b."""
+    scores = [similarity(x, y)[0] for x in a for y in b]
+    return max(scores) if scores else None
+
+
 def set_and_wait(wp: Wallpiperd, wid: str, out: Path, settle: float) -> dict:
     """Set a wallpaper and wait until the screen changes from what was shown
     before. Returns the set exit code, how long the switch took, and whether
@@ -261,7 +317,14 @@ def set_and_wait(wp: Wallpiperd, wid: str, out: Path, settle: float) -> dict:
     before, probe = out / "_before.png", out / "_probe.png"
     have_before = wp.grab(before)
     t0 = time.monotonic()
-    s = wp.ctl("set", wid)
+    try:
+        s = wp.ctl("set", wid)
+    except subprocess.TimeoutExpired:
+        # Wallpaper Engine died or wedged; report it as not switched so the
+        # caller restarts the daemon instead of abandoning the whole run.
+        subprocess.run(["pkill", "-f", "wallpaper64.exe -control"], capture_output=True)
+        return {"set_exit": None, "switched": False, "switch_secs": None,
+                "error": "wallpiperctl set timed out"}
     switched = False
     while time.monotonic() - t0 < 30:
         time.sleep(2)
@@ -269,12 +332,13 @@ def set_and_wait(wp: Wallpiperd, wid: str, out: Path, settle: float) -> dict:
             switched = True
             break
     secs = round(time.monotonic() - t0, 1)
+    park_cursor(wp.env)
     time.sleep(settle)
     return {"set_exit": s.returncode, "switched": switched, "switch_secs": secs if switched else None,
             "error": s.stderr.strip()[-300:] or None}
 
 
-def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float) -> dict:
+def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float, burst: int = 0) -> dict:
     """Set + grab every item on one daemon. If the screen does not change
     after a set (observed: Wallpaper Engine ignores sets after some video
     wallpapers), restart the daemon once and retry, and record that."""
@@ -290,6 +354,8 @@ def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float) -> di
                 r2 = set_and_wait(wp, d["id"], out, settle)
                 r = {**r2, "restarted": True, "first_try": r}
             r["png"] = png.name if wp.grab(png) else None
+            if burst and r["png"]:
+                r["burst"] = grab_burst(wp.grab, out, f"{d['id']}-wp", burst)
             results[d["id"]] = r
             print(f"  wp {d['id']}: set={r['set_exit']} switched={r['switched']} "
                   f"restarted={r.get('restarted', False)} png={'ok' if r['png'] else 'none'}",
@@ -325,7 +391,8 @@ def cmd_convert(a) -> None:
     print(f"converted {ok}/{len(conv)}; wrote {out / 'convert.json'}")
 
 
-def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float) -> dict:
+def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float,
+              burst: int = 0) -> dict:
     """Show a converted wallpaper the way Mural does (mural-runtime for
     scene/web/shader, mpv for video) and grab the screen after a settle time."""
     png = out / f"{d['id']}-mural.png"
@@ -345,15 +412,23 @@ def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: 
     with open(log, "w") as lf:
         p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
                              start_new_session=True)
-        peak, exit_code = 0, None
+        peak, exit_code, parked = 0, None, False
         while time.monotonic() - t0 < settle:
             peak = max(peak, rss_kb(p.pid))
+            if not parked and time.monotonic() - t0 > 3:
+                park_cursor(env)  # once the surface exists, so it gets the motion
+                parked = True
             if p.poll() is not None:
                 exit_code = p.returncode
                 break
             time.sleep(0.5)
         if exit_code is None:
-            subprocess.run(["grim", str(png)], env=env, capture_output=True, timeout=30)
+            grim = lambda f: subprocess.run(["grim", str(f)], env=env, capture_output=True, timeout=30)
+            grim(png)
+            if burst:
+                for old in out.glob(f"{d['id']}-mural-b*.png"):
+                    old.unlink()
+                grab_burst(grim, out, f"{d['id']}-mural", burst)
             os.killpg(p.pid, signal.SIGTERM)
             try:
                 p.wait(5)
@@ -413,7 +488,7 @@ def cmd_run(a) -> None:
         conv = json.loads((out / "convert.json").read_text())
         runtime = a.mural_runtime or shutil.which("mural-runtime", path=env.get("PATH")) or "mural-runtime"
         for d in corpus:
-            r = run_mural(d, conv.get(d["id"], {}), out, env, runtime, a.timeout)
+            r = run_mural(d, conv.get(d["id"], {}), out, env, runtime, a.timeout, a.burst)
             results.setdefault(d["id"], {})["mural"] = r
             print(f"  mural {d['id']} {d['type']}: png={'ok' if r['png'] else 'none'} "
                   f"exit={r.get('exit')} {r.get('error', '')}", flush=True)
@@ -421,7 +496,7 @@ def cmd_run(a) -> None:
     if not a.skip_wallpiper:
         wenv = wp_env(env, Path(a.wallpiper_dir) if a.wallpiper_dir else None)
         try:
-            wp = run_wallpiper(corpus, out, wenv, a.settle)
+            wp = run_wallpiper(corpus, out, wenv, a.settle, a.burst)
         except Exception as e:  # recorded, so a partial run still reports
             wp = {"_error": str(e)}
             print(f"wallpiper run failed: {e}", flush=True)
@@ -514,13 +589,34 @@ def mural_verdict(r: dict) -> tuple[str, str]:
         return "mural-fail", f"no frame ({m.get('renderer')} exited {m.get('exit')})"
     if not ws:
         return "no-reference", "no Wallpaper Engine frame to compare with"
+    if not (r.get("wp") or {}).get("switched", True):
+        # The screen never changed after the set, even after a restart: the
+        # frame may be the previous wallpaper (run 8: 860771710's WE frame was
+        # pixel-identical to 1224682475's). Do not score against it.
+        return "no-reference", "Wallpaper Engine switch to this item was not confirmed"
     flat = lambda st: st["colors"] < 8 or st["stddev"] < 2
     if flat(ms) and not flat(ws):
         return "mural-blank", "Mural frame is blank/flat, Wallpaper Engine's is not"
-    sim = r.get("mural_vs_wp")
+    if flat(ms) and flat(ws):
+        # NCC of two near-uniform frames is noise (a black starfield scored
+        # 0.21, a flat grey 0.16); compare their brightness instead.
+        d = abs(ms["mean"] - ws["mean"])
+        if d <= 8:
+            return "mural-match", f"both frames flat, mean {ms['mean']} vs {ws['mean']}"
+        return "mural-diverges", f"both frames flat but brightness differs ({ms['mean']} vs {ws['mean']})"
+    self_min = r.get("mural_self_min")
+    if (self_min is not None and self_min < 0.2 and ms["dark_frac"] > 0.95 and ws["dark_frac"] > 0.95
+            and abs(ms["mean"] - ws["mean"]) <= 8):
+        # A sparse random field (1178515888's starfield): Mural's own frames
+        # 1 s apart do not correlate, so no cross-renderer pair can either.
+        return "mural-match", (f"sparse stochastic frames (Mural self-min {self_min}); "
+                               f"dark {ms['dark_frac']} vs {ws['dark_frac']}, mean {ms['mean']} vs {ws['mean']}")
+    sim = r.get("mural_vs_wp_best", r.get("mural_vs_wp"))
+    how = (f"best pair ncc {sim}, single {r.get('mural_vs_wp')}, Mural self-min {r.get('mural_self_min')}"
+           if "mural_vs_wp_best" in r else f"ncc {sim}")
     if sim is not None and sim < 0.5:
-        return "mural-diverges", f"Mural and Wallpaper Engine frames differ (ncc {sim})"
-    return "mural-match", f"similar to Wallpaper Engine (ncc {sim})"
+        return "mural-diverges", f"Mural and Wallpaper Engine frames differ ({how})"
+    return "mural-match", f"similar to Wallpaper Engine ({how})"
 
 
 def cmd_report(a) -> None:
@@ -556,6 +652,12 @@ def cmd_report(a) -> None:
         if mural_png: r["mural_stats"] = stats(mural_png)
         if mural_png and wp_png:
             r["mural_vs_wp"], _ = similarity(mural_png, wp_png)
+            mb, wb = burst_frames(out, f"{d['id']}-mural"), burst_frames(out, f"{d['id']}-wp")
+            if len(mb) > 1 or len(wb) > 1:
+                r["mural_vs_wp_best"] = best_pair(mb, wb)
+                # How much Mural moves between its own frames: low = heavily animated.
+                self_scores = [similarity(mb[0], x)[0] for x in mb[1:]]
+                r["mural_self_min"] = min(self_scores) if self_scores else None
         r["mural_verdict"], r["mural_why"] = mural_verdict(r)
         mtally[r["mural_verdict"]] = mtally.get(r["mural_verdict"], 0) + 1
         v, why = verdict(r)
@@ -645,6 +747,8 @@ def main() -> None:
     r.add_argument("--wallpiper-dir")
     r.add_argument("--timeout", type=float, default=45)
     r.add_argument("--settle", type=float, default=8)
+    r.add_argument("--burst", type=int, default=0,
+                   help="extra frames per renderer, 1 s apart; scored on the best-matching pair")
     r.add_argument("--limit", type=int)
     r.add_argument("--skip-lwe", action="store_true")
     r.add_argument("--skip-mural", action="store_true")

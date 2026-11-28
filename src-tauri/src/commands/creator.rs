@@ -382,7 +382,7 @@ pub async fn add_scene_layer(
             Some(filename)
         }
         LayerType::Video | LayerType::Image => src,
-        LayerType::Color | LayerType::Text => None,
+        LayerType::Color | LayerType::Text | LayerType::Backdrop => None,
         LayerType::Particle => {
             // Particle layers use a procedural GLSL shader as their src
             src.or_else(|| Some(format!("{}.glsl", id)))
@@ -420,6 +420,7 @@ pub async fn add_scene_layer(
         color: None,
         transform: LayerTransform::default(),
         parallax: 0.0,
+        we_parallax: None,
         inputs: std::collections::HashMap::new(),
         mask_id: None,
         sprite_sheet: None,

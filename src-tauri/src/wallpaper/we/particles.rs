@@ -169,8 +169,8 @@ pub fn convert_particle_object(
             (s * 1080.0 / canvas_h, None)
         });
     // Apply instance size multiplier, then derive sizeEnd.
-    let size_start = size_start * inst_size * obj_size_scale;
-    let size_min_opt = size_min_opt.map(|s| s * inst_size * obj_size_scale);
+    let size_start = size_start * inst_size;
+    let size_min_opt = size_min_opt.map(|s| s * inst_size);
     // sizeEnd = sizeStart so particles keep their birth size (WE default behaviour).
     let size_end = size_start;
 
@@ -562,6 +562,17 @@ pub fn convert_particle_object(
         size_min: size_min_opt,
         fade_in,
         fade_out,
+        sprite_scale: Some([obj_sx, obj_sy]),
+        birth_angle: Some({
+            let init = find_init("rotationrandom");
+            let angle = |key: &str| {
+                init.and_then(|v| v.get(key))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    + obj_z_angle
+            };
+            [angle("min"), angle("max")]
+        }),
         angular_velocity,
         turb_speed,
     };
@@ -615,6 +626,7 @@ pub fn convert_particle_object(
         color: None,
         transform: LayerTransform::default(),
         parallax: 0.0,
+        we_parallax: None,
         inputs: HashMap::new(),
         mask_id: None,
         sprite_sheet: None,
@@ -1312,6 +1324,8 @@ mod tests {
             size_min: None,
             fade_in: None,
             fade_out: None,
+            sprite_scale: None,
+            birth_angle: None,
             angular_velocity: None,
             turb_speed: None,
         };
@@ -1343,6 +1357,8 @@ mod tests {
             size_min: None,
             fade_in: None,
             fade_out: None,
+            sprite_scale: None,
+            birth_angle: None,
             angular_velocity: None,
             turb_speed: None,
         };
@@ -1366,10 +1382,13 @@ mod tests {
             image: None,
             visible: serde_json::Value::Bool(true),
             alpha: Default::default(),
+            color: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: Some(serde_json::json!("particles/sparks.json")),
@@ -1411,10 +1430,13 @@ mod tests {
             image: None,
             visible: serde_json::Value::Bool(true),
             alpha: crate::wallpaper::we::types::WeScalar::fixed(0.7),
+            color: serde_json::Value::Null,
             origin: serde_json::Value::Null,
-            scale: serde_json::Value::Null,
+            scale: serde_json::json!("-2 1 1"),
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: Some(serde_json::json!({"count": 30, "lifetime": {"min": 3.0, "max": 6.0}})),
@@ -1450,6 +1472,8 @@ mod tests {
         );
         assert!(layer.particle_config.is_some());
         let cfg = layer.particle_config.unwrap();
+        assert_eq!(cfg.sprite_scale, Some([-2.0, 1.0]));
+        assert_eq!(cfg.size, [10.0, 10.0]); // scale each sprite axis, not the base size
         assert_eq!(cfg.count, 30);
         assert!((cfg.lifetime[0] - 3.0).abs() < 1e-6);
         assert!((cfg.lifetime[1] - 6.0).abs() < 1e-6);

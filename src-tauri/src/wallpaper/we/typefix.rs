@@ -175,6 +175,8 @@ const FLOAT_ONLY: &[&str] = &[
     "degrees",
     "saturate",
     "log10",
+    "lerp",
+    "frac",
 ];
 
 #[derive(Default)]
@@ -333,7 +335,7 @@ impl TypeFixer {
             "cross" => Ty::Float(3),
             "step" => arg(1).to_float(),
             "smoothstep" => arg(2).to_float(),
-            "pow" | "mix" => {
+            "pow" | "mix" | "lerp" => {
                 let (a, b) = (arg(0), arg(1));
                 if a.dim() == b.dim() || b.dim() == 1 {
                     a.to_float()
@@ -380,6 +382,8 @@ impl TypeFixer {
                 Expr::Dot(Box::new(taken), Identifier("xyzw"[..n as usize].into()))
             }
             // float → int
+            // bool → float (HLSL implicit: `f *= someBool`)
+            (Ty::Float(n), Ty::Bool(m)) if n == m => call(float_ctor(n), vec![taken]),
             (Ty::Int(1), Ty::Float(1)) => call("int", vec![taken]),
             (Ty::UInt(1), Ty::Float(1)) => call("uint", vec![taken]),
             (Ty::Int(1), Ty::UInt(1)) => call("int", vec![taken]),
@@ -452,7 +456,15 @@ impl TypeFixer {
                     op,
                     Add | Sub | Mult | Div | LT | GT | LTE | GTE | Equal | NonEqual
                 );
-                if arith && ta.is_float() && tb.is_intlike() {
+                let uint_int = |x: Ty, y: Ty| {
+                    matches!(x, Ty::UInt(1)) && matches!(y, Ty::Int(1))
+                };
+                if (arith || matches!(op, Mod)) && uint_int(ta, tb) {
+                    // GLSL ES has no implicit int → uint: `u + 1` → `u + 1u`.
+                    self.coerce(b, ta, tb);
+                } else if (arith || matches!(op, Mod)) && uint_int(tb, ta) {
+                    self.coerce(a, tb, ta);
+                } else if arith && ta.is_float() && tb.is_intlike() {
                     self.coerce(b, Ty::Float(tb.dim()), tb);
                 } else if arith && tb.is_float() && ta.is_intlike() {
                     self.coerce(a, Ty::Float(ta.dim()), ta);
@@ -483,7 +495,7 @@ impl TypeFixer {
                     | AssignmentOp::Sub
                     | AssignmentOp::Mult
                     | AssignmentOp::Div => {
-                        if tl.is_float() && tr.is_intlike() {
+                        if tl.is_float() && (tr.is_intlike() || matches!(tr, Ty::Bool(_))) {
                             self.coerce(r, Ty::Float(tr.dim()), tr);
                         } else if tl.is_float() && tr.is_float() && tr.dim() > tl.dim() {
                             self.coerce(r, tl, tr);
@@ -840,6 +852,23 @@ mod tests {
     /// Whitespace-insensitive contains.
     fn has(o: &str, needle: &str) -> bool {
         o.contains(&needle.split_whitespace().collect::<String>())
+    }
+
+    #[test]
+    fn uint_plus_int_literal_gets_uint_suffix() {
+        // 2801953171 audio bars: `uint b = (a+1)%64;` (HLSL implicit int→uint).
+        let o = fix("void main() { uint a = 3u; uint b = (a + 1) % 64; int c = 2; uint d = a * c; }");
+        assert!(has(&o, "a + 1u"), "{o}");
+        assert!(has(&o, "% 64u"), "{o}");
+        assert!(has(&o, "a * uint(c)"), "{o}");
+    }
+
+    #[test]
+    fn lerp_int_args_and_bool_multiply() {
+        // 2801953171 audio bars: `lerp(0, 1, x)` and `f *= someBool`.
+        let o = fix("uniform float u; void main() { float v = lerp(0, 1, u); bool b = u < 0.5; float f = 1.0; f *= b; }");
+        assert!(has(&o, "lerp(0., 1., u)") || has(&o, "lerp(float(0), float(1), u)"), "{o}");
+        assert!(has(&o, "f *= float(b)"), "{o}");
     }
 
     #[test]

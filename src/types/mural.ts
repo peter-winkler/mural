@@ -19,7 +19,7 @@ export type BlendMode =
   | "subtract" | "vivid_light" | "linear_light" | "pin_light"
   | "hue" | "saturation" | "color" | "luminosity";
 
-export type LayerType = "shader" | "video" | "image" | "color" | "text" | "particle";
+export type LayerType = "shader" | "video" | "image" | "color" | "text" | "particle" | "backdrop";
 
 export type TextureWrap = "repeat" | "clamp_to_edge" | "mirrored_repeat";
 
@@ -182,6 +182,14 @@ export const DEFAULT_TRANSFORM: LayerTransform = {
   anchor:   [0.5, 0.5],
 };
 
+export interface WeParallax {
+  enabled: boolean;
+  amount: number;
+  influence: number;
+  delay: number;
+  depth: [number, number];
+}
+
 export interface LayerDef {
   id: string;
   name: string;
@@ -209,8 +217,10 @@ export interface LayerDef {
   color?: string;
   /** Spatial transform.  Omitted = identity (fullscreen, no rotation). */
   transform?: LayerTransform;
-  /** Mouse-parallax strength (0 = none, negative = inverted). */
+  /** Native Mural mouse-parallax strength (0 = none, negative = inverted). */
   parallax?: number;
+  /** Converted Wallpaper Engine per-axis camera-parallax contract. */
+  we_parallax?: WeParallax;
   /** iChannel inputs for shader layers: channel index (0-3) → source layer ID. */
   inputs?: Record<number, string>;
   /** Layer ID to use as an alpha mask (luminance → alpha multiplier). */

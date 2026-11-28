@@ -68,10 +68,16 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         tags: project.tags.clone().unwrap_or_default(),
         entry: entry_name,
         preview: preview_name,
-        audio: false,
+        audio: project
+            .general
+            .as_ref()
+            .is_some_and(|g| g.supports_audio_processing),
         audio_gain: None,
         scene_size: None,
+        legacy_bloom: None,
+        camera_shake: None,
         media: false,
+        disable_dmabuf: false,
         properties,
         loop_video: true,
         fit: VideoFit::Cover,

@@ -314,6 +314,17 @@ pub fn run(
     log::info!("[runtime] PID file: {}", pid_path.display());
     log::info!("[runtime] Loading: {}", entry_url);
 
+    // Per-wallpaper compatibility switch: WebKit's DMA-BUF renderer composites
+    // some pages as a blank frame (3144707057 Topographic). Each wallpaper runs
+    // in its own process, so disabling it here affects only this wallpaper.
+    // Must precede GTK/WebKit initialisation.
+    if read_manifest_bool_flag(&wallpaper_dir, "disable_dmabuf")
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        log::info!("[runtime] manifest disable_dmabuf: WebKit DMA-BUF renderer off");
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     gtk::init().context("Failed to initialize GTK")?;
     register_wallpaper_scheme(&wallpaper_dir)?;
 
@@ -599,12 +610,30 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
             }
         }
     }
+    let color_keys: Vec<_> = manifest["properties"].as_object().into_iter().flatten()
+        .filter(|(_, def)| def["type"] == "color").map(|(name, _)| name).collect();
+    let audio_enabled = manifest["audio"].as_bool().unwrap_or(false);
+    let colors_json = serde_json::json!(color_keys);
     let props_json = serde_json::Value::Object(props).to_string();
     format!(
         r#"(function () {{
   if (window.__muralBootstrapped) return;
   window.__muralBootstrapped = true;
   var props = {props_json};
+  var colors = new Set({colors_json});
+  function deliverWE(names) {{
+    var listener = window.wallpaperPropertyListener;
+    if (!listener || typeof listener.applyUserProperties !== 'function') return;
+    var batch = Object.create(null);
+    names.forEach(function (name) {{
+      var v = props[name];
+      if (colors.has(name) && /^#[0-9a-f]{{6}}$/i.test(v))
+        v = v.slice(1).match(/../g).map(function (c) {{ return parseInt(c,16)/255; }}).join(' ');
+      batch[name] = {{ value: v }};
+    }});
+    if (names.length) listener.applyUserProperties(batch);
+  }}
+  window.addEventListener('load', function () {{ setTimeout(function () {{ deliverWE(Object.keys(props)); }}, 0); }}, {{once:true}});
   var listeners = {{}};
   window.MuralConfig = {{
     properties: props,
@@ -621,10 +650,24 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
   window.__muralApplyProperty = function (name, value) {{
     props[name] = value;
     (listeners[name] || []).forEach(function (f) {{ try {{ f(value); }} catch (e) {{ console.error(e); }} }});
+    deliverWE([name]);
     if (typeof window.__muralSetProperty === 'function' && window.__muralSetProperty !== baseSet) {{
       window.__muralSetProperty(name, value);
     }}
   }};
+  if ({audio_enabled}) {{
+    var weListener = null;
+    window.wallpaperRegisterAudioListener = function (listener) {{
+      weListener = typeof listener === 'function' ? listener : null;
+    }};
+    window.__muralPublishWebAudio = function (bands) {{
+      if (!weListener) return;
+      // Our analyzer is mono with 32 bins; duplicate adjacent bins and channels.
+      var packet = new Array(128);
+      for (var i=0; i<64; i++) packet[i] = packet[64+i] = bands[i >> 1];
+      try {{ weListener(packet); }} catch (error) {{ console.error(error); }}
+    }};
+  }}
   if (!window.MuralAudio) {{
     window.MuralAudio = {{ enabled: false, gain: 'auto', bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0),
       raw: {{ bass: 0, mid: 0, high: 0, amplitude: 0, bands: new Array(32).fill(0) }} }};
@@ -635,6 +678,34 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
   }}
 }})();"#
     )
+}
+
+#[cfg(test)]
+mod web_property_tests {
+    use super::build_web_bootstrap_js;
+
+    // Exercise the generated page script, including the document-load ordering.
+    #[test]
+    #[ignore = "requires Node.js"]
+    fn wallpaper_engine_listener_gets_saved_values_and_live_updates() {
+        let manifest = serde_json::json!({"properties": {
+            "size": {"type":"slider", "default":48},
+            "ink": {"type":"color", "default":"#ff0000"}
+        }});
+        let bootstrap = build_web_bootstrap_js(&manifest);
+        let setup = "global.window=global; let load,task; global.addEventListener=(n,f)=>{if(n==='load')load=f}; global.setTimeout=f=>task=f;";
+        let check = r#"
+            const assert=require('node:assert/strict'); let packets=[];
+            load(); window.wallpaperPropertyListener={applyUserProperties:p=>packets.push(p)}; task();
+            assert.equal(packets.length,1); assert.equal(packets[0].size.value,48);
+            assert.equal(packets[0].ink.value,'1 0 0');
+            assert.equal(MuralConfig.properties.ink,'#ff0000');
+            __muralApplyProperty('size',32); assert.equal(packets[1].size.value,32);
+            assert.deepEqual(Object.keys(packets[1]),['size']);
+        "#;
+        assert!(std::process::Command::new("node").arg("-e")
+            .arg(format!("{setup}{bootstrap}{check}")).status().unwrap().success());
+    }
 }
 
 /// Register the web-wallpaper bootstrap as a document-start user script so it
@@ -907,6 +978,7 @@ fn build_audio_js(snap: &AudioSnapshot, gain: AudioGain) -> String {
            A.raw.bass = {rbass}; A.raw.mid = {rmid}; A.raw.high = {rhigh}; A.raw.amplitude = {ramp}; \
            var b = [{bands_js}], r = [{raw_js}]; \
            for (var i = 0; i < 32; i++) {{ A.bands[i] = b[i] || 0; A.raw.bands[i] = r[i] || 0; }} \
+           if (window.__muralPublishWebAudio) window.__muralPublishWebAudio(A.bands); \
          }})();",
         gain = gain.as_str(),
         bands_js = js_array(bands),
@@ -927,6 +999,17 @@ mod audio_gain_tests {
         assert_eq!(AudioGain::from_manifest(&serde_json::json!({})), AudioGain::Auto);
         assert_eq!(AudioGain::from_manifest(&serde_json::json!({"audio_gain": "bogus"})), AudioGain::Auto);
         assert_eq!(AudioGain::from_manifest(&serde_json::json!({"audio_gain": "fixed"})), AudioGain::Fixed);
+    }
+
+    #[test]
+    #[ignore = "requires Node.js"]
+    fn we_audio_callback_receives_mirrored_mono_bins() {
+        let mut snap = AudioSnapshot::default();
+        for (i, v) in snap.raw.bands.iter_mut().enumerate() { *v = i as f32 / 32.0; }
+        let boot = build_web_bootstrap_js(&serde_json::json!({"audio":true}));
+        let tick = build_audio_js(&snap, AudioGain::Fixed);
+        let js = format!("global.window=global; global.addEventListener=()=>{{}}; {boot} let packets=[]; wallpaperRegisterAudioListener(a=>packets.push(a)); {tick} const assert=require('assert').strict; assert.equal(packets.length,1); assert.equal(packets[0].length,128); for(let i=0;i<128;i++)assert.equal(packets[0][i],((i%64)>>1)/32);");
+        assert!(std::process::Command::new("node").arg("-e").arg(js).status().unwrap().success());
     }
 
     #[test]

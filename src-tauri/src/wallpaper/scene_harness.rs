@@ -44,6 +44,8 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
+        .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
+        .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{SHOW_ERRORS}}", "false");
 
     Ok(html)
@@ -78,6 +80,22 @@ fn scene_size_json(manifest: &MuralManifest) -> String {
         .unwrap_or_else(|| "null".into())
 }
 
+fn legacy_bloom_json(manifest: &MuralManifest) -> String {
+    manifest
+        .legacy_bloom
+        .as_ref()
+        .map(|bloom| serde_json::to_string(bloom).expect("LegacyBloom is serializable"))
+        .unwrap_or_else(|| "null".into())
+}
+
+fn camera_shake_json(manifest: &MuralManifest) -> String {
+    manifest
+        .camera_shake
+        .as_ref()
+        .map(|shake| serde_json::to_string(shake).expect("CameraShake is serializable"))
+        .unwrap_or_else(|| "null".into())
+}
+
 pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) -> Result<String> {
     let media_elements = build_media_elements_inline(manifest, wallpaper_dir);
     let layer_config = build_layer_config_json(manifest)?;
@@ -94,6 +112,8 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
+        .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
+        .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{SHOW_ERRORS}}", "true");
 
     Ok(html)
@@ -293,6 +313,15 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             },
             "parallax": layer.parallax,
         });
+        if let Some(p) = &layer.we_parallax {
+            entry["weParallax"] = serde_json::json!({
+                "enabled": p.enabled,
+                "amount": p.amount,
+                "influence": p.influence,
+                "delay": p.delay,
+                "depth": p.depth,
+            });
+        }
         if let Some(a) = &layer.opacity_animation {
             entry["opacityAnim"] = serde_json::to_value(a)?;
         }
@@ -355,6 +384,10 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             LayerType::Image => {
                 entry["elId"] = serde_json::json!(format!("mural-img-{}", layer.id));
                 entry["fitMode"] = serde_json::json!(fit_mode_to_int(&layer.fit));
+                if let Some(ref hex) = layer.color {
+                    let [r, g, b] = hex_to_rgb_f32(hex);
+                    entry["tint"] = serde_json::json!([r, g, b]);
+                }
                 if let Some(ref ss) = layer.sprite_sheet {
                     let frame_count = if ss.frame_count == 0 {
                         ss.cols * ss.rows
@@ -369,6 +402,7 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                     });
                 }
             }
+            LayerType::Backdrop => {}
             LayerType::Color => {
                 let hex = layer.color.as_deref().unwrap_or("#000000");
                 let [r, g, b] = hex_to_rgb_f32(hex);
@@ -445,6 +479,8 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                         "sizeMin":       cfg.size_min,
                         "fadeIn":        cfg.fade_in,
                         "fadeOut":       cfg.fade_out,
+                        "spriteScale": cfg.sprite_scale,
+                        "birthAngle": cfg.birth_angle,
                         "angularVelocity": cfg.angular_velocity,
                         "turbSpeed":     cfg.turb_speed,
                     });
@@ -664,6 +700,7 @@ fn layer_type_str(lt: &LayerType) -> &'static str {
         LayerType::Color => "color",
         LayerType::Text => "text",
         LayerType::Particle => "particle",
+        LayerType::Backdrop => "backdrop",
     }
 }
 
@@ -821,7 +858,10 @@ mod tests {
             audio: false,
             audio_gain: None,
             scene_size: None,
+            legacy_bloom: None,
+            camera_shake: None,
             media: false,
+            disable_dmabuf: false,
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -830,6 +870,53 @@ mod tests {
             groups: vec![],
             property_groups: vec![],
         }
+    }
+
+    #[test]
+    fn harness_gates_legacy_bloom_pipeline_on_manifest_setting() {
+        let dir = std::path::Path::new(".");
+        let ordinary = generate_scene_harness(&empty_scene(), dir).unwrap();
+        assert!(ordinary.contains("var LEGACY_BLOOM = null;"));
+        assert!(ordinary.contains("LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_EXTRACT"));
+
+        let mut active = empty_scene();
+        active.legacy_bloom = Some(crate::wallpaper::manifest::LegacyBloom {
+            strength: 0.58,
+            threshold: 0.24,
+        });
+        let bloom = generate_scene_harness(&active, dir).unwrap();
+        assert!(bloom.contains("var LEGACY_BLOOM = {\"strength\":0.58,\"threshold\":0.24};"));
+        assert!(bloom.contains("if (!renderLegacyBloom(readTex, _uvs))"));
+    }
+
+    #[test]
+    fn harness_renders_forward_hidden_inputs_without_compositing_or_feedback() {
+        let dir = std::env::temp_dir().join(format!("mural-forward-input-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shader = "#version 300 es\nprecision mediump float; in vec2 vUv; uniform sampler2D iChannel0; out vec4 fragColor; void main(){fragColor=texture(iChannel0,vUv);}";
+        std::fs::write(dir.join("consumer.glsl"), shader).unwrap();
+        std::fs::write(dir.join("producer-effect.glsl"), shader).unwrap();
+
+        let mut manifest = empty_scene();
+        let mut consumer = shader_layer("consumer", "consumer.glsl");
+        consumer.inputs.insert(1, "producer-effect".into());
+        let mut producer = color_layer("producer", "#ffffff");
+        producer.visible = false;
+        let mut producer_effect = shader_layer("producer-effect", "producer-effect.glsl");
+        producer_effect.visible = false;
+        producer_effect.inputs.insert(0, "producer".into());
+        let mut ordinary_hidden = color_layer("ordinary-hidden", "#ff0000");
+        ordinary_hidden.visible = false;
+        // Forward authored order is intentional.
+        manifest.layers = vec![consumer, producer, producer_effect, ordinary_hidden];
+
+        let html = generate_scene_harness(&manifest, &dir).unwrap();
+        assert!(html.contains("if (!layFbo || !layer.visible) continue;"));
+        assert!(html.contains("_renderLayerOffscreen(dep, t, dt, sceneTex)"));
+        assert!(html.contains("_layerRenderStateById[_sid] === 2"));
+        assert!(html.contains("if (state === 1) return false;"));
+        assert!(html.contains("if (_isConsumed || layer.type === \"backdrop\") continue;"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn shader_layer(id: &str, src: &str) -> LayerDef {
@@ -851,6 +938,7 @@ mod tests {
             color: None,
             transform: LayerTransform::default(),
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -881,6 +969,7 @@ mod tests {
             color: Some(hex.to_string()),
             transform: LayerTransform::default(),
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -911,6 +1000,7 @@ mod tests {
             color: None,
             transform: LayerTransform::default(),
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -941,6 +1031,7 @@ mod tests {
             color: None,
             transform: LayerTransform::default(),
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -1025,6 +1116,28 @@ mod tests {
         assert!(html.contains("<video"), "video element missing");
         assert!(html.contains("mural-vid-bg"), "video element ID missing");
         assert!(html.contains("city.mp4"), "video src missing");
+    }
+
+    #[test]
+    fn test_we_parallax_contract_emits_per_axis_settings() {
+        let mut manifest = empty_scene();
+        let mut layer = image_layer("depth", "depth.png");
+        layer.parallax = 0.0;
+        layer.we_parallax = Some(crate::wallpaper::manifest::WeParallax {
+            enabled: true,
+            amount: 0.03,
+            influence: 0.8,
+            delay: 2.0,
+            depth: [1.0, 0.5],
+        });
+        manifest.layers.push(layer);
+        let value: serde_json::Value =
+            serde_json::from_str(&build_layer_config_json(&manifest).unwrap()).unwrap();
+        let p = &value[0]["weParallax"];
+        assert_eq!(p["enabled"], true);
+        assert_eq!(p["depth"], serde_json::json!([1.0, 0.5]));
+        assert_eq!(p["amount"], 0.03);
+        assert_eq!(value[0]["parallax"], 0.0);
     }
 
     #[test]
@@ -1118,6 +1231,7 @@ mod tests {
             color: None,
             transform: LayerTransform::default(),
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -1393,7 +1507,10 @@ void main() {
             audio: false,
             audio_gain: None,
             scene_size: None,
+            legacy_bloom: None,
+            camera_shake: None,
             media: false,
+            disable_dmabuf: false,
             properties: std::collections::HashMap::new(),
             loop_video: true,
             fit: crate::wallpaper::manifest::VideoFit::Cover,
@@ -1622,7 +1739,10 @@ void main() {
             audio: false,
             audio_gain: None,
             scene_size: None,
+            legacy_bloom: None,
+            camera_shake: None,
             media: false,
+            disable_dmabuf: false,
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -1689,6 +1809,7 @@ void main() {
                 anchor: [0.5, 0.5],
             },
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -1732,6 +1853,7 @@ void main() {
                 anchor: [0.5, 0.5],
             },
             parallax: 0.0,
+            we_parallax: None,
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
@@ -1764,7 +1886,10 @@ void main() {
             audio: false,
             audio_gain: None,
             scene_size: None,
+            legacy_bloom: None,
+            camera_shake: None,
             media: false,
+            disable_dmabuf: false,
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,

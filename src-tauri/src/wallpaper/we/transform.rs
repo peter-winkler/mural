@@ -2,6 +2,31 @@
 
 use crate::wallpaper::manifest::LayerTransform;
 
+/// Parse a WE vec2 value, accepting strings, arrays, and nested property-bound
+/// `{ "value": ... }` wrappers. A scalar is applied to both axes.
+pub fn parse_we_vec2(v: &serde_json::Value) -> Option<[f64; 2]> {
+    let v = v.get("value").unwrap_or(v);
+    if let Some(n) = crate::wallpaper::we::types::we_value_to_f64(v) {
+        return Some([n, n]);
+    }
+    let parts: Vec<f64> = match v {
+        serde_json::Value::String(s) => s
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect(),
+        serde_json::Value::Array(a) => a
+            .iter()
+            .filter_map(crate::wallpaper::we::types::we_value_to_f64)
+            .collect(),
+        _ => return None,
+    };
+    match parts.as_slice() {
+        [x, y, ..] => Some([*x, *y]),
+        [v] => Some([*v, *v]),
+        _ => None,
+    }
+}
+
 /// Parse a WE vec3 value, which may be a space-separated string `"x y z"` or a
 /// JSON array `[x, y, z]`.  Returns `None` if the value is absent or unparseable.
 pub fn parse_we_vec3(v: &serde_json::Value) -> Option<[f64; 3]> {
@@ -158,6 +183,23 @@ mod tests {
         );
         // WE Z angle is radians: π/4 → 45° (same direction)
         assert!((t.rotation - 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_wrapped_per_axis_values() {
+        assert_eq!(
+            parse_we_vec2(&serde_json::json!("1.5 -2")),
+            Some([1.5, -2.0])
+        );
+        assert_eq!(
+            parse_we_vec2(&serde_json::json!({"value": [3, 4]})),
+            Some([3.0, 4.0])
+        );
+        assert_eq!(
+            parse_we_vec2(&serde_json::json!({"value": {"value": "2"}})),
+            Some([2.0, 2.0])
+        );
+        assert_eq!(parse_we_vec2(&serde_json::Value::Null), None);
     }
 
     #[test]

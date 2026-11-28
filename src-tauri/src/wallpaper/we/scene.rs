@@ -14,13 +14,197 @@ use super::shader::{convert_we_glsl_ctx, WeGlslContext};
 use super::transform::we_transform_to_mural;
 use super::types::{
     classify_we_object, ConversionResult, WeEffect, WeEffectFile, WeMaterialFile, WeObject,
-    WeObjectType, WeProject, WeScene,
+    WeObjectType, WeProject, WeScene, WeSceneGeneral,
 };
 use crate::wallpaper::manifest::{
-    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, MuralManifest, TextAlign,
-    TextConfig, VideoFit, WallpaperType,
+    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest,
+    TextAlign, TextConfig, VideoFit, WallpaperType, WeParallax,
 };
 use crate::wallpaper::pkg::PkgArchive;
+
+fn convert_legacy_bloom(general: Option<&WeSceneGeneral>) -> Option<LegacyBloom> {
+    let general = general?;
+    let enabled = super::types::we_value_to_bool(&general.bloom).unwrap_or(false);
+    let hdr = super::types::we_value_to_bool(&general.hdr).unwrap_or(false);
+    if !enabled || hdr {
+        return None;
+    }
+    Some(LegacyBloom {
+        strength: super::types::we_value_to_f64(&general.bloom_strength).unwrap_or(0.0),
+        threshold: super::types::we_value_to_f64(&general.bloom_threshold).unwrap_or(0.0),
+    })
+}
+
+/// WE camera shake, when enabled with a non-zero amplitude and speed.
+fn convert_camera_shake(
+    general: Option<&WeSceneGeneral>,
+    warnings: &mut Vec<String>,
+) -> Option<CameraShake> {
+    let general = general?;
+    if !super::types::we_value_to_bool(&general.camera_shake).unwrap_or(false) {
+        return None;
+    }
+    let shake = CameraShake {
+        amplitude: super::types::we_value_to_f64(&general.camera_shake_amplitude).unwrap_or(0.0),
+        speed: super::types::we_value_to_f64(&general.camera_shake_speed).unwrap_or(0.0),
+        roughness: super::types::we_value_to_f64(&general.camera_shake_roughness).unwrap_or(0.0),
+    };
+    if shake.amplitude == 0.0 || shake.speed == 0.0 {
+        return None;
+    }
+    if shake.roughness != 0.0 {
+        warnings.push(format!(
+            "Camera shake roughness {} is not modelled (measured only at 0); using a smooth shake",
+            shake.roughness
+        ));
+    }
+    Some(shake)
+}
+
+const IMAGE_LAYER_COMPOSITE_PREFIX: &str = "_rt_imageLayerComposite_";
+const IMAGE_LAYER_COMPOSITE_MARKER_PREFIX: &str = "__we_image_layer_composite_object_";
+
+/// WE genericimage2 (VERSION combo) multiplies the sampled texture by the object
+/// colour (`color *= g_Color4`). Return the tint as hex, or `None` for the
+/// identity (`1 1 1`) so the harness skips a needless white multiply.
+fn image_color_tint(color: &serde_json::Value) -> Option<String> {
+    color
+        .as_str()
+        .and_then(super::shader::we_rgb_to_hex)
+        .filter(|h| h != "#ffffff")
+}
+
+/// WE `copybackground` is a bool flag (absent => false), unlike `visible` which
+/// defaults to true. Accept a plain bool or a `{value: bool}` property wrapper.
+fn we_copies_background(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Object(o) => {
+            o.get("value").and_then(|v| v.as_bool()).unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+/// A solid layer that copies the background and carries visible effects is a
+/// composite context for other layers to sample, not a drawn overlay: WE skips
+/// its final composite. Solid layers without effects still draw (they are plain
+/// colour fills), and non-solid copybackground images draw normally.
+fn solid_composite_context(obj: &WeObject) -> bool {
+    matches!(obj.image.as_deref(), Some("models/util/solidlayer.json"))
+        && we_copies_background(&obj.copybackground)
+        && obj.effects.iter().flatten().any(|e| we_visible(&e.visible))
+}
+
+/// WE built-in models that sample the scene composite beneath them (the input of
+/// their effects) instead of an image. `projectlayer.json` is the editor's "Full
+/// Composition Layer": the compose material, autosized to the project.
+fn is_backdrop_model(path: &str) -> bool {
+    matches!(
+        path,
+        "models/util/composelayer.json"
+            | "models/util/fullscreenlayer.json"
+            | "models/util/projectlayer.json"
+    )
+}
+
+/// Recognize the verified WE layer-local render-target form. Other render-target
+/// names remain unsupported and continue through ordinary asset resolution.
+pub(super) fn image_layer_composite_object_id(texture: &str) -> Option<u64> {
+    texture
+        .strip_prefix(IMAGE_LAYER_COMPOSITE_PREFIX)?
+        .strip_suffix("_a")?
+        .parse()
+        .ok()
+}
+
+pub(super) fn image_layer_composite_marker(object_id: u64) -> String {
+    format!("{IMAGE_LAYER_COMPOSITE_MARKER_PREFIX}{object_id}")
+}
+
+fn marker_object_id(input: &str) -> Option<u64> {
+    input
+        .strip_prefix(IMAGE_LAYER_COMPOSITE_MARKER_PREFIX)?
+        .parse()
+        .ok()
+}
+
+/// Resolve forward `_rt_imageLayerComposite_<id>_a` references after conversion.
+/// The target is the object's final effect output, with scene placement removed
+/// so consumers sample its layer-local UV texture. Hidden targets remain hidden;
+/// the harness renders them only when reached as an input dependency.
+fn resolve_image_layer_composite_inputs(
+    layers: &mut [LayerDef],
+    objects: &HashMap<u64, (usize, usize, String)>,
+    warnings: &mut Vec<String>,
+) {
+    let mut referenced_objects = std::collections::HashSet::new();
+
+    for layer in layers.iter_mut() {
+        let consumer_id = layer.id.clone();
+        let mut resolve = |inputs: &mut HashMap<u8, String>| {
+            inputs.retain(|channel, input| {
+                let Some(object_id) = marker_object_id(input) else {
+                    return true;
+                };
+                let Some((_, _, terminal)) = objects.get(&object_id) else {
+                    warnings.push(format!(
+                        "Layer '{}': iChannel{} references unresolved image-layer composite object {} — neutral input used",
+                        consumer_id, channel, object_id
+                    ));
+                    return false;
+                };
+                if terminal == &consumer_id {
+                    warnings.push(format!(
+                        "Layer '{}': iChannel{} image-layer composite reference would feed back into itself — neutral input used",
+                        consumer_id, channel
+                    ));
+                    return false;
+                }
+                *input = terminal.clone();
+                referenced_objects.insert(object_id);
+                true
+            });
+        };
+        resolve(&mut layer.inputs);
+        for pass in &mut layer.passes {
+            resolve(&mut pass.inputs);
+        }
+    }
+
+    for object_id in referenced_objects {
+        if let Some((start, end, terminal)) = objects.get(&object_id) {
+            if let Some(layer) = layers.get_mut(*end - 1) {
+                debug_assert_eq!(&layer.id, terminal);
+                layer.transform = LayerTransform::default();
+                layer.parallax = 0.0;
+                layer.we_parallax = None;
+            }
+            warnings.push(format!(
+                "Object {object_id}: resolved as a layer-local image composite input (hidden state preserved)"
+            ));
+            debug_assert!(*start < *end);
+        }
+    }
+}
+
+fn convert_we_parallax(
+    general: Option<&WeSceneGeneral>,
+    depth: &serde_json::Value,
+) -> Option<WeParallax> {
+    let depth = super::transform::parse_we_vec2(depth)?;
+    let general = general?;
+    Some(WeParallax {
+        enabled: super::types::we_value_to_bool(&general.camera_parallax).unwrap_or(false),
+        amount: super::types::we_value_to_f64(&general.camera_parallax_amount).unwrap_or(0.0),
+        influence: super::types::we_value_to_f64(&general.camera_parallax_mouse_influence)
+            .unwrap_or(1.0),
+        delay: super::types::we_value_to_f64(&general.camera_parallax_delay)
+            .unwrap_or(0.0)
+            .max(0.0),
+        depth,
+    })
+}
 
 pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
     let mut warnings = Vec::new();
@@ -84,12 +268,21 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
     let mut layers: Vec<LayerDef> = Vec::new();
     let mut groups: Vec<LayerGroup> = Vec::new();
     let objects = scene.objects.unwrap_or_default();
+    let scene_general = scene.general.as_ref();
+    // object id -> [first layer, one-past-last layer, final effect output id]
+    let mut object_outputs: HashMap<u64, (usize, usize, String)> = HashMap::new();
 
     for obj in &objects {
+        let object_layer_start = layers.len();
         let obj_type = classify_we_object(obj);
         let obj_name = obj.name.clone().unwrap_or_else(|| "unnamed".to_string());
         let obj_id = obj.id.unwrap_or(0);
         let layer_id = sanitize_layer_id(&format!("obj-{obj_id}"));
+
+        // WE `copybackground` is a bool flag (absent => false), unlike `visible`.
+        // A solid layer that copies the background and carries visible effects
+        // is a composite context for other layers, not a drawn overlay.
+        let hide_solid_composite_context = solid_composite_context(obj);
 
         // Track layer IDs produced by this object for group assignment.
         let mut obj_layer_ids: Vec<String> = Vec::new();
@@ -102,15 +295,47 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
                 // Try to resolve image file from model chain
                 if let Some(image_path) = &obj.image {
-                    match extract_image_layer(
-                        &mut pkg,
-                        we_dir,
-                        &dest,
-                        image_path,
-                        &layer_id,
-                        &mut warnings,
-                    ) {
-                        Ok(Some(src_name)) => {
+                    let has_effects = obj.effects.iter().flatten().any(|e| we_visible(&e.visible));
+                    // WE's builtin util models are not images: a solid layer is
+                    // a flat colour; a compose/fullscreen layer is the scene
+                    // beneath it, as the input of its effects (a separator
+                    // without effects draws nothing).
+                    let resolved = match image_path.as_str() {
+                        "models/util/solidlayer.json" => {
+                            let hex = obj
+                                .color
+                                .as_str()
+                                .and_then(super::shader::we_rgb_to_hex)
+                                .unwrap_or_else(|| "#ffffff".to_string());
+                            Ok(Some((LayerType::Color, None, Some(hex))))
+                        }
+                        p if is_backdrop_model(p) => {
+                            if has_effects {
+                                Ok(Some((LayerType::Backdrop, None, None)))
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        _ => extract_image_layer(
+                            &mut pkg,
+                            we_dir,
+                            &dest,
+                            image_path,
+                            &layer_id,
+                            &mut warnings,
+                        )
+                        .map(|o| {
+                            // WE genericimage2 (VERSION combo) tints the texture by
+                            // the object colour (`color *= g_Color4`). Mural dropped
+                            // this; restore it for non-white tints (e.g. the red
+                            // "Moon Glow" overlay in 2801953171).
+                            o.map(|src| (LayerType::Image, Some(src), image_color_tint(&obj.color)))
+                        }),
+                    };
+                    let builtin = image_path.starts_with("models/util/");
+                    match resolved {
+                        Ok(None) if builtin => {}
+                        Ok(Some((layer_type, src_name, color))) => {
                             // With a pixel size, the texture is stretched into a
                             // size×scale box (not fit to the canvas).
                             let sized = super::transform::we_sized_transform(
@@ -135,14 +360,16 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     canvas_h,
                                 )
                             });
+                            let we_parallax =
+                                convert_we_parallax(scene_general, &obj.parallax_depth);
                             let layer = LayerDef {
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
                                 opacity_animation: obj.alpha.animation.clone(),
                                 id: layer_id.clone(),
                                 name: obj_name.clone(),
-                                layer_type: LayerType::Image,
-                                src: Some(src_name),
+                                layer_type,
+                                src: src_name,
                                 visible: we_visible(&obj.visible),
                                 opacity: obj.alpha.value.unwrap_or(1.0),
                                 blend_mode: BlendMode::Normal,
@@ -150,9 +377,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 loop_video: true,
                                 fit,
                                 muted: false,
-                                color: None,
+                                color,
                                 transform,
                                 parallax: 0.0,
+                                we_parallax,
                                 inputs: HashMap::new(),
                                 mask_id: None,
                                 sprite_sheet: None,
@@ -236,6 +464,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 effect,
                                 &eff_id,
                                 &prev_layer_id,
+                                obj_id,
                                 None, // object blend mode on the image layer
                                 &mut warnings,
                             );
@@ -269,6 +498,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     color: None,
                                     transform: LayerTransform::default(),
                                     parallax: 0.0,
+                                    we_parallax: None,
                                     inputs: first_pass.inputs.clone(),
                                     mask_id: None,
                                     sprite_sheet: None,
@@ -291,8 +521,18 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 if let Some(img) = image_layer_idx {
                     let last = layers.len() - 1;
                     if last > img {
-                        let placed = std::mem::take(&mut layers[img].transform);
+                        // A backdrop keeps its placement too: it is the region
+                        // of the scene it captures.
+                        let placed = if layers[img].layer_type == LayerType::Backdrop {
+                            layers[img].transform.clone()
+                        } else {
+                            std::mem::take(&mut layers[img].transform)
+                        };
                         layers[last].transform = placed;
+                        // Camera parallax belongs at the same final placement as
+                        // the transform; leaving it on the input would offset the
+                        // source and the effected result twice.
+                        layers[last].we_parallax = layers[img].we_parallax.take();
                         // Likewise the object's alpha: the image layer is only an
                         // input to its effects; the last effect is what is drawn.
                         layers[last].opacity = std::mem::replace(&mut layers[img].opacity, 1.0);
@@ -337,7 +577,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                         canvas_w,
                         canvas_h,
                     ) {
-                        Some(layer) => {
+                        Some(mut layer) => {
+                            layer.we_parallax =
+                                convert_we_parallax(scene_general, &obj.parallax_depth);
                             obj_layer_ids.push(layer_id.clone());
                             layers.push(layer);
                         }
@@ -351,7 +593,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 }
             }
             WeObjectType::Text => {
-                if let Some(layer) = convert_text_object(
+                if let Some(mut layer) = convert_text_object(
                     obj,
                     &layer_id,
                     &obj_name,
@@ -361,6 +603,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                     canvas_h,
                     &mut warnings,
                 ) {
+                    layer.we_parallax = convert_we_parallax(scene_general, &obj.parallax_depth);
                     obj_layer_ids.push(layer_id.clone());
                     layers.push(layer);
                 }
@@ -375,10 +618,14 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
         // A hidden object hides everything it produced: its effect layers too
         // (a hidden compose layer's effect would otherwise draw over the scene).
-        if !we_visible(&obj.visible) {
+        if !we_visible(&obj.visible) || hide_solid_composite_context {
             for l in layers.iter_mut().filter(|l| obj_layer_ids.contains(&l.id)) {
                 l.visible = false;
             }
+        }
+
+        if let Some(terminal) = obj_layer_ids.last() {
+            object_outputs.insert(obj_id, (object_layer_start, layers.len(), terminal.clone()));
         }
 
         // Create a group when the object produced 2+ layers (image + effects).
@@ -391,6 +638,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             });
         }
     }
+
+    // WE allows these offscreen inputs to point forward in authored stacking
+    // order. Resolve only after every object's final effect output is known.
+    resolve_image_layer_composite_inputs(&mut layers, &object_outputs, &mut warnings);
 
     // Map global properties
     let properties = convert_properties(project, &mut warnings);
@@ -408,7 +659,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         audio: false,
         audio_gain: None,
         scene_size: Some([canvas_w, canvas_h]),
+        legacy_bloom: convert_legacy_bloom(scene_general),
+        camera_shake: convert_camera_shake(scene_general, &mut warnings),
         media: false,
+        disable_dmabuf: false,
         properties,
         loop_video: true,
         fit: VideoFit::Cover,
@@ -862,6 +1116,7 @@ pub fn extract_shader_layer(
         color: None,
         transform: LayerTransform::default(),
         parallax: 0.0,
+        we_parallax: None,
         inputs,
         mask_id: None,
         sprite_sheet: None,
@@ -1016,6 +1271,7 @@ pub fn convert_text_object(
         color: None,
         transform,
         parallax: 0.0,
+        we_parallax: None,
         inputs: HashMap::new(),
         mask_id: None,
         sprite_sheet: None,
@@ -1039,6 +1295,290 @@ pub fn convert_text_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn composite_test_layer(id: &str, visible: bool) -> LayerDef {
+        LayerDef {
+            id: id.into(),
+            name: id.into(),
+            layer_type: LayerType::Shader,
+            src: Some(format!("{id}.glsl")),
+            visible,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            properties: HashMap::new(),
+            property_scripts: HashMap::new(),
+            property_animations: HashMap::new(),
+            opacity_animation: None,
+            loop_video: true,
+            fit: VideoFit::Cover,
+            muted: false,
+            color: None,
+            transform: LayerTransform::default(),
+            parallax: 0.0,
+            we_parallax: None,
+            inputs: HashMap::new(),
+            mask_id: None,
+            sprite_sheet: None,
+            text_config: None,
+            input_configs: HashMap::new(),
+            vertex_src: None,
+            particle_config: None,
+            passes: vec![],
+        }
+    }
+
+    #[test]
+    fn resolves_forward_hidden_effectful_image_composite_locally() {
+        assert_eq!(
+            image_layer_composite_object_id("_rt_imageLayerComposite_36_a"),
+            Some(36)
+        );
+        assert_eq!(
+            image_layer_composite_object_id("_rt_imageLayerComposite_36_b"),
+            None
+        );
+
+        let mut consumer = composite_test_layer("obj-49-blend", true);
+        consumer.inputs.insert(1, image_layer_composite_marker(36));
+        let mut base = composite_test_layer("obj-36", false);
+        base.transform.scale = [0.25, 0.5];
+        let mut effect = composite_test_layer("obj-36-scroll", false);
+        effect.inputs.insert(0, "obj-36".into());
+        effect.transform.scale = [1.0625, 0.9444444444];
+        let mut ordinary_hidden = composite_test_layer("obj-77", false);
+        ordinary_hidden.transform.scale = [0.4, 0.4];
+        let mut layers = vec![consumer, base, effect, ordinary_hidden];
+        let objects = HashMap::from([
+            (36, (1, 3, "obj-36-scroll".to_string())),
+            (77, (3, 4, "obj-77".to_string())),
+        ]);
+        let mut warnings = vec![];
+
+        resolve_image_layer_composite_inputs(&mut layers, &objects, &mut warnings);
+
+        assert_eq!(
+            layers[0].inputs.get(&1).map(String::as_str),
+            Some("obj-36-scroll")
+        );
+        assert!(
+            !layers[1].visible && !layers[2].visible,
+            "hidden producer must stay hidden"
+        );
+        assert_eq!(layers[2].transform.origin, [0.5, 0.5]);
+        assert_eq!(
+            layers[2].transform.scale,
+            [1.0, 1.0],
+            "producer output uses local UV space"
+        );
+        assert_eq!(
+            layers[3].transform.scale,
+            [0.4, 0.4],
+            "ordinary hidden layer is untouched"
+        );
+    }
+
+    #[test]
+    fn invalid_and_self_image_composite_references_are_neutralized() {
+        let mut unresolved = composite_test_layer("consumer", true);
+        unresolved
+            .inputs
+            .insert(1, image_layer_composite_marker(999));
+        let mut self_ref = composite_test_layer("obj-5", true);
+        self_ref.inputs.insert(1, image_layer_composite_marker(5));
+        let mut layers = vec![unresolved, self_ref];
+        let objects = HashMap::from([(5, (1, 2, "obj-5".to_string()))]);
+        let mut warnings = vec![];
+
+        resolve_image_layer_composite_inputs(&mut layers, &objects, &mut warnings);
+
+        assert!(!layers[0].inputs.contains_key(&1));
+        assert!(!layers[1].inputs.contains_key(&1));
+        assert!(warnings.iter().any(|w| w.contains("unresolved")));
+        assert!(warnings.iter().any(|w| w.contains("feed back")));
+    }
+
+    #[test]
+    fn camera_shake_needs_enablement_and_warns_on_roughness() {
+        fn shake(general: serde_json::Value, warnings: &mut Vec<String>) -> Option<CameraShake> {
+            let scene: WeScene =
+                serde_json::from_value(serde_json::json!({"general": general, "objects": []}))
+                    .unwrap();
+            convert_camera_shake(scene.general.as_ref(), warnings)
+        }
+        let mut w = Vec::new();
+        // Disabled, or zero amplitude: no shake.
+        assert_eq!(shake(serde_json::json!({"camerashakeamplitude": 1.0, "camerashakespeed": 1.0}), &mut w), None);
+        assert_eq!(
+            shake(serde_json::json!({"camerashake": true, "camerashakeamplitude": 0.0, "camerashakespeed": 1.0}), &mut w),
+            None
+        );
+        // 1819732462's authored values, including the {"value": ...} user-property form.
+        assert_eq!(
+            shake(
+                serde_json::json!({"camerashake": {"value": true}, "camerashakeamplitude": 1.0,
+                                   "camerashakespeed": 1.03, "camerashakeroughness": 0.0}),
+                &mut w
+            ),
+            Some(CameraShake { amplitude: 1.0, speed: 1.03, roughness: 0.0 })
+        );
+        assert!(w.is_empty());
+        shake(
+            serde_json::json!({"camerashake": true, "camerashakeamplitude": 0.5,
+                               "camerashakespeed": 1.0, "camerashakeroughness": 0.4}),
+            &mut w,
+        );
+        assert_eq!(w.len(), 1, "non-zero roughness is reported as unmodelled");
+    }
+
+    #[test]
+    fn legacy_bloom_requires_explicit_sdr_enablement() {
+        fn parsed(general: serde_json::Value) -> WeScene {
+            serde_json::from_value(serde_json::json!({"general": general, "objects": []})).unwrap()
+        }
+
+        assert_eq!(
+            convert_legacy_bloom(parsed(serde_json::json!({})).general.as_ref()),
+            None
+        );
+        assert_eq!(
+            convert_legacy_bloom(
+                parsed(serde_json::json!({
+                    "bloom": false, "hdr": false, "bloomstrength": 0.58, "bloomthreshold": 0.24
+                }))
+                .general
+                .as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            convert_legacy_bloom(
+                parsed(serde_json::json!({
+                    "bloom": true, "hdr": true, "bloomstrength": 0.58, "bloomthreshold": 0.24
+                }))
+                .general
+                .as_ref()
+            ),
+            None
+        );
+        assert_eq!(
+            convert_legacy_bloom(
+                parsed(serde_json::json!({
+                    "bloom": true, "hdr": false, "bloomstrength": 0.58, "bloomthreshold": 0.24
+                }))
+                .general
+                .as_ref()
+            ),
+            Some(LegacyBloom {
+                strength: 0.58,
+                threshold: 0.24
+            })
+        );
+    }
+
+    #[test]
+    fn image_color_tint_is_identity_for_white_and_null() {
+        assert_eq!(image_color_tint(&serde_json::json!("1 1 1")), None);
+        assert_eq!(image_color_tint(&serde_json::json!("1.00000 1.00000 1.00000")), None);
+        assert_eq!(image_color_tint(&serde_json::Value::Null), None);
+        assert_eq!(
+            image_color_tint(&serde_json::json!("1 0.4549 0.4549")),
+            Some("#ff7474".to_string())
+        );
+    }
+
+    #[test]
+    fn full_composition_project_layer_is_a_backdrop() {
+        assert!(is_backdrop_model("models/util/projectlayer.json"));
+        assert!(is_backdrop_model("models/util/composelayer.json"));
+        assert!(is_backdrop_model("models/util/fullscreenlayer.json"));
+        assert!(!is_backdrop_model("models/util/solidlayer.json"));
+        assert!(!is_backdrop_model("models/valor1.json"));
+    }
+
+    #[test]
+    fn solid_copybackground_composite_context_is_not_drawn() {
+        use crate::wallpaper::we::types::WeEffect;
+        let base = |cb: serde_json::Value, effects: Option<Vec<WeEffect>>| WeObject {
+            id: Some(193),
+            name: Some("Solid".into()),
+            image: Some("models/util/solidlayer.json".into()),
+            visible: serde_json::Value::Bool(true),
+            alpha: Default::default(),
+            color: serde_json::Value::Null,
+            origin: serde_json::Value::Null,
+            scale: serde_json::Value::Null,
+            angles: serde_json::Value::Null,
+            size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: cb,
+            effects,
+            text: None,
+            particle: None,
+            sound: None,
+            instanceoverride: serde_json::Value::Null,
+        };
+        let visible_effect = || {
+            vec![WeEffect {
+                name: None,
+                file: Some("effects/opacity/effect.json".into()),
+                visible: serde_json::Value::Bool(true),
+                passes: None,
+            }]
+        };
+        // Solid + copybackground + visible effect: composite context, hidden.
+        assert!(solid_composite_context(&base(
+            serde_json::Value::Bool(true),
+            Some(visible_effect())
+        )));
+        // Solid without effects still draws (plain colour fill).
+        assert!(!solid_composite_context(&base(
+            serde_json::Value::Bool(true),
+            None
+        )));
+        // Solid without copybackground draws normally even with an effect.
+        assert!(!solid_composite_context(&base(
+            serde_json::Value::Bool(false),
+            Some(visible_effect())
+        )));
+        // Property-wrapped copybackground true is honoured.
+        assert!(solid_composite_context(&base(
+            serde_json::json!({"value": true}),
+            Some(visible_effect())
+        )));
+        // Invisible effects do not turn the solid into a composite context.
+        let mut hidden = visible_effect();
+        hidden[0].visible = serde_json::Value::Bool(false);
+        assert!(!solid_composite_context(&base(
+            serde_json::Value::Bool(true),
+            Some(hidden)
+        )));
+    }
+
+    #[test]
+    fn converts_wrapped_we_parallax_without_collapsing_axes() {
+        let scene: WeScene = serde_json::from_value(serde_json::json!({
+            "general": {
+                "orthogonalprojection": {"width": 3840, "height": 2160},
+                "cameraparallax": {"value": true},
+                "cameraparallaxamount": {"value": "0.03"},
+                "cameraparallaxmouseinfluence": 0.75,
+                "cameraparallaxdelay": {"value": 2}
+            },
+            "objects": []
+        }))
+        .unwrap();
+        let p = convert_we_parallax(
+            scene.general.as_ref(),
+            &serde_json::json!({"value": "1.58 0.5"}),
+        )
+        .unwrap();
+        assert!(p.enabled);
+        assert_eq!(p.depth, [1.58, 0.5]);
+        assert!((p.amount - 0.03).abs() < 1e-12);
+        assert!((p.influence - 0.75).abs() < 1e-12);
+        assert_eq!(p.delay, 2.0);
+        assert!(convert_we_parallax(scene.general.as_ref(), &serde_json::Value::Null).is_none());
+    }
 
     #[test]
     fn image_texture_name_with_dots_is_a_tex() {
@@ -1074,10 +1614,13 @@ mod tests {
             image: None,
             visible: serde_json::Value::Bool(true),
             alpha: crate::wallpaper::we::types::WeScalar::fixed(0.9),
+            color: serde_json::Value::Null,
             origin: serde_json::json!("960.0 540.0 0.0"),
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: Some(text_val),
             particle: None,
@@ -1225,10 +1768,13 @@ mod tests {
             image: Some("models/bg.json".into()),
             visible: serde_json::Value::Null,
             alpha: Default::default(),
+            color: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: None,
@@ -1246,10 +1792,13 @@ mod tests {
             image: None,
             visible: serde_json::Value::Null,
             alpha: Default::default(),
+            color: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: None,
@@ -1267,10 +1816,13 @@ mod tests {
             image: None,
             visible: serde_json::Value::Null,
             alpha: Default::default(),
+            color: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            parallax_depth: serde_json::Value::Null,
+            copybackground: serde_json::Value::Null,
             effects: None,
             text: None,
             particle: Some(serde_json::json!({})),

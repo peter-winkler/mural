@@ -145,6 +145,7 @@ mod tests {
             preview: None,
             tags: None,
             general: Some(WeGeneral {
+                supports_audio_processing: false,
                 orthogonal_projection: None,
                 properties: Some(props),
             }),
