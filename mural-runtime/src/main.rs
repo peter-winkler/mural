@@ -11,6 +11,7 @@ mod audio;
 mod desktop;
 mod ipc;
 mod media;
+mod media_http;
 mod occlusion;
 mod outputs;
 mod runtime;

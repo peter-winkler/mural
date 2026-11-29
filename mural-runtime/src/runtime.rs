@@ -327,6 +327,9 @@ pub fn run(
 
     gtk::init().context("Failed to initialize GTK")?;
     register_wallpaper_scheme(&wallpaper_dir)?;
+    if let Ok(root) = wallpaper_dir.canonicalize() {
+        crate::media_http::start(&root);
+    }
 
     // Channel for IPC thread → GTK main thread communication.
     #[allow(deprecated)]
@@ -731,10 +734,17 @@ fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
     use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime};
     let Ok(text) = std::fs::read_to_string(wallpaper_dir.join("mural.json")) else { return };
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else { return };
-    if manifest["type"].as_str().unwrap_or("web") != "web" {
+    let is_web = manifest["type"].as_str().unwrap_or("web") == "web";
+    // Scene and shader harnesses need only the media base (their video layers
+    // stream from media_http); the WE property/audio shims are for web pages.
+    let source = if is_web {
+        format!("{}{}", crate::media_http::bootstrap_js(), build_web_bootstrap_js(&manifest))
+    } else {
+        crate::media_http::bootstrap_js()
+    };
+    if source.is_empty() {
         return;
     }
-    let source = build_web_bootstrap_js(&manifest);
     let Some(ucm) = webview.user_content_manager() else {
         log::error!("[runtime] no UserContentManager; MuralConfig will be unavailable");
         return;
@@ -1243,7 +1253,7 @@ fn decode_wallpaper_path(path: &str) -> Option<PathBuf> {
     (!path.is_absolute() && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))).then_some(path)
 }
 
-fn confined_wallpaper_path(root: &Path, request_path: &str) -> Option<PathBuf> {
+pub(crate) fn confined_wallpaper_path(root: &Path, request_path: &str) -> Option<PathBuf> {
     let relative = decode_wallpaper_path(request_path)?;
     if let Some(candidate) = root.join(&relative).canonicalize().ok().filter(|c| c.starts_with(root)) {
         return Some(candidate);

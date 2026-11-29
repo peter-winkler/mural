@@ -843,7 +843,13 @@
           // WebKitGTK's GStreamer player only loads http(s)/file/blob/data URLs
           // (webkit.org bugs 301092, 328909), so over the mural-wp:// scheme a
           // video fails with NotSupportedError. Fetching works; play it as a blob.
-          if (!/^(https?|file|blob|data):$/.test(location.protocol)) {
+          if (window.__muralMediaBase && !/^(https?|file|blob|data):$/.test(location.protocol)) {
+            // mural-runtime streams media over loopback HTTP; CORS keeps the
+            // frames uploadable to WebGL.
+            vid.crossOrigin = "anonymous";
+            vid.src = window.__muralMediaBase + encodeURI(vid.getAttribute("src"));
+            start();
+          } else if (!/^(https?|file|blob|data):$/.test(location.protocol)) {
             fetch(vid.getAttribute("src")).then(function (r) { return r.blob(); })
               .then(function (b) { vid.src = URL.createObjectURL(b); start(); }, report);
           } else start();
