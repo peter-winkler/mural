@@ -93,9 +93,10 @@ pub struct WeGeneral {
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct WeProjection {
-    #[serde(default = "default_1920")]
+    // Auto projections may carry `"width": null` (1124741739).
+    #[serde(default = "default_1920", deserialize_with = "null_as_1920")]
     pub width: f64,
-    #[serde(default = "default_1080")]
+    #[serde(default = "default_1080", deserialize_with = "null_as_1080")]
     pub height: f64,
     pub auto: Option<bool>,
 }
@@ -106,6 +107,28 @@ fn default_1920() -> f64 {
 fn default_1080() -> f64 {
     1080.0
 }
+fn null_as_1920<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(lenient_f64(d)?.unwrap_or(1920.0))
+}
+fn null_as_1080<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(lenient_f64(d)?.unwrap_or(1080.0))
+}
+
+/// A number that the editor may also have written as a numeric string
+/// (`"max": "100"` in 1131881382) or as null.
+fn lenient_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    use serde::de::Error;
+    match Option::<serde_json::Value>::deserialize(d)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => Ok(n.as_f64()),
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| D::Error::custom(format!("expected a number, got {s:?}"))),
+        Some(v) => Err(D::Error::custom(format!("expected a number, got {v}"))),
+    }
+}
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct WeProperty {
@@ -113,8 +136,11 @@ pub struct WeProperty {
     pub prop_type: Option<String>,
     pub text: Option<String>,
     pub value: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "lenient_f64")]
     pub min: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_f64")]
     pub max: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_f64")]
     pub step: Option<f64>,
     pub options: Option<Vec<WeComboOption>>,
 }
@@ -281,4 +307,22 @@ pub fn classify_we_object(obj: &WeObject) -> WeObjectType {
         return WeObjectType::Image;
     }
     WeObjectType::Unknown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_quirks_in_numbers_parse() {
+        let p: WeProjection =
+            serde_json::from_str(r#"{"auto":true,"width":null,"height":null}"#).unwrap();
+        assert_eq!((p.width, p.height), (1920.0, 1080.0));
+        let p: WeProjection = serde_json::from_str(r#"{"width":2560,"height":1440}"#).unwrap();
+        assert_eq!((p.width, p.height), (2560.0, 1440.0));
+        let w: WeProperty =
+            serde_json::from_str(r#"{"type":"slider","min":-100,"max":"100","step":null}"#).unwrap();
+        assert_eq!((w.min, w.max, w.step), (Some(-100.0), Some(100.0), None));
+        assert!(serde_json::from_str::<WeProperty>(r#"{"max":"lots"}"#).is_err());
+    }
 }

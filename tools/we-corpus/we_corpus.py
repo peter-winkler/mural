@@ -218,6 +218,9 @@ def wp_env(env: dict, wp_dir: Path | None) -> dict:
     return env
 
 
+WE_CONFIG = Path.home() / ".local/share/Steam/steamapps/common/wallpaper_engine/config.json"
+
+
 class Wallpiperd:
     """One wallpiperd (plus its portal, Proton and Wallpaper Engine). Every
     wallpiperctl call gets the daemon's exact environment: a different
@@ -226,8 +229,16 @@ class Wallpiperd:
     def __init__(self, out: Path, env: dict):
         self.out, self.env, self.proc, self.starts = out, env, None, 0
         self.mute_hung = False
+        # Wallpaper Engine saves the current wallpaper to its config on every
+        # set, so one that crashes it is reloaded, and crashes it again, on
+        # each restart (run 10: 40 starts, 40 crashes). Restore the config
+        # this run began with before every start.
+        self.we_config = WE_CONFIG
+        self.we_config_start = WE_CONFIG.read_bytes() if WE_CONFIG.exists() else None
 
     def start(self) -> float:
+        if self.we_config_start is not None and self.we_config.read_bytes() != self.we_config_start:
+            self.we_config.write_bytes(self.we_config_start)
         self.starts += 1
         log = self.out / f"wallpiperd-{self.starts}.log"
         self.log = open(log, "w")
@@ -407,7 +418,10 @@ def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: 
         cmd = [runtime, conv["path"]]
     settle = min(15 if conv["type"] == "web" else 10, timeout)
     # Print the page console (shader compile errors) into the log.
-    env = {**env, "MURAL_RUNTIME_CONSOLE": "1"}
+    # Capture from a source that does not exist, i.e. silence, unless one is
+    # given: the default sink's monitor carries whatever the host is playing,
+    # which drove 3619370125's visualiser in one run and not the next.
+    env = {"MURAL_AUDIO_SOURCE": "we-corpus-silence", **env, "MURAL_RUNTIME_CONSOLE": "1"}
     t0 = time.monotonic()
     with open(log, "w") as lf:
         p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,

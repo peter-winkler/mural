@@ -91,6 +91,10 @@ pub fn convert_properties(
                     .as_ref()
                     .map(|v| v.to_string().trim_matches('"').to_string())
                     .unwrap_or_default();
+                let numeric = wp.value.as_ref().map_or(true, |v| v.is_number())
+                    && wp.options.as_ref().is_some_and(|o| {
+                        !o.is_empty() && o.iter().all(|o| o.value.as_ref().is_some_and(|v| v.is_number()))
+                    });
 
                 out.insert(
                     key.clone(),
@@ -99,10 +103,14 @@ pub fn convert_properties(
                         default: default_val,
                         options,
                         uniform: None,
+                        numeric,
                     },
                 );
             }
-            "textinput" | "text" => {
+            // WE delivers file/directory pickers like text (a path, '' when
+            // unset). Skipping them left 1509243786's `custom` image at its
+            // initial `{}`, which is truthy, so it loaded file:///[object Object].
+            "textinput" | "text" | "file" | "directory" => {
                 let default_val = wp
                     .value
                     .as_ref()
@@ -150,6 +158,61 @@ mod tests {
                 properties: Some(props),
             }),
         }
+    }
+
+    #[test]
+    fn file_and_directory_pickers_are_delivered_as_text() {
+        let mut props = HashMap::new();
+        for (k, t) in [("image", "file"), ("dir", "directory")] {
+            props.insert(
+                k.into(),
+                WeProperty {
+                    prop_type: Some(t.into()),
+                    text: None,
+                    value: Some("".into()),
+                    min: None,
+                    max: None,
+                    step: None,
+                    options: None,
+                },
+            );
+        }
+        let mut warnings = Vec::new();
+        let result = convert_properties(&make_project(props), &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for k in ["image", "dir"] {
+            assert!(matches!(result.get(k), Some(PropertyDef::Text { default, .. }) if default.is_empty()));
+        }
+    }
+
+    #[test]
+    fn combo_remembers_numeric_values() {
+        let combo = |value: serde_json::Value, opts: Vec<serde_json::Value>| WeProperty {
+            prop_type: Some("combo".into()),
+            text: None,
+            value: Some(value),
+            min: None,
+            max: None,
+            step: None,
+            options: Some(
+                opts.into_iter()
+                    .map(|v| super::super::types::WeComboOption { label: None, value: Some(v) })
+                    .collect(),
+            ),
+        };
+        let mut props = HashMap::new();
+        // 1509243786's wallpapermode: numbers, compared with `case 1:`.
+        props.insert("mode".into(), combo(1.into(), vec![1.into(), 2.into()]));
+        props.insert("name".into(), combo("a".into(), vec!["a".into(), "b".into()]));
+        props.insert("mixed".into(), combo(1.into(), vec![1.into(), "2".into()]));
+        let result = convert_properties(&make_project(props), &mut Vec::new());
+        let numeric = |k: &str| match result.get(k) {
+            Some(PropertyDef::Select { numeric, default, .. }) => (*numeric, default.clone()),
+            _ => panic!("expected select {k}"),
+        };
+        assert_eq!(numeric("mode"), (true, "1".to_string()));
+        assert!(!numeric("name").0);
+        assert!(!numeric("mixed").0);
     }
 
     #[test]

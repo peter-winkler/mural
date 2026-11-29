@@ -329,7 +329,12 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             // the object colour (`color *= g_Color4`). Mural dropped
                             // this; restore it for non-white tints (e.g. the red
                             // "Moon Glow" overlay in 2801953171).
-                            o.map(|src| (LayerType::Image, Some(src), image_color_tint(&obj.color)))
+                            // A video texture (flag 32) was extracted as an MP4;
+                            // the harness draws it as a looping, muted video.
+                            o.map(|src| {
+                                let t = if src.ends_with(".mp4") { LayerType::Video } else { LayerType::Image };
+                                (t, Some(src), image_color_tint(&obj.color))
+                            })
                         }),
                     };
                     let builtin = image_path.starts_with("models/util/");
@@ -362,6 +367,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             });
                             let we_parallax =
                                 convert_we_parallax(scene_general, &obj.parallax_depth);
+                            let muted = layer_type == LayerType::Video;
                             let layer = LayerDef {
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
@@ -376,7 +382,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 properties: HashMap::new(),
                                 loop_video: true,
                                 fit,
-                                muted: false,
+                                muted,
                                 color,
                                 transform,
                                 parallax: 0.0,

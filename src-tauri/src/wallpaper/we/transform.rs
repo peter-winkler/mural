@@ -30,6 +30,11 @@ pub fn parse_we_vec2(v: &serde_json::Value) -> Option<[f64; 2]> {
 /// Parse a WE vec3 value, which may be a space-separated string `"x y z"` or a
 /// JSON array `[x, y, z]`.  Returns `None` if the value is absent or unparseable.
 pub fn parse_we_vec3(v: &serde_json::Value) -> Option<[f64; 3]> {
+    // Animated, user-bound and scripted transforms are objects
+    // (`{"animation": ..., "value": "1920 3840 0"}`, `{"user": ..., "value": ...}`,
+    // `{"script": ..., "value": ...}`) whose `value` is the authored base.
+    // Without this, 2862403717's background fell back to the canvas centre.
+    let v = v.get("value").unwrap_or(v);
     if let Some(s) = v.as_str() {
         let parts: Vec<f64> = s
             .split_whitespace()
@@ -228,5 +233,20 @@ mod tests {
         .unwrap();
         assert!((full.scale[0] - 1.0).abs() < 1e-12 && (full.scale[1] - 1.0).abs() < 1e-12);
         assert!(parse_we_size(&serde_json::Value::Null).is_none());
+    }
+
+    #[test]
+    fn object_form_transforms_use_their_value() {
+        let animated = serde_json::json!({
+            "animation": {"options": {"fps": 10, "length": 60, "mode": "single"}, "relative": true},
+            "value": "1920.00000 3840.00000 0.00000"
+        });
+        assert_eq!(parse_we_vec3(&animated), Some([1920.0, 3840.0, 0.0]));
+        let bound = serde_json::json!({"user": "size", "value": "1.5 1.5 1"});
+        assert_eq!(parse_we_vec3(&bound), Some([1.5, 1.5, 1.0]));
+        assert_eq!(parse_we_vec3(&serde_json::json!({"script": "x"})), None);
+        let t = we_transform_to_mural(&animated, &bound, &serde_json::Value::Null, 3840.0, 2160.0);
+        assert!((t.origin[1] - 3840.0 / 2160.0).abs() < 1e-9);
+        assert_eq!(t.scale, [1.5, 1.5]);
     }
 }

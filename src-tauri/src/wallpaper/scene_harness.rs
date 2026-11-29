@@ -125,6 +125,11 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
 ///
 /// Paths remain relative to the harness so they work in Tauri's asset:// iframe
 /// and the confined mural-wp:// wallpaper scheme.
+/// On-screen but invisible: WebKit does not autoplay a `display:none` video,
+/// so it never decodes a frame for the texture upload (3650942631 drew black).
+const VIDEO_STYLE: &str =
+    "position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;z-index:-1;pointer-events:none";
+
 fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> String {
     let mut out = String::new();
     for layer in &manifest.layers {
@@ -136,11 +141,12 @@ fn build_media_elements(manifest: &MuralManifest, wallpaper_dir: &Path) -> Strin
                 let muted_attr = if layer.muted { "muted" } else { "" };
                 out.push_str(&format!(
                     "<video id=\"mural-vid-{id}\" src=\"{src}\" autoplay playsinline \
-                     {loop_attr} {muted_attr} style=\"display:none\"></video>\n",
+                     {loop_attr} {muted_attr} style=\"{VIDEO_STYLE}\"></video>\n",
                     id = layer.id,
                     src = src,
                     loop_attr = loop_attr,
                     muted_attr = muted_attr,
+                    VIDEO_STYLE = VIDEO_STYLE,
                 ));
             }
             LayerType::Image => {
@@ -201,11 +207,12 @@ fn build_media_elements_inline(manifest: &MuralManifest, wallpaper_dir: &Path) -
                 let muted_attr = if layer.muted { "muted" } else { "" };
                 out.push_str(&format!(
                     "<video id=\"mural-vid-{id}\" src=\"{src}\" autoplay playsinline \
-                     {loop_attr} {muted_attr} style=\"display:none\"></video>\n",
+                     {loop_attr} {muted_attr} style=\"{VIDEO_STYLE}\"></video>\n",
                     id = layer.id,
                     src = src,
                     loop_attr = loop_attr,
                     muted_attr = muted_attr,
+                    VIDEO_STYLE = VIDEO_STYLE,
                 ));
             }
             LayerType::Image => {

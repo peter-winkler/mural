@@ -614,6 +614,9 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
         .filter(|(_, def)| def["type"] == "color").map(|(name, _)| name).collect();
     let audio_enabled = manifest["audio"].as_bool().unwrap_or(false);
     let colors_json = serde_json::json!(color_keys);
+    let numeric_keys: Vec<_> = manifest["properties"].as_object().into_iter().flatten()
+        .filter(|(_, def)| def["type"] == "select" && def["numeric"] == true).map(|(name, _)| name).collect();
+    let numerics_json = serde_json::json!(numeric_keys);
     let props_json = serde_json::Value::Object(props).to_string();
     format!(
         r#"(function () {{
@@ -621,6 +624,7 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
   window.__muralBootstrapped = true;
   var props = {props_json};
   var colors = new Set({colors_json});
+  var numerics = new Set({numerics_json});
   function deliverWE(names) {{
     var listener = window.wallpaperPropertyListener;
     if (!listener || typeof listener.applyUserProperties !== 'function') return;
@@ -629,6 +633,7 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
       var v = props[name];
       if (colors.has(name) && /^#[0-9a-f]{{6}}$/i.test(v))
         v = v.slice(1).match(/../g).map(function (c) {{ return parseInt(c,16)/255; }}).join(' ');
+      else if (numerics.has(name) && v !== '' && isFinite(v)) v = Number(v);
       batch[name] = {{ value: v }};
     }});
     if (names.length) listener.applyUserProperties(batch);
@@ -655,6 +660,13 @@ fn build_web_bootstrap_js(manifest: &serde_json::Value) -> String {
       window.__muralSetProperty(name, value);
     }}
   }};
+  // WE always defines its media-integration registrations; pages call them
+  // unguarded at load (1509243786 throws inside applyUserProperties without
+  // them, so its background never applies). Nothing is delivered yet.
+  ['Status','Properties','Thumbnail','Playback','Timeline'].forEach(function (k) {{
+    var name = 'wallpaperRegisterMedia' + k + 'Listener';
+    if (typeof window[name] !== 'function') window[name] = function () {{}};
+  }});
   if ({audio_enabled}) {{
     var weListener = null;
     window.wallpaperRegisterAudioListener = function (listener) {{
@@ -690,7 +702,9 @@ mod web_property_tests {
     fn wallpaper_engine_listener_gets_saved_values_and_live_updates() {
         let manifest = serde_json::json!({"properties": {
             "size": {"type":"slider", "default":48},
-            "ink": {"type":"color", "default":"#ff0000"}
+            "ink": {"type":"color", "default":"#ff0000"},
+            "mode": {"type":"select", "default":"1", "numeric":true},
+            "name": {"type":"select", "default":"1"}
         }});
         let bootstrap = build_web_bootstrap_js(&manifest);
         let setup = "global.window=global; let load,task; global.addEventListener=(n,f)=>{if(n==='load')load=f}; global.setTimeout=f=>task=f;";
@@ -699,6 +713,8 @@ mod web_property_tests {
             load(); window.wallpaperPropertyListener={applyUserProperties:p=>packets.push(p)}; task();
             assert.equal(packets.length,1); assert.equal(packets[0].size.value,48);
             assert.equal(packets[0].ink.value,'1 0 0');
+            assert.strictEqual(packets[0].mode.value,1); assert.strictEqual(packets[0].name.value,'1');
+            assert.equal(typeof wallpaperRegisterMediaPropertiesListener,'function');
             assert.equal(MuralConfig.properties.ink,'#ff0000');
             __muralApplyProperty('size',32); assert.equal(packets[1].size.value,32);
             assert.deepEqual(Object.keys(packets[1]),['size']);
@@ -718,12 +734,13 @@ fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
     if manifest["type"].as_str().unwrap_or("web") != "web" {
         return;
     }
+    let source = build_web_bootstrap_js(&manifest);
     let Some(ucm) = webview.user_content_manager() else {
         log::error!("[runtime] no UserContentManager; MuralConfig will be unavailable");
         return;
     };
     let script = UserScript::new(
-        &build_web_bootstrap_js(&manifest),
+        &source,
         UserContentInjectedFrames::TopFrame,
         UserScriptInjectionTime::Start,
         &[],

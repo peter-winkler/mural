@@ -834,6 +834,22 @@
       if (layer.type !== "video" && layer.type !== "image") return;
       mediaTex[layer.id] = makeMediaTex();
 
+      if (layer.type === "video" && layer.elId) {
+        var vid = document.getElementById(layer.elId);
+        if (vid) {
+          vid.muted = true;
+          var report = function (e) { console.error("video layer " + layer.id + ": " + e); };
+          var start = function () { var p = vid.play(); if (p && p.catch) p.catch(report); };
+          // WebKitGTK's GStreamer player only loads http(s)/file/blob/data URLs
+          // (webkit.org bugs 301092, 328909), so over the mural-wp:// scheme a
+          // video fails with NotSupportedError. Fetching works; play it as a blob.
+          if (!/^(https?|file|blob|data):$/.test(location.protocol)) {
+            fetch(vid.getAttribute("src")).then(function (r) { return r.blob(); })
+              .then(function (b) { vid.src = URL.createObjectURL(b); start(); }, report);
+          } else start();
+        }
+      }
+
       if (layer.type === "image" && layer.elId) {
         var img = document.getElementById(layer.elId);
         if (!img) return;

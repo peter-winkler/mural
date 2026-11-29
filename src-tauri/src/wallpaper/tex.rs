@@ -32,6 +32,7 @@
 //! | R8 (9)        | raw (-1)    | 0 or 1 (LZ4)| grayscale PNG   |
 //! | RG88 (8)      | raw (-1)    | 0 or 1 (LZ4)| RG→RGBA PNG    |
 //! | RGB888 (1)    | raw (-1)    | 0 or 1 (LZ4)| BGR→RGB PNG     |
+//! | flag 32 video | any         | 0           | MP4 passthrough |
 //! | other formats |             |             | warning, skip   |
 
 use std::path::{Path, PathBuf};
@@ -119,6 +120,17 @@ fn extract_tex_as(
     let payload = &tex_data[hdr.data_off..];
     let data_len = (hdr.data_size as usize).min(payload.len());
     let stored = &payload[..data_len];
+
+    // ── Video texture: the payload is an MP4 file ────────────────────────────
+    // Marked by the IsVideoTexture flag (RePKG TexFlags 32). TEXB0004's own
+    // is-mp4 field is 0 on some of these (3650942631), so the flag and the
+    // `ftyp` box decide. Decoding one as raw pixels drew TV static.
+    if hdr.flags & TEX_FLAG_VIDEO != 0 && stored.get(4..8) == Some(b"ftyp") {
+        let out = dest_dir.join(format!("{}.mp4", basename));
+        std::fs::write(&out, stored)
+            .with_context(|| format!("Failed to write video texture {}", out.display()))?;
+        return Ok(Some(out));
+    }
 
     // ── JPEG / PNG passthrough ────────────────────────────────────────────────
     if hdr.fif == FIF_JPEG {
@@ -572,6 +584,7 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
 /// WE `TextureFlags` bits relevant to sampler state.
 const TEX_FLAG_NO_INTERPOLATION: u32 = 1; // nearest-neighbour filtering
 const TEX_FLAG_CLAMP_UVS: u32 = 2; // clamp instead of repeat
+const TEX_FLAG_VIDEO: u32 = 32; // payload is an MP4 (RePKG IsVideoTexture)
 
 /// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
 /// non-TEXV blobs (raw PNG/JPEG passthrough) that carry no flags. Used by the
@@ -640,6 +653,24 @@ pub(crate) mod tests {
         buf.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // data_size
         buf.extend_from_slice(payload);
         buf
+    }
+
+    #[test]
+    fn video_flagged_texture_is_written_as_mp4() {
+        let mp4 = b"\x00\x00\x00\x18ftypmp42-rest-of-the-file-bytes"; // at least 4x2 RGBA bytes
+        let mut data = build_texv(FMT_ARGB8888, 4, 2, FIF_UNKNOWN, 0, 0, mp4);
+        data[22..26].copy_from_slice(&34u32.to_le_bytes()); // clamp | video
+        let dir = std::env::temp_dir();
+        let out = extract_color_tex(&data, &dir, "test_video_tex", &mut vec![])
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.extension().unwrap(), "mp4");
+        assert_eq!(std::fs::read(&out).unwrap(), mp4);
+        // Without the flag the same bytes are pixels, not a video.
+        data[22..26].copy_from_slice(&2u32.to_le_bytes());
+        let mut w = vec![];
+        let out = extract_tex(&data, &dir, "test_video_tex_noflag", &mut w).unwrap();
+        assert!(out.map_or(true, |p| p.extension().unwrap() != "mp4"));
     }
 
     #[test]

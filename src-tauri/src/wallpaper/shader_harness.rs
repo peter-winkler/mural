@@ -233,6 +233,7 @@ mod tests {
                     },
                 ],
                 uniform: None,
+                numeric: false,
             },
         );
         let map = build_property_uniform_map(&m);

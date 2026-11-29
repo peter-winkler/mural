@@ -541,6 +541,11 @@ pub enum PropertyDef {
         options: Vec<SelectOption>,
         #[serde(skip_serializing_if = "Option::is_none")]
         uniform: Option<String>,
+        /// The Wallpaper Engine combo's values are JSON numbers. Pages compare
+        /// them strictly (`switch (mode) { case 1: ... }`), so they must reach
+        /// `wallpaperPropertyListener` as numbers, not as these strings.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        numeric: bool,
     },
     Text {
         label: String,
