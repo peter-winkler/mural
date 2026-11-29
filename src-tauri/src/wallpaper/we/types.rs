@@ -161,6 +161,9 @@ pub struct WeScene {
 pub struct WeSceneGeneral {
     #[serde(rename = "orthogonalprojection")]
     pub orthogonal_projection: Option<WeProjection>,
+    /// The colour WE clears the scene to before drawing ("r g b", 0-1).
+    #[serde(default, rename = "clearcolor")]
+    pub clear_color: serde_json::Value,
     #[serde(default)]
     pub bloom: serde_json::Value,
     #[serde(default, rename = "bloomstrength")]
@@ -267,6 +270,16 @@ pub struct WeEffectFilePass {
     /// Optional command for non-material passes (e.g. "copy", "swap").
     #[serde(default)]
     pub command: Option<String>,
+    /// Which render targets the pass samples, by texture slot. `previous` is
+    /// the effect chain's input (the layer as built so far).
+    #[serde(default)]
+    pub bind: Vec<WeEffectBind>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeEffectBind {
+    pub name: String,
+    pub index: u8,
 }
 
 /// Minimal view of a WE material.json file (inside .pkg).
@@ -324,5 +337,18 @@ mod tests {
             serde_json::from_str(r#"{"type":"slider","min":-100,"max":"100","step":null}"#).unwrap();
         assert_eq!((w.min, w.max, w.step), (Some(-100.0), Some(100.0), None));
         assert!(serde_json::from_str::<WeProperty>(r#"{"max":"lots"}"#).is_err());
+    }
+
+    #[test]
+    fn effect_pass_bindings_parse() {
+        let f: WeEffectFile = serde_json::from_str(
+            r#"{"passes":[{"material":"a.json","target":"_rt_Q1","bind":[{"name":"previous","index":0}]},
+                         {"material":"b.json","bind":[{"name":"_rt_Q1","index":0},{"name":"previous","index":2}]},
+                         {"material":"c.json"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(f.passes[1].bind[1].name, "previous");
+        assert_eq!(f.passes[1].bind[1].index, 2);
+        assert!(f.passes[2].bind.is_empty());
     }
 }

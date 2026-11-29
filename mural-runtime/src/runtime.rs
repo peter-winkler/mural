@@ -1258,11 +1258,40 @@ pub(crate) fn confined_wallpaper_path(root: &Path, request_path: &str) -> Option
     if let Some(candidate) = root.join(&relative).canonicalize().ok().filter(|c| c.starts_with(root)) {
         return Some(candidate);
     }
+    // Wallpapers are authored on Windows, whose filesystem ignores case:
+    // 904034085 loads "audioHistory.js" for its audiohistory.js. Match each
+    // component case-insensitively; the result is still confined to root.
+    if let Some(candidate) = resolve_case_insensitive(root, &relative)
+        .and_then(|p| p.canonicalize().ok())
+        .filter(|c| c.starts_with(root))
+    {
+        return Some(candidate);
+    }
     // Harnesses generated before mural-wp:// embed absolute paths, which arrive
     // as `/home/.../wallpaper/x.png`. Accept them only if they still resolve
     // inside this wallpaper, so old harnesses keep working until regenerated.
     let candidate = Path::new("/").join(&relative).canonicalize().ok()?;
     candidate.starts_with(root).then_some(candidate)
+}
+
+/// Walk `relative` under `root`, matching each component against the real
+/// directory entries ignoring ASCII case. Exact matches win; `..` and other
+/// non-normal components are refused.
+fn resolve_case_insensitive(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut at = root.to_path_buf();
+    for comp in relative.components() {
+        let std::path::Component::Normal(name) = comp else { return None };
+        let exact = at.join(name);
+        if exact.exists() {
+            at = exact;
+            continue;
+        }
+        let want = name.to_str()?;
+        let found = std::fs::read_dir(&at).ok()?.flatten()
+            .find(|e| e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(want)))?;
+        at = found.path();
+    }
+    Some(at)
 }
 
 fn wallpaper_mime(path: &Path) -> &'static str {
@@ -1404,6 +1433,8 @@ mod wallpaper_scheme_tests {
         std::fs::write(&outside, "secret").unwrap();
         assert_eq!(confined_wallpaper_path(&root, "/ok.html"), Some(root.join("ok.html").canonicalize().unwrap()));
         assert!(confined_wallpaper_path(&root, "/../outside").is_none());
+        // Windows-authored references ignore case.
+        assert_eq!(confined_wallpaper_path(&root, "/OK.Html"), Some(root.join("ok.html").canonicalize().unwrap()));
         // Legacy absolute paths: inside the root is allowed, outside is not.
         let abs = root.join("ok.html").canonicalize().unwrap();
         assert_eq!(confined_wallpaper_path(&root, abs.to_str().unwrap()), Some(abs.clone()));
@@ -1411,6 +1442,7 @@ mod wallpaper_scheme_tests {
         #[cfg(unix)] {
             std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
             assert!(confined_wallpaper_path(&root, "/escape").is_none());
+            assert!(confined_wallpaper_path(&root, "/ESCAPE").is_none());
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(&outside);

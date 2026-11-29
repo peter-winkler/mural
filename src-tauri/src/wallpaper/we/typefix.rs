@@ -125,6 +125,7 @@ const GEN_FIRST: &[&str] = &[
     "floor",
     "ceil",
     "fract",
+    "frac", // HLSL spelling, a preamble macro for fract
     "round",
     "trunc",
     "mod",
@@ -380,6 +381,14 @@ impl TypeFixer {
             // vector truncation (HLSL implicit)
             (Ty::Float(n), Ty::Float(m)) if m > n => {
                 Expr::Dot(Box::new(taken), Identifier("xyzw"[..n as usize].into()))
+            }
+            // vector widening: WE's vec4 `v_TexCoord` is Mural's vec2 `vUv`, so
+            // `get_noise(v_TexCoord)` arrives as a vec2 for a vec4 parameter
+            // (2447343693). Pad with zeros; GLSL would refuse it otherwise.
+            (Ty::Float(n), Ty::Float(m)) if m > 1 && m < n => {
+                let mut args = vec![taken];
+                args.extend((m..n).map(|_| Expr::FloatConst(0.0)));
+                call(float_ctor(n), args)
             }
             // float → int
             // bool → float (HLSL implicit: `f *= someBool`)
@@ -852,6 +861,15 @@ mod tests {
     /// Whitespace-insensitive contains.
     fn has(o: &str, needle: &str) -> bool {
         o.contains(&needle.split_whitespace().collect::<String>())
+    }
+
+    #[test]
+    fn hlsl_frac_broadcasts_and_short_vectors_widen() {
+        // 2447343693 contrast_based_sharpness: `float2 n = frac(scalar);` and a
+        // vec4 parameter fed Mural's vec2 texcoord.
+        let o = fix("vec3 g(vec4 c) { return c.xyz; } void main() { float s = 0.5; vec2 n = frac(s * 2.0); vec2 uv = vec2(0.1); vec3 r = g(uv); }");
+        assert!(has(&o, "vec2 n = vec2(frac(s * 2.))") || has(&o, "vec2 n = vec2(frac(s*2.0))") || o.contains("vec2n=vec2(frac("), "{o}");
+        assert!(o.contains("g(vec4(uv,0.,0.))") || o.contains("g(vec4(uv,0.0,0.0))"), "{o}");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use super::types::{
     WeObjectType, WeProject, WeScene, WeSceneGeneral,
 };
 use crate::wallpaper::manifest::{
-    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest,
+    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest, SpriteSheet,
     TextAlign, TextConfig, VideoFit, WallpaperType, WeParallax,
 };
 use crate::wallpaper::pkg::PkgArchive;
@@ -68,10 +68,15 @@ const IMAGE_LAYER_COMPOSITE_MARKER_PREFIX: &str = "__we_image_layer_composite_ob
 /// colour (`color *= g_Color4`). Return the tint as hex, or `None` for the
 /// identity (`1 1 1`) so the harness skips a needless white multiply.
 fn image_color_tint(color: &serde_json::Value) -> Option<String> {
-    color
-        .as_str()
+    we_value_str(color)
         .and_then(super::shader::we_rgb_to_hex)
         .filter(|h| h != "#ffffff")
+}
+
+/// A plain string, or the `value` of a user-bound `{"user": ..., "value": ...}`
+/// (2426410957's floor colour; read as absent, it drew white).
+fn we_value_str(v: &serde_json::Value) -> Option<&str> {
+    v.get("value").unwrap_or(v).as_str()
 }
 
 /// WE `copybackground` is a bool flag (absent => false), unlike `visible` which
@@ -99,6 +104,17 @@ fn solid_composite_context(obj: &WeObject) -> bool {
 /// WE built-in models that sample the scene composite beneath them (the input of
 /// their effects) instead of an image. `projectlayer.json` is the editor's "Full
 /// Composition Layer": the compose material, autosized to the project.
+/// A model that declares `"solidlayer": true` is a solid colour layer, even
+/// under a workshop path (3319542538's solid_instance_model, whose material
+/// is one of WE's built-in assets and not in the package).
+fn model_is_solid(pkg: &mut PkgArchive, we_dir: &Path, model_path: &str) -> bool {
+    model_path.ends_with(".json")
+        && read_text_from_pkg_or_fs(pkg, we_dir, model_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .is_some_and(|m| m["solidlayer"] == true)
+}
+
 fn is_backdrop_model(path: &str) -> bool {
     matches!(
         path,
@@ -269,6 +285,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
     let mut groups: Vec<LayerGroup> = Vec::new();
     let objects = scene.objects.unwrap_or_default();
     let scene_general = scene.general.as_ref();
+    if let Some(layer) = scene_general.and_then(clear_color_layer) {
+        layers.push(layer);
+    }
     // object id -> [first layer, one-past-last layer, final effect output id]
     let mut object_outputs: HashMap<u64, (usize, usize, String)> = HashMap::new();
 
@@ -294,29 +313,30 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 check_prop_visibility(&obj.visible, &obj_name, &mut warnings);
 
                 // Try to resolve image file from model chain
+                let mut image_failed = false;
                 if let Some(image_path) = &obj.image {
                     let has_effects = obj.effects.iter().flatten().any(|e| we_visible(&e.visible));
                     // WE's builtin util models are not images: a solid layer is
                     // a flat colour; a compose/fullscreen layer is the scene
                     // beneath it, as the input of its effects (a separator
                     // without effects draws nothing).
+                    let solid = image_path == "models/util/solidlayer.json"
+                        || model_is_solid(&mut pkg, we_dir, image_path);
                     let resolved = match image_path.as_str() {
-                        "models/util/solidlayer.json" => {
-                            let hex = obj
-                                .color
-                                .as_str()
+                        _ if solid => {
+                            let hex = we_value_str(&obj.color)
                                 .and_then(super::shader::we_rgb_to_hex)
                                 .unwrap_or_else(|| "#ffffff".to_string());
-                            Ok(Some((LayerType::Color, None, Some(hex))))
+                            Ok(Some((LayerType::Color, None, Some(hex), None)))
                         }
                         p if is_backdrop_model(p) => {
                             if has_effects {
-                                Ok(Some((LayerType::Backdrop, None, None)))
+                                Ok(Some((LayerType::Backdrop, None, None, None)))
                             } else {
                                 Ok(None)
                             }
                         }
-                        _ => extract_image_layer(
+                        _ => extract_image_layer_animated(
                             &mut pkg,
                             we_dir,
                             &dest,
@@ -331,16 +351,16 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             // "Moon Glow" overlay in 2801953171).
                             // A video texture (flag 32) was extracted as an MP4;
                             // the harness draws it as a looping, muted video.
-                            o.map(|src| {
+                            o.map(|(src, sprite)| {
                                 let t = if src.ends_with(".mp4") { LayerType::Video } else { LayerType::Image };
-                                (t, Some(src), image_color_tint(&obj.color))
+                                (t, Some(src), image_color_tint(&obj.color), sprite)
                             })
                         }),
                     };
                     let builtin = image_path.starts_with("models/util/");
                     match resolved {
                         Ok(None) if builtin => {}
-                        Ok(Some((layer_type, src_name, color))) => {
+                        Ok(Some((layer_type, src_name, color, sprite_sheet))) => {
                             // With a pixel size, the texture is stretched into a
                             // size×scale box (not fit to the canvas).
                             let sized = super::transform::we_sized_transform(
@@ -389,7 +409,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 we_parallax,
                                 inputs: HashMap::new(),
                                 mask_id: None,
-                                sprite_sheet: None,
+                                sprite_sheet,
                                 text_config: None,
                                 input_configs: HashMap::new(),
                                 vertex_src: None,
@@ -401,14 +421,16 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             layers.push(layer);
                         }
                         Ok(None) => {
+                            image_failed = true;
                             warnings.push(format!(
-                                "Object '{}' ({}): image not extractable, skipped",
+                                "Object '{}' ({}): image not extractable, skipped with its effects",
                                 obj_name, image_path
                             ));
                         }
                         Err(e) => {
+                            image_failed = true;
                             warnings.push(format!(
-                                "Object '{}' ({}): image extraction failed: {}",
+                                "Object '{}' ({}): image extraction failed, skipped with its effects: {}",
                                 obj_name, image_path, e
                             ));
                         }
@@ -417,7 +439,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
                 // Extract shader effects attached to this image object.
                 // Each effect becomes a single shader layer with multi-pass support.
-                if let Some(effects) = &obj.effects {
+                // Without the image there is nothing to apply them to: their input
+                // would name a layer that does not exist, and the chain drew over
+                // the whole scene (3319542538 went black).
+                if let Some(effects) = obj.effects.as_ref().filter(|_| !image_failed) {
                     let mut prev_layer_id = layer_id.clone();
                     for effect in effects {
                         // Hidden effects (`"visible": false`, or a property
@@ -698,6 +723,20 @@ pub fn extract_image_layer(
     layer_id: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>> {
+    Ok(extract_image_layer_animated(pkg, we_dir, dest, model_path, layer_id, warnings)?.map(|(src, _)| src))
+}
+
+/// [`extract_image_layer`], plus the sprite sheet of an animated (IsGif)
+/// texture. The sheet is cropped to its frame grid so that the harness's
+/// 1/cols x 1/rows cells line up (2391441510 used 3600x3000 of 4096x4096).
+pub fn extract_image_layer_animated(
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    model_path: &str,
+    layer_id: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Option<(String, Option<SpriteSheet>)>> {
     // Try to read model JSON from pkg or filesystem
     let model_json = read_text_from_pkg_or_fs(pkg, we_dir, model_path)?;
     let model_val: serde_json::Value = serde_json::from_str(&model_json)
@@ -741,8 +780,19 @@ pub fn extract_image_layer(
     // name with an implicit .tex — including names with dots in them
     // ("wallpapersden.com_the-lonely-tree"), whose "extension" is not one.
     let supported = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-    if texture_path.ends_with(".tex") || !supported.contains(&ext.as_str()) {
-        let tex_data = match read_bytes_from_pkg_or_fs(pkg, we_dir, texture_path)? {
+    // A material names a compiled texture even when that name ends in an
+    // image extension: 2080289164's "image0.png" is materials/image0.png.tex.
+    let compiled = if texture_path.ends_with(".tex") {
+        None
+    } else {
+        read_bytes_from_pkg_or_fs(pkg, we_dir, &format!("materials/{texture_path}.tex"))?
+    };
+    if compiled.is_some() || texture_path.ends_with(".tex") || !supported.contains(&ext.as_str()) {
+        let found = match compiled {
+            Some(d) => Some(d),
+            None => read_bytes_from_pkg_or_fs(pkg, we_dir, texture_path)?,
+        };
+        let tex_data = match found {
             Some(d) => d,
             None => {
                 warnings.push(format!(
@@ -766,12 +816,17 @@ pub fn extract_image_layer(
         );
         return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)?
         {
-            Some(out_path) => Ok(Some(
-                out_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            )),
+            Some(out_path) => {
+                let sprite = crate::wallpaper::tex::parse_sprite_grid(&tex_data)
+                    .and_then(|g| crop_to_sprite_grid(&out_path, &g, warnings));
+                Ok(Some((
+                    out_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    sprite,
+                )))
+            }
             None => Ok(None),
         };
     }
@@ -803,7 +858,7 @@ pub fn extract_image_layer(
         }
     }
 
-    Ok(Some(out_filename))
+    Ok(Some((out_filename, None)))
 }
 
 /// Extract an auxiliary effect texture (iChannel1/2/3) from the pkg.
@@ -1298,6 +1353,64 @@ pub fn convert_text_object(
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+/// WE clears the scene to `general.clearcolor` before drawing, so it shows
+/// wherever no layer covers (1313812430: particles over purple). Black is the
+/// harness's own background, so only another colour needs a layer.
+fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
+    let v = general.clear_color.get("value").unwrap_or(&general.clear_color);
+    let hex = super::shader::we_rgb_to_hex(v.as_str()?)?;
+    if hex.eq_ignore_ascii_case("#000000") {
+        return None;
+    }
+    Some(LayerDef {
+        property_scripts: Default::default(),
+        property_animations: Default::default(),
+        opacity_animation: None,
+        id: "clearcolor".into(),
+        name: "Clear colour".into(),
+        layer_type: LayerType::Color,
+        src: None,
+        visible: true,
+        opacity: 1.0,
+        blend_mode: BlendMode::Normal,
+        properties: HashMap::new(),
+        loop_video: false,
+        fit: VideoFit::Stretch,
+        muted: true,
+        color: Some(hex),
+        transform: LayerTransform { origin: [0.5, 0.5], scale: [1.0, 1.0], rotation: 0.0, anchor: [0.5, 0.5] },
+        parallax: 0.0,
+        we_parallax: None,
+        inputs: HashMap::new(),
+        mask_id: None,
+        sprite_sheet: None,
+        text_config: None,
+        input_configs: HashMap::new(),
+        vertex_src: None,
+        particle_config: None,
+        passes: vec![],
+    })
+}
+
+/// Crop an extracted animation sheet to its frame grid; None (no animation)
+/// if it cannot be read or does not hold the grid.
+fn crop_to_sprite_grid(
+    path: &Path,
+    g: &crate::wallpaper::tex::SpriteGrid,
+    warnings: &mut Vec<String>,
+) -> Option<SpriteSheet> {
+    let (w, h) = (g.cols * g.cell_w, g.rows * g.cell_h);
+    let img = image::open(path).ok()?;
+    if img.width() < w || img.height() < h {
+        warnings.push(format!("Animated texture {}: frame grid exceeds the sheet; drawn still", path.display()));
+        return None;
+    }
+    if (img.width(), img.height()) != (w, h) {
+        img.crop_imm(0, 0, w, h).save(path).ok()?;
+    }
+    Some(SpriteSheet { cols: g.cols, rows: g.rows, fps: g.fps, frame_count: g.frames })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1404,6 +1517,20 @@ mod tests {
     }
 
     #[test]
+    fn clear_color_becomes_the_bottom_layer_unless_black() {
+        let g: WeSceneGeneral =
+            serde_json::from_str(r#"{"clearcolor": "0.576 0.075 0.773"}"#).unwrap();
+        let l = clear_color_layer(&g).unwrap();
+        assert_eq!(l.layer_type, LayerType::Color);
+        assert_eq!(l.color.as_deref(), Some("#9313c5"));
+        let black: WeSceneGeneral = serde_json::from_str(r#"{"clearcolor": "0 0 0"}"#).unwrap();
+        assert!(clear_color_layer(&black).is_none());
+        let bound: WeSceneGeneral =
+            serde_json::from_str(r#"{"clearcolor": {"user": "bg", "value": "1 1 1"}}"#).unwrap();
+        assert_eq!(clear_color_layer(&bound).unwrap().color.as_deref(), Some("#ffffff"));
+    }
+
+    #[test]
     fn camera_shake_needs_enablement_and_warns_on_roughness() {
         fn shake(general: serde_json::Value, warnings: &mut Vec<String>) -> Option<CameraShake> {
             let scene: WeScene =
@@ -1484,6 +1611,8 @@ mod tests {
     #[test]
     fn image_color_tint_is_identity_for_white_and_null() {
         assert_eq!(image_color_tint(&serde_json::json!("1 1 1")), None);
+        let bound = serde_json::json!({"user": "floor1", "value": "1 0 0"});
+        assert_eq!(image_color_tint(&bound).as_deref(), Some("#ff0000"));
         assert_eq!(image_color_tint(&serde_json::json!("1.00000 1.00000 1.00000")), None);
         assert_eq!(image_color_tint(&serde_json::Value::Null), None);
         assert_eq!(
@@ -1584,6 +1713,26 @@ mod tests {
         assert!((p.influence - 0.75).abs() < 1e-12);
         assert_eq!(p.delay, 2.0);
         assert!(convert_we_parallax(scene.general.as_ref(), &serde_json::Value::Null).is_none());
+    }
+
+    #[test]
+    fn workshop_models_marked_solidlayer_are_solid() {
+        let pkg_bytes = crate::wallpaper::pkg::tests::build_pkg(&[
+            (
+                "models/workshop/1/solid_instance_model.json",
+                br#"{"instanced":true,"material":"materials/util/solidlayer_instance_4.json","solidlayer":true}"#,
+            ),
+            ("models/tree.json", br#"{"material":"materials/tree.json"}"#),
+        ]);
+        let dir = std::env::temp_dir().join(format!("mural-solid-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pkg_path = dir.join("scene.pkg");
+        std::fs::write(&pkg_path, pkg_bytes).unwrap();
+        let mut pkg = PkgArchive::open(&pkg_path).unwrap();
+        assert!(model_is_solid(&mut pkg, &dir, "models/workshop/1/solid_instance_model.json"));
+        assert!(!model_is_solid(&mut pkg, &dir, "models/tree.json"));
+        assert!(!model_is_solid(&mut pkg, &dir, "models/missing.json"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

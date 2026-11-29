@@ -560,10 +560,12 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
         uncompressed = read_u32le(data, &mut pos)?;
         data_size = read_u32le(data, &mut pos)?;
     } else {
-        // TEXB0001: no compression/size fields, data follows immediately
+        // TEXB0001: no compression fields, but a byte count precedes the data
+        // (820654165: 4194304 for a 2048x2048 DXT5 mip). Skipping it shifted
+        // the data by 4 bytes, which decodes as white static.
         compression = 0;
         uncompressed = 0;
-        data_size = (data.len() - pos) as u32;
+        data_size = read_u32le(data, &mut pos)?;
     }
 
     Ok(TexvHeader {
@@ -585,6 +587,66 @@ fn parse_texv_header(data: &[u8]) -> Result<TexvHeader> {
 const TEX_FLAG_NO_INTERPOLATION: u32 = 1; // nearest-neighbour filtering
 const TEX_FLAG_CLAMP_UVS: u32 = 2; // clamp instead of repeat
 const TEX_FLAG_VIDEO: u32 = 32; // payload is an MP4 (RePKG IsVideoTexture)
+const TEX_FLAG_GIF: u32 = 4; // animated: a TEXS frame table follows the image (RePKG IsGif)
+
+/// A `.tex` animation (IsGif) laid out as a uniform, row-major grid of equal
+/// cells from the top-left, which is what an image layer's sprite sheet plays.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpriteGrid {
+    pub cols: u32,
+    pub rows: u32,
+    pub frames: u32,
+    pub fps: f64,
+    pub cell_w: u32,
+    pub cell_h: u32,
+}
+
+/// Parse an IsGif texture's TEXS0002/0003 frame table. Returns None unless it
+/// is one uniform grid (single image, equal cells and frame times, unrotated).
+/// 2391441510: 28 frames of 600x600 at 0.1 s, 6 columns, on a 4096x4096 sheet.
+pub fn parse_sprite_grid(data: &[u8]) -> Option<SpriteGrid> {
+    let hdr = parse_texv_header(data).ok()?;
+    if hdr.flags & TEX_FLAG_GIF == 0 {
+        return None;
+    }
+    let from = hdr.data_off.checked_add(hdr.data_size as usize)?.min(data.len());
+    let at = from + data[from..].windows(7).position(|w| w == b"TEXS000")?;
+    let version = *data.get(at + 7)?;
+    let mut pos = at + 9;
+    let n = read_u32le(data, &mut pos).ok()? as usize;
+    match version {
+        b'2' => {}
+        b'3' => pos += 8, // whole-animation width and height
+        _ => return None,
+    }
+    let f32_at = |p: usize| data.get(p..p + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut frames = Vec::with_capacity(n);
+    for k in 0..n {
+        let p = pos + 32 * k;
+        let img = u32::from_le_bytes(data.get(p..p + 4)?.try_into().ok()?);
+        let v: Vec<f32> = (1..8).map(|i| f32_at(p + 4 * i)).collect::<Option<_>>()?;
+        // time, x, y, width, (two rotation terms), height
+        frames.push((img, v[0], v[1], v[2], v[3], v[4], v[5], v[6]));
+    }
+    let &(_, t0, _, _, w, _, _, h) = frames.first()?;
+    if n < 2 || t0 <= 0.0 || w < 1.0 || h < 1.0 {
+        return None;
+    }
+    let cols = frames.iter().take_while(|f| f.3 == 0.0).count() as u32;
+    if cols == 0 {
+        return None;
+    }
+    let uniform = frames.iter().enumerate().all(|(k, f)| {
+        let (cx, cy) = ((k as u32 % cols) as f32 * w, (k as u32 / cols) as f32 * h);
+        f.0 == 0 && (f.1 - t0).abs() < 1e-4 && f.2 == cx && f.3 == cy
+            && f.4 == w && f.7 == h && f.5 == 0.0 && f.6 == 0.0
+    });
+    if !uniform {
+        return None;
+    }
+    let rows = (n as u32).div_ceil(cols);
+    Some(SpriteGrid { cols, rows, frames: n as u32, fps: (1000.0 / t0 as f64).round() / 1000.0, cell_w: w as u32, cell_h: h as u32 })
+}
 
 /// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
 /// non-TEXV blobs (raw PNG/JPEG passthrough) that carry no flags. Used by the
@@ -653,6 +715,52 @@ pub(crate) mod tests {
         buf.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // data_size
         buf.extend_from_slice(payload);
         buf
+    }
+
+    #[test]
+    fn uniform_gif_frame_table_is_a_sprite_grid() {
+        let mut data = build_texv(FMT_ARGB8888, 4, 2, FIF_UNKNOWN, 0, 0, &[0u8; 32]);
+        data[22..26].copy_from_slice(&4u32.to_le_bytes()); // IsGif
+        let table = |cells: &[(f32, f32)]| {
+            let mut t = b"TEXS0003\0".to_vec();
+            t.extend_from_slice(&(cells.len() as u32).to_le_bytes());
+            t.extend_from_slice(&[0u8; 8]);
+            for &(x, y) in cells {
+                t.extend_from_slice(&0u32.to_le_bytes());
+                for v in [0.1f32, x, y, 1.0, 0.0, 0.0, 1.0] {
+                    t.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            t
+        };
+        let mut good = data.clone();
+        good.extend(table(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0)]));
+        let g = parse_sprite_grid(&good).unwrap();
+        assert_eq!((g.cols, g.rows, g.frames, g.cell_w, g.cell_h), (3, 2, 5, 1, 1));
+        assert!((g.fps - 10.0).abs() < 1e-3);
+        let mut odd = data.clone();
+        odd.extend(table(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]));
+        assert!(parse_sprite_grid(&odd).is_none());
+        assert!(parse_sprite_grid(&build_texv(FMT_ARGB8888, 4, 2, FIF_UNKNOWN, 0, 0, &[0u8; 32])).is_none());
+    }
+
+    #[test]
+    fn texb0001_reads_its_byte_count() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TEXV0005\0");
+        buf.extend_from_slice(b"TEXI0001\0");
+        for v in [FMT_R8, 0u32, 2, 1, 2, 1, 0u32] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(b"TEXB0001\0");
+        for v in [1u32, 1, 2, 1, 2] {
+            // image count, mip count, w, h, byte count
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(&[0x11, 0x22]);
+        let hdr = parse_texv_header(&buf).unwrap();
+        assert_eq!(hdr.data_size, 2);
+        assert_eq!(&buf[hdr.data_off..hdr.data_off + 2], &[0x11, 0x22]);
     }
 
     #[test]

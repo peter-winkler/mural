@@ -357,6 +357,7 @@ def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float, burst
     wp = Wallpiperd(out, env)
     try:
         results["_startup_secs"] = wp.start()
+        prev_png = None
         for d in corpus:
             png = out / f"{d['id']}-wp.png"
             r = set_and_wait(wp, d["id"], out, settle)
@@ -365,6 +366,12 @@ def run_wallpiper(corpus: list[dict], out: Path, env: dict, settle: float, burst
                 r2 = set_and_wait(wp, d["id"], out, settle)
                 r = {**r2, "restarted": True, "first_try": r}
             r["png"] = png.name if wp.grab(png) else None
+            # A detected change can be a transition that ends on the previous
+            # wallpaper (run b1: 1244395764's frame was 1282988865's). Record
+            # how alike consecutive captures are so scoring can tell.
+            if r["png"] and prev_png is not None and prev_png.exists():
+                r["prev_sim"] = similarity(png, prev_png)[0]
+            prev_png = png if r["png"] else prev_png
             if burst and r["png"]:
                 r["burst"] = grab_burst(wp.grab, out, f"{d['id']}-wp", burst)
             results[d["id"]] = r
@@ -608,6 +615,10 @@ def mural_verdict(r: dict) -> tuple[str, str]:
         # frame may be the previous wallpaper (run 8: 860771710's WE frame was
         # pixel-identical to 1224682475's). Do not score against it.
         return "no-reference", "Wallpaper Engine switch to this item was not confirmed"
+    sim0 = r.get("mural_vs_wp_best", r.get("mural_vs_wp"))
+    prev_sim = (r.get("wp") or {}).get("prev_sim")
+    if prev_sim is not None and prev_sim > 0.85 and (sim0 is None or sim0 < 0.5):
+        return "no-reference", f"Wallpaper Engine's frame matches the previous wallpaper's ({prev_sim})"
     flat = lambda st: st["colors"] < 8 or st["stddev"] < 2
     if flat(ms) and not flat(ws):
         return "mural-blank", "Mural frame is blank/flat, Wallpaper Engine's is not"

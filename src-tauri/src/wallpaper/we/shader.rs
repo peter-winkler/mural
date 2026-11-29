@@ -354,6 +354,7 @@ pub fn convert_we_glsl_ctx(
         combo_defs.push('\n');
     }
 
+    let body = demote_uniform_global_consts(&body);
     let mut result = format!(
         "{}\n{}{}{}",
         WE_COMPAT_PREAMBLE, combo_defs, inject_header, body
@@ -701,6 +702,14 @@ out vec4 fragColor;
 #define fmod mod
 #define atan2 atan
 #define tex2D(s, uv) texture(s, uv)
+// HLSL vector/matrix types: WE compiles these shaders as HLSL on Windows, so
+// workshop effects use them (2277917763 contrast_based_sharpness: float2).
+#define float2 vec2
+#define float3 vec3
+#define float4 vec4
+#define float2x2 mat2
+#define float3x3 mat3
+#define float4x4 mat4
 // iChannel4-7: the harness binds only 0-3; degrade higher channels to iChannel3
 // so shaders referencing extra texture slots still compile (sample the last bound).
 #define iChannel4 iChannel3
@@ -2474,6 +2483,10 @@ fn hoist_body_directives(src: &str) -> String {
 fn try_ast_int_float_fix(body: &str, extra_globals: &[(String, String)]) -> Option<String> {
     let no_comments = strip_glsl_comments(body);
     let normalized = hoist_body_directives(&no_comments.replace("\r\n", "\n"));
+    // Spell HLSL types as GLSL before the type-aware pass: it cannot infer a
+    // `float2` (a macro in the preamble), so `float2 n = scalar;` kept its
+    // missing broadcast and still failed to compile (2447343693).
+    let normalized = rename_hlsl_types(&normalized);
 
     use glsl::parser::Parse;
     let mut tu = match TranslationUnit::parse(&normalized) {
@@ -2547,6 +2560,56 @@ impl VisitorMut for IntFloatFixer {
         }
         Visit::Children
     }
+}
+
+fn rename_hlsl_types(src: &str) -> String {
+    let re = Regex::new(r"\bfloat([234])(x[234])?\b").unwrap();
+    re.replace_all(src, |c: &regex::Captures| match c.get(2) {
+        Some(m) if m.as_str()[1..] == c[1] => format!("mat{}", &c[1]),
+        Some(m) => format!("mat{}{}", &c[1], m.as_str()),
+        None => format!("vec{}", &c[1]),
+    })
+    .into_owned()
+}
+
+/// A global `const` initialised from a uniform (`const float t = pow(u_a, u_b);`)
+/// is legal in WE's HLSL path but not in GLSL ES, where global initialisers must
+/// be constant expressions (2800904666's bloom failed to compile). Turn each
+/// such declaration into a macro so every use reads the live uniform.
+fn demote_uniform_global_consts(src: &str) -> String {
+    let re_uni = Regex::new(r"\buniform\s+\w+\s+(\w+)").unwrap();
+    let mut uniforms: std::collections::HashSet<String> =
+        re_uni.captures_iter(src).map(|c| c[1].to_string()).collect();
+    for n in ["iResolution", "iTime", "iTimeDelta", "iFrame", "iMouse", "iDate", "g_Time"] {
+        uniforms.insert(n.to_string());
+    }
+    let re_const = Regex::new(r"^\s*const\s+\w+\s+(\w+)\s*=\s*([^;]+);\s*$").unwrap();
+    let re_ident = Regex::new(r"\b[A-Za-z_]\w*\b").unwrap();
+    let mut depth: i32 = 0;
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let mut replaced = None;
+        if depth == 0 {
+            if let Some(c) = re_const.captures(line) {
+                // WE's own uniforms (u_*, g_*) are often declared by the
+                // harness rather than in this source (2800904666's u_gamma).
+                if re_ident.find_iter(&c[2]).any(|m| {
+                    let n = m.as_str();
+                    uniforms.contains(n) || n.starts_with("u_") || n.starts_with("g_")
+                }) {
+                    replaced = Some(format!("#define {} ({})", &c[1], c[2].trim()));
+                }
+            }
+        }
+        let code = line.split("//").next().unwrap_or("");
+        depth += code.matches('{').count() as i32 - code.matches('}').count() as i32;
+        out.push(replaced.unwrap_or_else(|| line.to_string()));
+    }
+    let mut s = out.join("\n");
+    if src.ends_with('\n') {
+        s.push('\n');
+    }
+    s
 }
 
 /// Remove the `const` qualifier from function return types. Matches only when a
@@ -2897,10 +2960,13 @@ fn fix_int_variable_casts(body: &str) -> String {
             // from matching a `.x` swizzle component (`hsl.x + 1`): `.` is a word
             // boundary, so `\bx\b` alone would turn `hsl.x` into `hsl.float(x)`
             // whenever an unrelated `int x` exists in the shader.
-            if let Ok(re) = Regex::new(&format!(r"(^|[^.\w]){}\b(\s*[+\-*/])", regex::escape(var))) {
+            // The trailing `([^=]|$)` keeps compound-assignment targets out:
+            // `barLeft *= x` became `float(barLeft) *= x`, which is not an
+            // l-value (2911866381's audio bars failed to compile).
+            if let Ok(re) = Regex::new(&format!(r"(^|[^.\w]){}\b(\s*[+\-*/])([^=]|$)", regex::escape(var))) {
                 s = re
                     .replace_all(&s, |caps: &regex::Captures| {
-                        format!("{}float({var}){}", &caps[1], &caps[2])
+                        format!("{}float({var}){}{}", &caps[1], &caps[2], &caps[3])
                     })
                     .into_owned();
             }
@@ -3768,6 +3834,38 @@ albedo += sample*(i/sampleDrop);
         "sampleCount not wrapped: {out}"
     );
     assert!(out.contains("float(i)"), "i not wrapped: {out}");
+}
+
+#[test]
+fn int_compound_assignment_target_is_not_cast() {
+    let out = fix_int_variable_casts("int barLeft = 1;\nbarLeft *= int(step(0.5, 0.2));\nfloat y = barLeft * 2.0;");
+    assert!(out.contains("barLeft *= int(step"), "{out}");
+    assert!(!out.contains("float(barLeft) *="), "{out}");
+    assert!(out.contains("float(barLeft) * 2.0"), "{out}");
+}
+
+#[test]
+fn global_const_from_uniform_becomes_a_macro() {
+    let src = "uniform float u_threshold;\nuniform float u_radius;\nconst float threshold = pow(u_threshold, 2.0);\nconst vec2 m = 1.0/iResolution*u_radius;\nconst float k = 0.5;\nvoid main() {\n    const float j = 1.0;\n}\n";
+    let out = demote_uniform_global_consts(src);
+    let undeclared = demote_uniform_global_consts("const float t = pow(u_gamma, 2.0);\n");
+    assert!(undeclared.contains("#define t (pow(u_gamma, 2.0))"), "{undeclared}");
+    assert!(out.contains("#define threshold (pow(u_threshold, 2.0))"), "{out}");
+    assert!(out.contains("#define m (1.0/iResolution*u_radius)"), "{out}");
+    assert!(out.contains("const float k = 0.5;"), "{out}");
+    assert!(out.contains("    const float j = 1.0;"), "{out}");
+}
+
+#[test]
+fn hlsl_vector_types_are_aliased() {
+    // 2277917763's contrast_based_sharpness declares `float2` (HLSL); without
+    // an alias it failed to compile and its layer washed out (2447343693).
+    let src = "varying vec2 v_TexCoord;\nuniform sampler2D g_Texture0;\nvoid main() { float2 n = frac(v_TexCoord * 4.0); gl_FragColor = texSample2D(g_Texture0, n); }";
+    let (out, _, _) = convert_we_glsl(src);
+    assert_eq!(rename_hlsl_types("float2 a; float3x3 m; float2x3 k; myfloat2 z;"), "vec2 a; mat3 m; mat2x3 k; myfloat2 z;");
+    for alias in ["#define float2 vec2", "#define float3 vec3", "#define float4 vec4", "#define float3x3 mat3"] {
+        assert!(out.contains(alias), "missing {alias}");
+    }
 }
 
 #[test]

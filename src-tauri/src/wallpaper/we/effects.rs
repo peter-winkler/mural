@@ -195,9 +195,29 @@ pub fn extract_effect_pipeline(
             inputs.insert(0u8, prev_layer_id.to_string());
         }
 
-        // For multi-pass effects, the final "blend" pass often needs the original
-        // source layer via slot 1. Wire it to prev_layer_id when slot 1 is unset.
-        if num_passes > 1 && pass_idx + 1 == num_passes && !inputs.contains_key(&1) {
+        // A later pass that samples the chain's input says where: effect.json
+        // `bind: [{"name": "previous", "index": i}]`. localcontrast's combine
+        // reads it from slot 2 (slot 1 is its mask); guessing slot 1 left the
+        // shader's albedo unbound and the layer flat grey (2183718817).
+        // Slot 0 of a later pass is the previous pass's output, which the
+        // harness wires itself.
+        let previous_slots: Vec<u8> = effect_pass
+            .bind
+            .iter()
+            .filter(|b| b.name == "previous" && b.index > 0)
+            .map(|b| b.index)
+            .collect();
+        if pass_idx > 0 && !previous_slots.is_empty() {
+            for slot in previous_slots {
+                inputs.insert(slot, prev_layer_id.to_string());
+            }
+        } else if num_passes > 1
+            && pass_idx + 1 == num_passes
+            && effect_pass.bind.is_empty()
+            && !inputs.contains_key(&1)
+        {
+            // No binding declared: the final "blend" pass usually wants the
+            // source layer in slot 1.
             inputs.insert(1u8, prev_layer_id.to_string());
         }
 
