@@ -2098,18 +2098,28 @@
       _applyShaderUniforms(pinfo, layer, t, mat);
       _bindDefaultChannels(pinfo);
 
-      // Auto-wire previous pass output as iChannel0
+      // Auto-wire previous pass output as iChannel0, unless the pass names
+      // its slot 0 (an effect whose later pass re-reads the chain input).
+      var _in0 = pass.inputs && (pass.inputs[0] || pass.inputs["0"]);
       if (pinfo.uChannel[0] != null) {
+        var _t0 = (_in0 && _in0 !== "__prev_pass" && perLayerFbos[_in0] && _layerRenderStateById[_in0] === 2)
+          ? perLayerFbos[_in0].tex : srcFbo.tex;
         gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, srcFbo.tex);
+        gl.bindTexture(gl.TEXTURE_2D, _t0);
         if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], W, H);
         gl.uniform1i(pinfo.uChannel[0], 2);
       }
-      // Additional explicit inputs (channels 1-3) from the pass config
+      // Additional explicit inputs (channels 1-3) from the pass config;
+      // "__prev_pass" is the previous pass's output.
       if (pass.inputs) {
         for (var _pch = 1; _pch < 4; _pch++) {
           var _psid = pass.inputs[_pch] || pass.inputs[String(_pch)];
-          if (_psid && perLayerFbos[_psid] && _layerRenderStateById[_psid] === 2 && pinfo.uChannel[_pch] != null) {
+          if (_psid === "__prev_pass" && pinfo.uChannel[_pch] != null) {
+            gl.activeTexture(gl.TEXTURE2 + _pch);
+            gl.bindTexture(gl.TEXTURE_2D, srcFbo.tex);
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);
+            gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
+          } else if (_psid && perLayerFbos[_psid] && _layerRenderStateById[_psid] === 2 && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_psid].tex);
             if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);

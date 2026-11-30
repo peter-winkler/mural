@@ -334,6 +334,10 @@ impl TypeFixer {
                     }
                     (Ty::Mat(n), Ty::Float(1)) | (Ty::Float(1), Ty::Mat(n)) => Ty::Mat(n),
                     (Ty::Mat(n), Ty::Mat(_)) => Ty::Mat(n),
+                    // HLSL truncates the longer vector: vec2 * vec4 is a vec2.
+                    (Ty::Float(n), Ty::Float(m)) if n > 1 && m > 1 && n != m => {
+                        Ty::Float(n.min(m))
+                    }
                     _ => {
                         let n = ta.dim().max(tb.dim());
                         if ta.is_float() || tb.is_float() {
@@ -362,6 +366,11 @@ impl TypeFixer {
             "cross" => Ty::Float(3),
             "step" => arg(1).to_float(),
             "smoothstep" => arg(2).to_float(),
+            // HLSL lerp of scalars by a vector weight is a vector (2743105226:
+            // `mix(g_Strength.x, g_Strength.y, texture2D(...))`).
+            "mix" | "lerp" if arg(0).dim() == 1 && arg(1).dim() == 1 && arg(2).dim() > 1 => {
+                arg(2).to_float()
+            }
             "pow" | "mix" | "lerp" => {
                 let (a, b) = (arg(0), arg(1));
                 if a.dim() == b.dim() || b.dim() == 1 {
@@ -503,6 +512,17 @@ impl TypeFixer {
                     self.coerce(b, Ty::Float(tb.dim()), tb);
                 } else if arith && tb.is_float() && ta.is_intlike() {
                     self.coerce(a, Ty::Float(ta.dim()), ta);
+                } else if matches!(op, Add | Sub | Mult | Div)
+                    && matches!((ta, tb), (Ty::Float(n), Ty::Float(m)) if n > 1 && m > 1 && n != m)
+                {
+                    // HLSL truncates the longer vector (3000562427's pixelate:
+                    // `round(v_PixelCoord) * v_PixelSize`, a vec2 and a vec4).
+                    let k = Ty::Float(ta.dim().min(tb.dim()));
+                    if ta.dim() > tb.dim() {
+                        self.coerce(a, k, ta);
+                    } else {
+                        self.coerce(b, k, tb);
+                    }
                 } else if matches!(op, Mod) && (ta.is_float() || tb.is_float()) {
                     // `%` is integer-only in GLSL ES; WE allows it on floats.
                     let (mut a2, mut b2) = (
@@ -569,6 +589,14 @@ impl TypeFixer {
                         if t.is_float() && t.dim() > 2 {
                             self.coerce(uv, Ty::Float(2), t);
                         }
+                    }
+                }
+                if matches!(name.as_str(), "mix" | "lerp") && args.len() == 3 {
+                    // HLSL lerp(vec2, vec2, vec4) truncates the weight
+                    // (2743105226's waterflow: `mix(g_Scale, g_Scale, texture2D(..))`).
+                    let (ta, tb, tt) = (self.infer(&args[0]), self.infer(&args[1]), self.infer(&args[2]));
+                    if ta.is_float() && ta == tb && ta.dim() > 1 && tt.is_float() && tt.dim() > ta.dim() {
+                        self.coerce(&mut args[2], ta, tt);
                     }
                 }
                 if let Some((_, params)) = self.s.functions.get(&name).cloned() {
@@ -890,6 +918,15 @@ mod tests {
     /// Whitespace-insensitive contains.
     fn has(o: &str, needle: &str) -> bool {
         o.contains(&needle.split_whitespace().collect::<String>())
+    }
+
+    #[test]
+    fn hlsl_vector_width_mismatches_truncate() {
+        let o = fix("void main() { vec2 p = vec2(1.0); vec4 s = vec4(2.0); vec2 t = p * s; float a = 0.0; float b = 1.0; vec4 w = vec4(0.5); float k = mix(a, b, w); }");
+        assert!(o.contains("vec2t=p*s.xy;"), "{o}");
+        assert!(o.contains("floatk=mix(a,b,w).x;"), "{o}");
+        let o = fix("void main() { vec2 s = vec2(1.0); vec4 w = vec4(0.5); vec2 r = mix(s, s, w); }");
+        assert!(o.contains("vec2r=mix(s,s,w.xy);"), "{o}");
     }
 
     #[test]

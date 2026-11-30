@@ -281,6 +281,9 @@ pub struct WeEffectFilePass {
     /// the effect chain's input (the layer as built so far).
     #[serde(default)]
     pub bind: Vec<WeEffectBind>,
+    /// The effect-owned render target this pass writes (`_rt_GlitterTiles`).
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

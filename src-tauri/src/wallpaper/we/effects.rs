@@ -212,10 +212,29 @@ pub fn extract_effect_pipeline(
             .filter(|b| b.name == "previous" && b.index > 0)
             .map(|b| b.index)
             .collect();
+        // A later pass that names the previous pass's own target reads that
+        // output, and one that binds `previous` to slot 0 reads the chain
+        // input there instead: glitter's combine samples the image in slot 0
+        // and its tile pattern (`_rt_GlitterTiles`) in slot 1; auto-wiring
+        // the tiles into slot 0 turned Rem 3663369963 black.
+        let prev_target = pass_idx
+            .checked_sub(1)
+            .and_then(|i| effect_json.passes.get(i))
+            .and_then(|p| p.target.clone());
+        let rebound = if pass_idx > 0 {
+            previous_at_slot_0(&effect_pass.bind, prev_target.as_deref(), prev_layer_id)
+        } else {
+            None
+        };
+        let previous_at_0 = rebound.is_some();
+        if let Some(r) = rebound {
+            inputs.extend(r);
+        }
         if pass_idx > 0 && !previous_slots.is_empty() {
             for slot in previous_slots {
                 inputs.insert(slot, prev_layer_id.to_string());
             }
+        } else if previous_at_0 {
         } else if num_passes > 1
             && pass_idx + 1 == num_passes
             && effect_pass.bind.is_empty()
@@ -299,6 +318,29 @@ pub fn extract_effect_pipeline(
 /// silent blanks in 2062877434 and 3357402729). A cross-object reference keeps
 /// a marker that scene conversion rewrites to the referenced object's final
 /// effect layer once all objects exist.
+/// A pass input naming the previous pass's output (the harness's scratch
+/// buffer), for passes that move it out of slot 0.
+pub(super) const PREVIOUS_PASS_INPUT: &str = "__prev_pass";
+
+/// Inputs of a later pass that binds `previous` to slot 0: the chain input
+/// there, and the previous pass's output wherever its target is bound.
+fn previous_at_slot_0(
+    bind: &[super::types::WeEffectBind],
+    prev_target: Option<&str>,
+    prev_layer_id: &str,
+) -> Option<HashMap<u8, String>> {
+    if !bind.iter().any(|b| b.name == "previous" && b.index == 0) {
+        return None;
+    }
+    let mut out = HashMap::from([(0u8, prev_layer_id.to_string())]);
+    for b in bind {
+        if prev_target == Some(b.name.as_str()) {
+            out.insert(b.index, PREVIOUS_PASS_INPUT.to_string());
+        }
+    }
+    Some(out)
+}
+
 /// Whether an effect's first pass samples the chain input in slot 0: not when
 /// it binds one of the effect's own buffers there.
 fn first_pass_reads_previous(bind: &[super::types::WeEffectBind]) -> bool {
@@ -316,6 +358,17 @@ fn resolve_composite_input(object_id: u64, self_object_id: u64, prev_layer_id: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_pass_with_previous_in_slot_0_rebinds_its_inputs() {
+        use crate::wallpaper::we::types::WeEffectBind;
+        let b = |n: &str, i: u8| WeEffectBind { name: n.into(), index: i };
+        // glitter combine: image in 0, the prepare pass's tiles in 1.
+        let r = previous_at_slot_0(&[b("previous", 0), b("_rt_GlitterTiles", 1)], Some("_rt_GlitterTiles"), "obj-17-shine").unwrap();
+        assert_eq!(r.get(&0).map(String::as_str), Some("obj-17-shine"));
+        assert_eq!(r.get(&1).map(String::as_str), Some(PREVIOUS_PASS_INPUT));
+        assert!(previous_at_slot_0(&[b("previous", 2)], None, "x").is_none());
+    }
 
     #[test]
     fn first_pass_with_its_own_buffer_in_slot_0_gets_no_previous() {

@@ -818,6 +818,9 @@ vec3 _we_mix(float a, vec3 b, float t) { return mix(vec3(a), b, t); }
 vec3 _we_mix(float a, vec3 b, vec3 t) { return mix(vec3(a), b, t); }
 vec3 _we_mix(float a, vec3 b, bvec3 t) { return mix(vec3(a), b, t); }
 vec4 _we_mix(float a, vec4 b, float t) { return mix(vec4(a), b, t); }
+vec2 _we_mix(float a, float b, vec2 t) { return mix(vec2(a), vec2(b), t); }
+vec3 _we_mix(float a, float b, vec3 t) { return mix(vec3(a), vec3(b), t); }
+vec4 _we_mix(float a, float b, vec4 t) { return mix(vec4(a), vec4(b), t); }
 vec4 _we_mix(float a, vec4 b, vec4 t) { return mix(vec4(a), b, t); }
 vec4 _we_mix(float a, vec4 b, bvec4 t) { return mix(vec4(a), b, t); }
 vec2 _we_mix(vec2 a, float b, float t) { return mix(a, vec2(b), t); }
