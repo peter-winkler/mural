@@ -115,6 +115,99 @@ fn model_is_solid(pkg: &mut PkgArchive, we_dir: &Path, model_path: &str) -> bool
             .is_some_and(|m| m["solidlayer"] == true)
 }
 
+/// A child's origin, scale and angles are relative to its parent (3602874264's
+/// particles at `-291 -31` around their tree). Rewrite them as scene values:
+/// origin = parent.origin + R(parent) * (parent.scale * child.origin).
+fn resolve_parent_transforms(mut objects: Vec<WeObject>) -> Vec<WeObject> {
+    use super::transform::parse_we_vec3;
+    type World = ([f64; 3], [f64; 3], [f64; 3]); // origin, scale, angles
+    fn world(
+        id: u64,
+        by_id: &HashMap<u64, usize>,
+        objs: &[WeObject],
+        memo: &mut HashMap<u64, World>,
+        depth: u32,
+    ) -> Option<World> {
+        if let Some(w) = memo.get(&id) {
+            return Some(*w);
+        }
+        let o = &objs[*by_id.get(&id)?];
+        let local_o = parse_we_vec3(&o.origin).unwrap_or([0.0; 3]);
+        let local_s = parse_we_vec3(&o.scale).unwrap_or([1.0; 3]);
+        let local_a = parse_we_vec3(&o.angles).unwrap_or([0.0; 3]);
+        let w = match o.parent {
+            Some(p) if depth < 32 => {
+                let (po, ps, pa) = world(p, by_id, objs, memo, depth + 1)?;
+                let (x, y) = (local_o[0] * ps[0], local_o[1] * ps[1]);
+                let (c, s) = (pa[2].cos(), pa[2].sin());
+                (
+                    [po[0] + c * x - s * y, po[1] + s * x + c * y, po[2] + local_o[2] * ps[2]],
+                    [local_s[0] * ps[0], local_s[1] * ps[1], local_s[2] * ps[2]],
+                    [local_a[0] + pa[0], local_a[1] + pa[1], local_a[2] + pa[2]],
+                )
+            }
+            _ => (parse_we_vec3(&o.origin)?, local_s, local_a),
+        };
+        memo.insert(id, w);
+        Some(w)
+    }
+    let by_id: HashMap<u64, usize> =
+        objects.iter().enumerate().filter_map(|(i, o)| Some((o.id?, i))).collect();
+    let mut memo = HashMap::new();
+    let mut updates = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        if let (Some(id), Some(_)) = (o.id, o.parent) {
+            if let Some(w) = world(id, &by_id, &objects, &mut memo, 0) {
+                updates.push((i, w));
+            }
+        }
+    }
+    let put = |v: &mut serde_json::Value, x: [f64; 3]| {
+        let text = serde_json::Value::String(format!("{} {} {}", x[0], x[1], x[2]));
+        match v {
+            serde_json::Value::Object(m) => {
+                m.insert("value".into(), text);
+            }
+            _ => *v = text,
+        }
+    };
+    for (i, (o, s, a)) in updates {
+        put(&mut objects[i].origin, o);
+        put(&mut objects[i].scale, s);
+        put(&mut objects[i].angles, a);
+    }
+    objects
+}
+
+/// WE draws nothing under a hidden parent. 3415190399's disabled "Launcher
+/// Dock" group (visible = {"user":"enabled","value":false}) left its 26
+/// children drawn over the scene.
+fn hide_children_of_hidden(mut objects: Vec<WeObject>) -> Vec<WeObject> {
+    let parent: HashMap<u64, Option<u64>> =
+        objects.iter().filter_map(|o| Some((o.id?, o.parent))).collect();
+    let hidden: std::collections::HashSet<u64> = objects
+        .iter()
+        .filter(|o| !we_visible(&o.visible))
+        .filter_map(|o| o.id)
+        .collect();
+    for o in objects.iter_mut() {
+        let mut p = o.parent;
+        let mut hops = 0;
+        while let Some(id) = p {
+            if hidden.contains(&id) {
+                o.visible = serde_json::Value::Bool(false);
+                break;
+            }
+            hops += 1;
+            if hops > 64 {
+                break;
+            }
+            p = parent.get(&id).copied().flatten();
+        }
+    }
+    objects
+}
+
 fn is_backdrop_model(path: &str) -> bool {
     matches!(
         path,
@@ -283,7 +376,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
     // Convert objects to layers + groups
     let mut layers: Vec<LayerDef> = Vec::new();
     let mut groups: Vec<LayerGroup> = Vec::new();
-    let objects = scene.objects.unwrap_or_default();
+    let objects = resolve_parent_transforms(hide_children_of_hidden(
+        scene.objects.unwrap_or_default(),
+    ));
     let scene_general = scene.general.as_ref();
     if let Some(layer) = scene_general.and_then(clear_color_layer) {
         layers.push(layer);
@@ -376,7 +471,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             } else {
                                 VideoFit::Cover
                             };
-                            let transform = sized.unwrap_or_else(|| {
+                            let mut transform = sized.unwrap_or_else(|| {
                                 we_transform_to_mural(
                                     &obj.origin,
                                     &obj.scale,
@@ -385,6 +480,8 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     canvas_h,
                                 )
                             });
+                            transform.anchor =
+                                super::transform::we_alignment_anchor(&obj.alignment);
                             let we_parallax =
                                 convert_we_parallax(scene_general, &obj.parallax_depth);
                             let muted = layer_type == LayerType::Video;
@@ -1447,6 +1544,37 @@ mod tests {
     }
 
     #[test]
+    fn child_transforms_are_relative_to_the_parent() {
+        let o = |v: serde_json::Value| serde_json::from_value::<WeObject>(v).unwrap();
+        let out = resolve_parent_transforms(vec![
+            o(serde_json::json!({"id": 1, "origin": "100 200 0", "scale": "2 2 1"})),
+            o(serde_json::json!({"id": 2, "parent": 1, "origin": "-10 5 0", "scale": "0.5 1 1"})),
+            o(serde_json::json!({"id": 3, "parent": 2, "origin": {"user": "x", "value": "4 0 0"}})),
+        ]);
+        assert_eq!(out[1].origin, serde_json::json!("80 210 0"));
+        assert_eq!(out[1].scale, serde_json::json!("1 2 1"));
+        assert_eq!(out[2].origin["value"], serde_json::json!("84 210 0"));
+        assert_eq!(out[0].origin, serde_json::json!("100 200 0"));
+    }
+
+    #[test]
+    fn children_of_a_hidden_parent_are_hidden() {
+        let o = |id: u64, parent: Option<u64>, vis: serde_json::Value| {
+            let mut v = serde_json::json!({"id": id, "visible": vis});
+            if let Some(p) = parent { v["parent"] = p.into(); }
+            serde_json::from_value::<WeObject>(v).unwrap()
+        };
+        let out = hide_children_of_hidden(vec![
+            o(1, None, serde_json::json!({"user": "enabled", "value": false})),
+            o(2, Some(1), serde_json::Value::Null),
+            o(3, Some(2), serde_json::Value::Bool(true)),
+            o(4, None, serde_json::Value::Null),
+        ]);
+        let vis: Vec<bool> = out.iter().map(|o| we_visible(&o.visible)).collect();
+        assert_eq!(vis, [false, false, false, true]);
+    }
+
+    #[test]
     fn resolves_forward_hidden_effectful_image_composite_locally() {
         assert_eq!(
             image_layer_composite_object_id("_rt_imageLayerComposite_36_a"),
@@ -1644,6 +1772,8 @@ mod tests {
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            alignment: serde_json::Value::Null,
+            parent: None,
             parallax_depth: serde_json::Value::Null,
             copybackground: cb,
             effects,
@@ -1774,6 +1904,8 @@ mod tests {
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            alignment: serde_json::Value::Null,
+            parent: None,
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
@@ -1928,6 +2060,8 @@ mod tests {
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            alignment: serde_json::Value::Null,
+            parent: None,
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
@@ -1952,6 +2086,8 @@ mod tests {
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            alignment: serde_json::Value::Null,
+            parent: None,
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
@@ -1976,6 +2112,8 @@ mod tests {
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
             size: serde_json::Value::Null,
+            alignment: serde_json::Value::Null,
+            parent: None,
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,

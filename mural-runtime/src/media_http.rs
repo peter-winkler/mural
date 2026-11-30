@@ -61,6 +61,41 @@ pub fn bootstrap_js() -> String {
     }
 }
 
+/// For web wallpapers: point same-origin `<video>`/`<audio>`/`<source>` media at
+/// the loopback server, since WebKit refuses to play them over `mural-wp://`
+/// (821121123's `<video autoplay src="scene.webm">` stayed black). Scene
+/// harnesses rewrite their own video layers.
+pub const WEB_MEDIA_REWRITE_JS: &str = r#"(function () {
+  var B = window.__muralMediaBase;
+  if (!B || /^(https?|file|blob|data):$/.test(location.protocol)) return;
+  var EXT = /\.(mp4|m4v|webm|mov|mkv|mp3|ogg|oga|opus|wav|flac|m4a)$/i;
+  function fix(el) {
+    var a = el.getAttribute && el.getAttribute("src");
+    if (!a) return;
+    var u;
+    try { u = new URL(a, document.baseURI); } catch (e) { return; }
+    if (u.protocol !== location.protocol || !EXT.test(u.pathname)) return;
+    el.setAttribute("src", B + u.pathname.replace(/^\//, ""));
+    var media = el.tagName === "SOURCE" ? el.parentNode : null;
+    if (media && media.load) media.load();
+  }
+  function scan(n) {
+    if (n.matches && n.matches("video,audio,source")) fix(n);
+    if (n.querySelectorAll) n.querySelectorAll("video[src],audio[src],source[src]").forEach(fix);
+  }
+  new MutationObserver(function (ms) {
+    ms.forEach(function (m) {
+      if (m.type === "attributes") fix(m.target); else m.addedNodes.forEach(scan);
+    });
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+  var d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+  if (d && d.set) Object.defineProperty(HTMLMediaElement.prototype, "src", {
+    get: d.get, configurable: true,
+    set: function (v) { d.set.call(this, v); fix(this); }
+  });
+})();
+"#;
+
 fn random_token() -> Option<String> {
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;

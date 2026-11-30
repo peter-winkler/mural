@@ -148,7 +148,12 @@ def cmd_run(a) -> None:
             for v in variants:
                 # Consecutive variants can look alike, so wait a fixed time
                 # instead of waiting for the screen to change.
-                s = wp.ctl("set", v["dir"])
+                # The first set waits for WE to start (wallpiperd allows 120 s).
+                try:
+                    s = wp.ctl("set", v["dir"], timeout=240)
+                except subprocess.TimeoutExpired:
+                    print(f"  wp {v['label']}: set timed out", flush=True)
+                    continue
                 time.sleep(a.settle)
                 png = out / f"{v['label']}-wp.png"
                 ok = wp.grab(png)

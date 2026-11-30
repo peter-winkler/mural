@@ -217,6 +217,13 @@ pub struct WeObject {
     /// Pixel size of an image object ("w h"); drawn `size × scale` large.
     #[serde(default)]
     pub size: serde_json::Value,
+    /// Which edge or corner of the object sits at `origin` ("bottom",
+    /// "topleft", ...; absent or "center" = its centre).
+    #[serde(default)]
+    pub alignment: serde_json::Value,
+    /// Id of the parent object; a hidden parent hides its children.
+    #[serde(default)]
+    pub parent: Option<u64>,
     /// Per-axis Wallpaper Engine camera parallax depth (usually "x y").
     #[serde(default, rename = "parallaxDepth")]
     pub parallax_depth: serde_json::Value,

@@ -90,6 +90,16 @@ pub fn we_transform_to_mural(
     }
 }
 
+/// Mural anchor (y-up, [0,1] of the layer) for a WE `alignment`: the named
+/// edge sits at `origin`. 3415190399's off-screen letterbox bars ("bottom" at
+/// y = 1570 of 1440) otherwise covered the whole scene in black.
+pub fn we_alignment_anchor(alignment: &serde_json::Value) -> [f64; 2] {
+    let a = alignment.as_str().unwrap_or("").to_ascii_lowercase();
+    let x = if a.contains("left") { 0.0 } else if a.contains("right") { 1.0 } else { 0.5 };
+    let y = if a.contains("bottom") { 0.0 } else if a.contains("top") { 1.0 } else { 0.5 };
+    [x, y]
+}
+
 /// Parse a WE `size` ("w h", or an array of two numbers) in scene pixels.
 pub fn parse_we_size(v: &serde_json::Value) -> Option<[f64; 2]> {
     let v = v.get("value").unwrap_or(v); // property-bound form
@@ -130,6 +140,16 @@ pub fn we_sized_transform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alignment_names_the_edge_at_origin() {
+        let j = |s: &str| serde_json::Value::String(s.into());
+        assert_eq!(we_alignment_anchor(&j("bottom")), [0.5, 0.0]);
+        assert_eq!(we_alignment_anchor(&j("top")), [0.5, 1.0]);
+        assert_eq!(we_alignment_anchor(&j("left")), [0.0, 0.5]);
+        assert_eq!(we_alignment_anchor(&j("topright")), [1.0, 1.0]);
+        assert_eq!(we_alignment_anchor(&serde_json::Value::Null), [0.5, 0.5]);
+    }
 
     #[test]
     fn test_we_transform_identity() {

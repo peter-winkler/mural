@@ -738,7 +738,12 @@ fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
     // Scene and shader harnesses need only the media base (their video layers
     // stream from media_http); the WE property/audio shims are for web pages.
     let source = if is_web {
-        format!("{}{}", crate::media_http::bootstrap_js(), build_web_bootstrap_js(&manifest))
+        format!(
+            "{}{}{}",
+            crate::media_http::bootstrap_js(),
+            crate::media_http::WEB_MEDIA_REWRITE_JS,
+            build_web_bootstrap_js(&manifest)
+        )
     } else {
         crate::media_http::bootstrap_js()
     };

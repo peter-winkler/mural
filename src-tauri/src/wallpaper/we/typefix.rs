@@ -99,6 +99,32 @@ fn float_ctor(n: u8) -> &'static str {
     ["float", "float", "vec2", "vec3", "vec4"][n as usize]
 }
 
+/// HLSL (fxc) zeroes uninitialised locals; GLSL leaves them undefined, so
+/// `float d; d += x;` came out NaN and 3011126896's atmosphere painted the
+/// scene black. Give unqualified scalar/vector float and int locals a zero.
+fn zero_init_locals(d: &mut Declaration) {
+    let Declaration::InitDeclaratorList(InitDeclaratorList { head, tail }) = d else {
+        return;
+    };
+    if head.ty.qualifier.is_some() || head.ty.ty.array_specifier.is_some() {
+        return;
+    }
+    let zero = match ty_of_spec(&head.ty.ty.ty) {
+        Ty::Float(1) => Expr::FloatConst(0.0),
+        Ty::Float(n) => call(float_ctor(n), vec![Expr::FloatConst(0.0)]),
+        Ty::Int(1) => Expr::IntConst(0),
+        _ => return,
+    };
+    if head.name.is_some() && head.initializer.is_none() && head.array_specifier.is_none() {
+        head.initializer = Some(Initializer::Simple(Box::new(zero.clone())));
+    }
+    for t in tail.iter_mut() {
+        if t.initializer.is_none() && t.ident.array_spec.is_none() {
+            t.initializer = Some(Initializer::Simple(Box::new(zero.clone())));
+        }
+    }
+}
+
 fn call(name: &str, args: Vec<Expr>) -> Expr {
     Expr::FunCall(FunIdentifier::Identifier(Identifier(name.into())), args)
 }
@@ -656,7 +682,10 @@ impl TypeFixer {
                 self.s.stack.pop();
             }
             Statement::Simple(s) => match s.as_mut() {
-                SimpleStatement::Declaration(d) => self.fix_decl(d),
+                SimpleStatement::Declaration(d) => {
+                    zero_init_locals(d);
+                    self.fix_decl(d)
+                }
                 SimpleStatement::Expression(Some(e)) => self.fix_expr(e),
                 SimpleStatement::Selection(sel) => {
                     self.fix_expr(&mut sel.cond);
@@ -861,6 +890,15 @@ mod tests {
     /// Whitespace-insensitive contains.
     fn has(o: &str, needle: &str) -> bool {
         o.contains(&needle.split_whitespace().collect::<String>())
+    }
+
+    #[test]
+    fn uninitialised_locals_are_zeroed() {
+        let o = fix("float g; void main() { float a, b = 1.0; vec3 c; int i; a += b; }");
+        assert!(o.contains("floata=0.,b=1.;") || o.contains("floata=0.0,b=1.0;"), "{o}");
+        assert!(o.contains("vec3c=vec3(0.") , "{o}");
+        assert!(o.contains("inti=0;"), "{o}");
+        assert!(o.contains("floatg;"), "{o}");
     }
 
     #[test]

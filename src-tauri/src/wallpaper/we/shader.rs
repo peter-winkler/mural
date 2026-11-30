@@ -159,6 +159,14 @@ pub fn convert_we_glsl_ctx(
     let mut extracted_props: HashMap<String, PropertyDef> = HashMap::new();
     let mut property_uniform_types: Vec<(String, String)> = Vec::new();
     let mut baked_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Engine globals WE declares as arrays (`uniform vec3 g_LightsPosition[4];`):
+    // a scalar default would make `g_LightsPosition[i]` a float (3011126896).
+    let global_arrays: HashMap<String, (String, usize)> =
+        Regex::new(r"(?m)^\s*uniform\s+(float|vec[234])\s+(g_\w+)\s*\[\s*(\d+)\s*\]")
+            .unwrap()
+            .captures_iter(src)
+            .filter_map(|c| Some((c[2].to_string(), (c[1].to_string(), c[3].parse().ok()?))))
+            .collect();
     // State for stripping functions that the preamble already provides.
     let mut skip_fn_depth: i32 = 0; // >0 = inside a function body being skipped
     let mut skip_fn_await_brace = false; // signature seen, waiting for opening {
@@ -306,7 +314,15 @@ pub fn convert_we_glsl_ctx(
                 && !baked_names.contains(name)
                 && !declared_in_body.contains(name)
             {
-                let components = resolve_components(mat_key, defaults, ctx);
+                let mut components = resolve_components(mat_key, defaults, ctx);
+                if let Some((ty, n)) = global_arrays.get(name) {
+                    components.truncate(glsl_dim(ty));
+                    let one = build_glsl_literal(ty, &components);
+                    let all = vec![one; *n].join(", ");
+                    h.push_str(&format!("{ty} {name}[{n}] = {ty}[{n}]({all});\n"));
+                    baked_names.insert(name.to_string());
+                    continue;
+                }
                 let init = build_glsl_literal(glsl_type, &components);
                 h.push_str(&format!("{} {} = {};\n", glsl_type, name, init));
                 baked_names.insert(name.to_string());
@@ -329,6 +345,16 @@ pub fn convert_we_glsl_ctx(
     for name in combos.keys() {
         if !typed_globals.iter().any(|(n, _)| n == name) {
             typed_globals.push((name.clone(), "int".to_string()));
+        }
+    }
+    // Object-like macros built from a vector constructor have that type, so
+    // the type fixer can truncate `float t = exp(-d * colorScatter)` the way
+    // HLSL does (3011126896: `#define colorScatter (vec3(...) * u_k)`).
+    let re_vec_macro =
+        Regex::new(r"(?m)^\s*#define\s+(\w+)\s+\(*\s*(vec[234])\s*\(").unwrap();
+    for c in re_vec_macro.captures_iter(&body) {
+        if !typed_globals.iter().any(|(n, _)| n == &c[1]) {
+            typed_globals.push((c[1].to_string(), c[2].to_string()));
         }
     }
     let body = match try_ast_int_float_fix(&body, &typed_globals) {
@@ -355,6 +381,7 @@ pub fn convert_we_glsl_ctx(
     }
 
     let body = demote_uniform_global_consts(&body);
+    let body = brace_array_initializers_to_constructors(&body);
     let mut result = format!(
         "{}\n{}{}{}",
         WE_COMPAT_PREAMBLE, combo_defs, inject_header, body
@@ -678,12 +705,12 @@ out vec4 fragColor;
 #define gl_FragColor fragColor
 // texSample* macros (WE shader convention → GLSL ES 3.00)
 #define texSample2D(s, uv)           texture(s, uv)
-#define texSample2DLod(s, uv, lod)   textureLod(s, uv, lod)
+#define texSample2DLod(s, uv, lod)   textureLod(s, uv, float(lod))
 #define texSample2DGrad(s,uv,dx,dy)  textureGrad(s, uv, dx, dy)
 // GLSL ES 1.0 texture* names removed in GLSL ES 3.00 — remap to built-ins.
 #define texture2D(s, uv)             texture(s, uv)
 #define textureCube(s, uv)           texture(s, uv)
-#define texture2DLod(s, uv, lod)     textureLod(s, uv, lod)
+#define texture2DLod(s, uv, lod)     textureLod(s, uv, float(lod))
 #define texture2DGradEXT(s,uv,dx,dy) textureGrad(s, uv, dx, dy)
 // CAST* macros
 #define CAST4(x) vec4(x)
@@ -1259,7 +1286,11 @@ static WE_KNOWN_GLOBALS: &[(&str, &str, &str, &[f64])] = &[
     ("g_Point1", "point1", "vec2", &[0.75, 0.25]),
     ("g_Point2", "point2", "vec2", &[0.25, 0.75]),
     ("g_Point3", "point3", "vec2", &[0.75, 0.75]),
-    ("g_EyePosition", "eyeposition", "vec3", &[0.0, 0.0, 1.0]),
+    // A 2D scene's orthographic camera is effectively at infinity along +z:
+    // view directions stay +z, and 3011126896's ray-marched atmosphere around
+    // a planet at the origin misses it, as in WE (whose frame is unchanged by
+    // that effect: 0.999). At (0,0,1) the eye sat inside it and drew black.
+    ("g_EyePosition", "eyeposition", "vec3", &[0.0, 0.0, 1.0e6]),
     ("g_ViewForward", "viewforward", "vec3", &[0.0, 0.0, -1.0]),
     ("g_ViewRight", "viewright", "vec3", &[1.0, 0.0, 0.0]),
     ("g_ViewUp", "viewup", "vec3", &[0.0, 1.0, 0.0]),
@@ -1371,6 +1402,10 @@ fn resolve_components(mat_key: &str, defaults: &[f64], ctx: &WeGlslContext) -> V
         }
     }
     defaults.to_vec()
+}
+
+fn glsl_dim(ty: &str) -> usize {
+    ty.strip_prefix("vec").and_then(|n| n.parse().ok()).unwrap_or(1)
 }
 
 fn build_glsl_literal(glsl_type: &str, components: &[f64]) -> String {
@@ -2250,7 +2285,38 @@ fn apply_const_shader_value(mut prop: PropertyDef, scene_val: &serde_json::Value
 
 // ── Preprocessor evaluator ────────────────────────────────────────────────────
 
+/// Remove `/* */` comments, keeping their newlines (so line numbers hold) and
+/// every `//` comment (uniform annotations live there).
+fn strip_block_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(['/']) {
+        let (head, tail) = rest.split_at(i);
+        out.push_str(head);
+        if tail.starts_with("//") {
+            let end = tail.find('\n').unwrap_or(tail.len());
+            out.push_str(&tail[..end]);
+            rest = &tail[end..];
+        } else if let Some(body) = tail.strip_prefix("/*") {
+            let end = body.find("*/").map(|e| e + 2).unwrap_or(body.len());
+            out.extend(body[..end].chars().filter(|&c| c == '\n'));
+            out.push(' ');
+            rest = &body[end..];
+        } else {
+            out.push('/');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(super) fn evaluate_preprocessor(src: &str, combos: &HashMap<String, i64>) -> String {
+    // A directive inside a block comment is not a directive: 2862539849's
+    // gaussian.frag comments out `/*#if KERNEL == 1 ... #endif*/`, whose
+    // stray `#endif`s closed nothing and dropped the rest of the shader.
+    let stripped = strip_block_comments(src);
+    let src = stripped.as_str();
     struct Frame {
         parent_active: bool,
         any_branch_taken: bool,
@@ -2560,6 +2626,21 @@ impl VisitorMut for IntFloatFixer {
         }
         Visit::Children
     }
+}
+
+/// HLSL/GLSL 4.2 `T a[N] = { x, y };` is not GLSL ES; spell it `T[N](x, y)`
+/// (2862539849 bokeh_blur's `const vec2 kernel[kernelSampleCount] = {..};`).
+fn brace_array_initializers_to_constructors(src: &str) -> String {
+    let re = Regex::new(
+        r"\b((?:float|int|vec[234]|ivec[234]|mat[234])\s+\w+\s*\[\s*(\w+)\s*\]\s*=\s*)\{([^{}]*)\}\s*;",
+    )
+    .unwrap();
+    re.replace_all(src, |c: &regex::Captures| {
+        let ty = c[1].split_whitespace().next().unwrap_or("float");
+        let items = c[3].trim().trim_end_matches(',');
+        format!("{}{}[{}]({});", &c[1], ty, &c[2], items)
+    })
+    .into_owned()
 }
 
 fn rename_hlsl_types(src: &str) -> String {
@@ -3026,6 +3107,8 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
     // get a stray `.0` appended (`1.0e-10` → `1.0e-10.0`), which is a syntax error.
     let re_sci = Regex::new(r"(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+").unwrap();
 
+    let re_float_lit = Regex::new(r"\d\.\d").unwrap();
+    let re_int_over_uniform = Regex::new(r"(^|[^.\w])(\d+)(\s*/\s*[ug]_)").unwrap();
     let mut out = String::with_capacity(body.len() + 64);
     for line in body.lines() {
         let t = line.trim();
@@ -3033,7 +3116,11 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
         // literals (`uint b = (a+1)%N` → `a+1.0`) cannot compile. The AST pass
         // gives those literals the `u` suffix instead.
         let uint_decl = t.starts_with("uint ") || t.starts_with("uvec");
-        let processed = if t.is_empty() || t.starts_with("//") || t.starts_with('#') || uint_decl {
+        let processed = if t.starts_with("#define ") && re_float_lit.is_match(t) {
+            // A macro body in float arithmetic dividing an int literal by a
+            // material uniform: `pow(380 / u_wavelengths.r, 4.0)` (3011126896).
+            re_int_over_uniform.replace_all(line, "${1}${2}.0${3}").into_owned()
+        } else if t.is_empty() || t.starts_with("//") || t.starts_with('#') || uint_decl {
             line.to_string()
         } else {
             // Replace each sci-notation literal with a digit-free placeholder so
@@ -3957,6 +4044,48 @@ fn eval_condition_ignores_trailing_comments() {
     assert!(!eval_condition("TYPE == 4 // Cutout square + 45° cut", &vals));
     assert!(eval_condition("TYPE == 0 // round", &vals));
     assert!(!eval_condition("TYPE == 1 // 45° cut", &vals));
+}
+
+#[test]
+fn preprocessor_ignores_directives_in_block_comments() {
+    let src = "#define K 1\n/*#if K == 1\n#define S 3.0\n#endif\n#if K == 2\n#define S 5.0\n#endif*/\nuniform float u; // {\"material\":\"a/*b\"}\nvoid main() {}\n";
+    let out = evaluate_preprocessor(src, &std::collections::HashMap::new());
+    assert!(out.contains("void main() {}"), "{out}");
+    assert!(out.contains("// {\"material\":\"a/*b\"}"), "{out}");
+    assert!(!out.contains("5.0"), "{out}");
+}
+
+#[test]
+fn engine_global_arrays_stay_arrays() {
+    let src = "uniform vec3 g_LightsPosition[4];\nvoid main() { vec3 p = g_LightsPosition[0]; gl_FragColor = vec4(p, 1.0); }\n";
+    let (out, _, _) = convert_we_glsl(src);
+    assert!(out.contains("vec3 g_LightsPosition[4] = vec3[4]("), "{out}");
+}
+
+#[test]
+fn brace_array_initializer_becomes_constructor() {
+    let out = brace_array_initializers_to_constructors("const vec2 k[N] = { vec2(0.0, 0.0),\n vec2(-1, 0.0), };\nfloat w[2] = {1.0, 2.0};");
+    assert!(out.contains("const vec2 k[N] = vec2[N](vec2(0.0, 0.0),\n vec2(-1, 0.0));"), "{out}");
+    assert!(out.contains("float w[2] = float[2](1.0, 2.0);"), "{out}");
+}
+
+#[test]
+fn vector_macro_is_truncated_into_a_float() {
+    let src = "uniform float u_k; // {\"material\":\"k\",\"default\":1}\n#define cs (vec3(1.0, 2.0, 3.0) * u_k)\nvoid main() { float d = 0.5; float t = exp(-d * cs); gl_FragColor = vec4(t); }\n";
+    let (out, _, _) = convert_we_glsl(src);
+    assert!(out.replace(' ', "").contains("floatt=exp(-d*cs).x;") || out.replace(' ', "").contains("floatt=(exp(-d*cs)).x;"), "{out}");
+}
+
+#[test]
+fn macro_int_over_uniform_becomes_float() {
+    let out = fix_int_float_arithmetic("#define c (vec3(pow(380 / u_w.r, 4.0)) * 2)\n#define N 4 / u_k\n");
+    assert!(out.contains("pow(380.0 / u_w.r, 4.0)"), "{out}");
+    assert!(out.contains("#define N 4 / u_k"), "{out}");
+}
+
+#[test]
+fn lod_sampling_takes_an_int_lod() {
+    assert!(WE_COMPAT_PREAMBLE.contains("textureLod(s, uv, float(lod))"));
 }
 
 #[test]
