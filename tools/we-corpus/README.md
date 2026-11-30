@@ -116,3 +116,14 @@ The report lists Mural-vs-WE similarity per variant and how much each step
 changed either renderer: a step that barely changes Wallpaper Engine but
 changes Mural a lot is the culprit. Single frames of animated wallpapers vary
 by about ±0.1 between runs.
+
+## Capture hygiene
+
+Every capture is the whole display, so anything else on it is in the frame.
+An interrupted WE run can leave Wine's helpers running (`explorer.exe`,
+`tabtip.exe`, `services.exe`, ...); `tabtip.exe` keeps a 160×50 window in the
+middle of the screen, which then appears in every later capture, WE's and
+Mural's alike. It cost one full re-render, where scores fell by about 0.1
+across the board. Before a run, kill the Wine processes that belong to this
+display, not only `wallpaper64.exe` and `wineserver`, and check that the
+display has no windows.

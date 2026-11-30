@@ -1417,17 +1417,22 @@
     var cosT  = Math.cos(theta);
     var sinT  = Math.sin(theta);
 
+    // Rotate in scene pixels, not in [-1,1] (whose x and y units differ on a
+    // non-square scene): A^-1 R A S with A = diag(sceneW, sceneH). Without it a
+    // 90-degree layer (2198745021's -1.571) came out squashed to half size.
+    var k = (SCENE_SIZE && SCENE_SIZE[0] && SCENE_SIZE[1]) ? SCENE_SIZE[0] / SCENE_SIZE[1] : 1.0;
     // Combined matrix (column-major):
-    // col0 = [cosT*sx, sinT*sx, 0]
-    // col1 = [-sinT*sy, cosT*sy, 0]
+    // col0 = [cosT*sx, sinT*sx*k, 0]
+    // col1 = [-sinT*sy/k, cosT*sy, 0]
     // col2 = [tx, ty, 1]
-    var tx = -(cosT * sx * ax) + (sinT * sy * ay) + ox;
-    var ty = -(sinT * sx * ax) - (cosT * sy * ay) + oy;
+    var c0x = cosT * sx, c0y = sinT * sx * k, c1x = -sinT * sy / k, c1y = cosT * sy;
+    var tx = -(c0x * ax) - (c1x * ay) + ox;
+    var ty = -(c0y * ax) - (c1y * ay) + oy;
 
     return new Float32Array([
-      cosT*sx,  sinT*sx,  0,
-     -sinT*sy,  cosT*sy,  0,
-      tx,       ty,       1
+      c0x,  c0y,  0,
+      c1x,  c1y,  0,
+      tx,   ty,   1
     ]);
   }
 

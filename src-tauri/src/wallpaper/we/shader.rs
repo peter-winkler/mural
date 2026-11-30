@@ -1206,7 +1206,10 @@ fn try_parse_material_uniform(line: &str) -> Option<MaterialUniformResult> {
                 .filter_map(|s| s.parse::<f64>().ok())
                 .collect();
 
-            if n >= 3 && floats.len() >= n && floats.iter().all(|&v| (0.0..=1.0).contains(&v)) {
+            // Only an untyped vec3 in [0,1] is taken for a colour: a colour
+            // property is declared vec3, so a vec4 (2142532648's perspective
+            // warp `g_PerspectiveVars`, default "0 0 0 0") lost its `.w`.
+            if n == 3 && floats.len() >= n && floats.iter().all(|&v| (0.0..=1.0).contains(&v)) {
                 let hex = we_rgb_to_hex(
                     &floats[..3]
                         .iter()
@@ -4060,6 +4063,14 @@ fn engine_global_arrays_stay_arrays() {
     let src = "uniform vec3 g_LightsPosition[4];\nvoid main() { vec3 p = g_LightsPosition[0]; gl_FragColor = vec4(p, 1.0); }\n";
     let (out, _, _) = convert_we_glsl(src);
     assert!(out.contains("vec3 g_LightsPosition[4] = vec3[4]("), "{out}");
+}
+
+#[test]
+fn untyped_vec4_in_unit_range_is_not_a_colour() {
+    let src = "uniform vec4 g_PerspectiveVars; // {\"material\":\"warp\",\"default\":\"0 0 0 0\"}\nvoid main() { gl_FragColor = vec4(g_PerspectiveVars.w); }\n";
+    let (out, props, _) = convert_we_glsl(src);
+    assert!(!props.values().any(|p| matches!(p, PropertyDef::Color { .. })), "{props:?}");
+    assert!(out.contains("vec4 g_PerspectiveVars"), "{out}");
 }
 
 #[test]

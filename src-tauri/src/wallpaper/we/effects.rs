@@ -191,7 +191,12 @@ pub fn extract_effect_pipeline(
         let mut inputs: HashMap<u8, String> = HashMap::new();
         let mut input_configs: HashMap<u8, crate::wallpaper::manifest::InputConfig> =
             HashMap::new();
-        if pass_idx == 0 {
+        // Unless pass 0 declares slot 0 as one of the effect's own buffers:
+        // cursorripple's first pass reads last frame's ripple state
+        // (`_rt_EightBuffer2`), which starts empty. Feeding it the scene made
+        // the image's colours a displacement field (3150076389). The harness
+        // binds transparent black to an unset slot.
+        if pass_idx == 0 && first_pass_reads_previous(&effect_pass.bind) {
             inputs.insert(0u8, prev_layer_id.to_string());
         }
 
@@ -294,6 +299,12 @@ pub fn extract_effect_pipeline(
 /// silent blanks in 2062877434 and 3357402729). A cross-object reference keeps
 /// a marker that scene conversion rewrites to the referenced object's final
 /// effect layer once all objects exist.
+/// Whether an effect's first pass samples the chain input in slot 0: not when
+/// it binds one of the effect's own buffers there.
+fn first_pass_reads_previous(bind: &[super::types::WeEffectBind]) -> bool {
+    !bind.iter().any(|b| b.index == 0 && b.name != "previous")
+}
+
 fn resolve_composite_input(object_id: u64, self_object_id: u64, prev_layer_id: &str) -> String {
     if object_id == self_object_id {
         prev_layer_id.to_string()
@@ -305,6 +316,16 @@ fn resolve_composite_input(object_id: u64, self_object_id: u64, prev_layer_id: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_pass_with_its_own_buffer_in_slot_0_gets_no_previous() {
+        use crate::wallpaper::we::types::WeEffectBind;
+        let b = |n: &str, i: u8| WeEffectBind { name: n.into(), index: i };
+        assert!(first_pass_reads_previous(&[]));
+        assert!(first_pass_reads_previous(&[b("previous", 0)]));
+        assert!(first_pass_reads_previous(&[b("_rt_Mask", 1)]));
+        assert!(!first_pass_reads_previous(&[b("_rt_EightBuffer2", 0)]));
+    }
 
     #[test]
     fn own_layer_composite_resolves_to_previous_layer_not_a_cycle() {
