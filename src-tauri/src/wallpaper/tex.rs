@@ -651,6 +651,36 @@ pub fn parse_sprite_grid(data: &[u8]) -> Option<SpriteGrid> {
     Some(SpriteGrid { cols, rows, frames: n as u32, fps: (1000.0 / mean_t).round() / 1000.0, cell_w: w as u32, cell_h: h as u32 })
 }
 
+/// The first frame's rectangle `(x, y, w, h)` of an IsGif texture whose frame
+/// table is not one uniform grid (a packed atlas with rotated frames or a
+/// second image). Pixel Falls 2164591875's night layer packs 4 frames of
+/// 624x384 into 1024x1024; drawing the whole atlas zoomed into its corner.
+/// None for a rotated first frame or one on another image.
+pub fn parse_first_frame(data: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    let hdr = parse_texv_header(data).ok()?;
+    if hdr.flags & TEX_FLAG_GIF == 0 {
+        return None;
+    }
+    let from = hdr.data_off.checked_add(hdr.data_size as usize)?.min(data.len());
+    let at = from + data[from..].windows(7).position(|w| w == b"TEXS000")?;
+    let mut pos = at + 9;
+    let n = read_u32le(data, &mut pos).ok()?;
+    match *data.get(at + 7)? {
+        b'2' => {}
+        b'3' => pos += 8,
+        _ => return None,
+    }
+    let img = u32::from_le_bytes(data.get(pos..pos + 4)?.try_into().ok()?);
+    let v: Vec<f32> = (1..8)
+        .map(|i| data.get(pos + 4 * i..pos + 4 * i + 4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+        .collect::<Option<_>>()?;
+    let (x, y, w, r1, r2, h) = (v[1], v[2], v[3], v[4], v[5], v[6]);
+    if n == 0 || img != 0 || r1 != 0.0 || r2 != 0.0 || w < 1.0 || h < 1.0 || x < 0.0 || y < 0.0 {
+        return None;
+    }
+    Some((x as u32, y as u32, w as u32, h as u32))
+}
+
 /// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
 /// non-TEXV blobs (raw PNG/JPEG passthrough) that carry no flags. Used by the
 /// converter to set per-iChannel wrap/filter so tileable textures (noise, clouds,
@@ -745,6 +775,8 @@ pub(crate) mod tests {
         let mut odd = data.clone();
         odd.extend(table(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]));
         assert!(parse_sprite_grid(&odd).is_none());
+        // A packed atlas still yields its first frame.
+        assert_eq!(parse_first_frame(&odd), Some((0, 0, 1, 1)));
         assert!(parse_sprite_grid(&build_texv(FMT_ARGB8888, 4, 2, FIF_UNKNOWN, 0, 0, &[0u8; 32])).is_none());
     }
 

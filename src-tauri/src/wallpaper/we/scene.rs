@@ -926,8 +926,13 @@ pub fn extract_image_layer_animated(
         return match crate::wallpaper::tex::extract_color_tex(&tex_data, dest, &basename, warnings)?
         {
             Some(out_path) => {
-                let sprite = crate::wallpaper::tex::parse_sprite_grid(&tex_data)
-                    .and_then(|g| crop_to_sprite_grid(&out_path, &g, warnings));
+                let grid = crate::wallpaper::tex::parse_sprite_grid(&tex_data);
+                if grid.is_none() {
+                    if let Some(r) = crate::wallpaper::tex::parse_first_frame(&tex_data) {
+                        crop_to_first_frame(&out_path, r, warnings);
+                    }
+                }
+                let sprite = grid.and_then(|g| crop_to_sprite_grid(&out_path, &g, warnings));
                 Ok(Some((
                     out_path
                         .file_name()
@@ -1499,6 +1504,18 @@ fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
         particle_config: None,
         passes: vec![],
     })
+}
+
+/// Crop an animation atlas that is not a uniform grid to its first frame,
+/// drawn still.
+fn crop_to_first_frame(path: &Path, (x, y, w, h): (u32, u32, u32, u32), warnings: &mut Vec<String>) {
+    let Ok(img) = image::open(path) else { return };
+    if x + w > img.width() || y + h > img.height() || (img.width(), img.height()) == (w, h) {
+        return;
+    }
+    if img.crop_imm(x, y, w, h).save(path).is_ok() {
+        warnings.push(format!("Animated texture {}: packed atlas, drawn as its first frame", path.display()));
+    }
 }
 
 /// Crop an extracted animation sheet to its frame grid; None (no animation)
