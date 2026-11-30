@@ -352,6 +352,14 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             .with_context(|| format!("{scene_file} not found inside {}", pkg_path.display()))?,
     };
     let scene_json = String::from_utf8_lossy(&scene_bytes);
+    // Objects whose composite another object samples
+    // (`_rt_imageLayerComposite_<id>_a` in a pass texture).
+    let composite_referenced: std::collections::HashSet<u64> =
+        regex::Regex::new(&format!(r"{IMAGE_LAYER_COMPOSITE_PREFIX}(\d+)_a"))
+            .unwrap()
+            .captures_iter(&scene_json)
+            .filter_map(|c| c[1].parse().ok())
+            .collect();
     let scene: WeScene = serde_json::from_str(&scene_json)
         .map_err(|e| anyhow::anyhow!("Failed to parse scene.json: {e}"))?;
 
@@ -396,7 +404,11 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         // WE `copybackground` is a bool flag (absent => false), unlike `visible`.
         // A solid layer that copies the background and carries visible effects
         // is a composite context for other layers, not a drawn overlay.
-        let hide_solid_composite_context = solid_composite_context(obj);
+        // Only when something samples it: 3141421197's single solid layer is
+        // a full-scene shader generator that nothing references, and hiding it
+        // left only the clear colour.
+        let hide_solid_composite_context = solid_composite_context(obj)
+            && composite_referenced.contains(&obj_id);
 
         // Track layer IDs produced by this object for group assignment.
         let mut obj_layer_ids: Vec<String> = Vec::new();
@@ -1491,7 +1503,7 @@ fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
 
 /// Crop an extracted animation sheet to its frame grid; None (no animation)
 /// if it cannot be read or does not hold the grid.
-fn crop_to_sprite_grid(
+pub(super) fn crop_to_sprite_grid(
     path: &Path,
     g: &crate::wallpaper::tex::SpriteGrid,
     warnings: &mut Vec<String>,

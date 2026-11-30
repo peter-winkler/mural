@@ -1582,6 +1582,13 @@ fn inline_vertex_varyings(
         }
         None
     };
+    let re_typed = Regex::new(r"^\s*uniform\s+(\w+)\s+\w+").unwrap();
+    let frag_types: HashMap<String, String> = Regex::new(r"(?m)^\s*uniform\s+(\w+)\s+(\w+)")
+        .unwrap()
+        .captures_iter(frag)
+        .map(|c| (c[2].to_string(), c[1].to_string()))
+        .collect();
+    let mut retyped: Vec<(String, String)> = Vec::new();
     let re_attr = Regex::new(r"^\s*attribute\s+(\w+)\s+(\w+)\s*;").unwrap();
     let mut attributes: Vec<(String, String)> = Vec::new();
     let mut top = String::new();
@@ -1596,6 +1603,18 @@ fn inline_vertex_varyings(
         }
         if let Some(c) = re_decl.captures(line) {
             if frag_uniforms.contains(&c[1]) {
+                // Same material, another type in each stage (3516106265:
+                // `vec2 u_refResolution` in the vertex, `float` in the
+                // fragment): the vertex code reads a converted copy.
+                if let (Some(v), Some(f)) = (
+                    re_typed.captures(line).map(|t| t[1].to_string()),
+                    frag_types.get(&c[1]),
+                ) {
+                    let numeric = |t: &str| t == "float" || t.starts_with("vec");
+                    if &v != f && numeric(&v) && numeric(f) {
+                        retyped.push((c[1].to_string(), v));
+                    }
+                }
                 continue;
             }
         }
@@ -1635,9 +1654,17 @@ fn inline_vertex_varyings(
         fn_body.push('\n');
     }
 
+    // A vertex shader that projects through g_ModelViewProjectionMatrix gets
+    // its quad in texture pixels, centred (3141421197 ray-marches from
+    // `2.0 * v_Position / g_Texture0Resolution.y`; at +-1 every pixel cast the
+    // same ray). Shaders that write `gl_Position = a_Position` get clip space.
+    let mvp = vsrc.contains("g_ModelViewProjectionMatrix");
     let mut locals = String::from("    vec4 _we_glPosition = vec4(0.0);\n");
     for (ty, name) in &attributes {
         let init = match (name.as_str(), ty.as_str()) {
+            ("a_Position", "vec3") if mvp => {
+                "vec3((vUv * 2.0 - 1.0) * g_Texture0Resolution.xy * 0.5, 0.0)".to_string()
+            }
             ("a_TexCoord", "vec2") => "vUv".to_string(),
             ("a_TexCoord", "vec3") => "vec3(vUv, 0.0)".to_string(),
             ("a_TexCoord", "vec4") => "vec4(vUv, vUv)".to_string(),
@@ -1667,6 +1694,35 @@ fn inline_vertex_varyings(
             .unwrap()
             .replace_all(&snippet, format!("_we_vs_{name}").as_str())
             .into_owned();
+    }
+    if mvp {
+        snippet = Regex::new(r"\bg_ModelViewProjectionMatrix\b")
+            .unwrap()
+            .replace_all(
+                &snippet,
+                "mat4(2.0 / g_Texture0Resolution.x, 0.0, 0.0, 0.0, 0.0, 2.0 / g_Texture0Resolution.y, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)",
+            )
+            .into_owned();
+    }
+    for (name, ty) in &retyped {
+        snippet = Regex::new(&format!(r"\b{name}\b"))
+            .unwrap()
+            .replace_all(&snippet, format!("_we_vu_{name}").as_str())
+            .into_owned();
+        snippet = format!("\n#define _we_vu_{name} {ty}({name})\n{snippet}");
+    }
+
+    // The vertex code's macros end with it: a fragment `#define` of the same
+    // name inside main() (3516106265's `res`) would otherwise be a redefinition.
+    let snippet_macros: Vec<String> = re_define
+        .captures_iter(&snippet)
+        .map(|c| c[1].to_string())
+        .filter(|n| Regex::new(&format!(r"(?m)^\s*#define\s+{n}\b")).unwrap().is_match(frag))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for n in snippet_macros {
+        snippet.push_str(&format!("#undef {n}\n"));
     }
 
     // Assemble: snippet before the fragment's main, call at the top of it.
@@ -1767,7 +1823,22 @@ fn apply_builtin_transform_uv(
         literal(scale[0]),
         literal(scale[1]),
     );
-    let transformed = replace_word(&frag, "v_TexCoord", "_we_transform_uv(vUv)");
+    // A fragment that writes its texcoord (3516106265's audio bars flip
+    // `v_TexCoord.y`) needs a variable, not the helper's return value.
+    let writes = Regex::new(r"\bv_TexCoord\s*(\.\w+)?\s*[-+*/]?=[^=]").unwrap().is_match(&frag);
+    let transformed = if writes {
+        let local = replace_word(&frag, "v_TexCoord", "_we_tc");
+        match Regex::new(r"\bvoid\s+main\s*\([^)]*\)\s*\{").unwrap().find(&local) {
+            Some(m) => format!(
+                "{}\n    vec2 _we_tc = _we_transform_uv(vUv);{}",
+                &local[..m.end()],
+                &local[m.end()..]
+            ),
+            None => replace_word(&frag, "v_TexCoord", "_we_transform_uv(vUv)"),
+        }
+    } else {
+        replace_word(&frag, "v_TexCoord", "_we_transform_uv(vUv)")
+    };
     format!("{helper}{transformed}")
 }
 
@@ -3826,6 +3897,32 @@ void main() {
     }
 
     #[test]
+    fn mvp_vertex_positions_are_texture_pixels() {
+        let frag = "varying vec2 v_Position;\nvoid main() { gl_FragColor = vec4(v_Position, 0.0, 1.0); }\n";
+        let vertex = "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvarying vec2 v_Position;\nvoid main() { gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix); v_Position.xy = a_Position.xy; }\n";
+        let (out, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+        assert!(out.contains("vec3 a_Position = vec3((vUv * 2.0 - 1.0) * g_Texture0Resolution.xy * 0.5, 0.0);"), "{out}");
+        assert!(out.contains("mat4(2.0 / g_Texture0Resolution.x"), "{out}");
+        let clip = "attribute vec3 a_Position;\nvarying vec2 v_Position;\nvoid main() { gl_Position = vec4(a_Position, 1.0); v_Position.xy = a_Position.xy; }\n";
+        let (out, _) = inline_vertex_varyings(frag, clip, &HashMap::new()).expect("inlined");
+        assert!(out.contains("vec3 a_Position = vec3(vUv * 2.0 - 1.0, 0.0);"), "{out}");
+    }
+
+    #[test]
+    fn vertex_uniform_of_another_type_reads_a_converted_copy() {
+        // 3516106265: `vec2 u_refResolution` in the vertex, `float` in the frag.
+        let frag = "varying vec3 v_Transform;\nuniform float u_ref; // {\"material\":\"Ref\",\"default\":512}\nvoid main() { gl_FragColor = vec4(v_Transform, 1.0); }\n";
+        let vertex = "uniform vec2 u_ref; // {\"material\":\"Ref\",\"default\":\"512 512\"}\nvarying vec3 v_Transform;\nvoid main() { v_Transform.x = u_ref.x; }\n";
+        let (out, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+        assert!(out.contains("#define _we_vu_u_ref vec2(u_ref)"), "{out}");
+        assert!(out.contains("= _we_vu_u_ref.x"), "{out}");
+        let frag2 = frag.replace("void main() {", "void main() {\n#define res u_ref\n");
+        let vertex2 = vertex.replace("void main()", "#define res u_ref\nvoid main()").replace("u_ref.x", "res.x");
+        let (out, _) = inline_vertex_varyings(&frag2, &vertex2, &HashMap::new()).expect("inlined");
+        assert!(out.contains("#undef res"), "{out}");
+    }
+
+    #[test]
     fn test_builtin_transform_uv_identity_preserves_we_formula() {
         let frag = r#"varying vec2 v_TexCoord;
 uniform sampler2D g_Texture0; // {"material":"Framebuffer","hidden":true}
@@ -3845,6 +3942,22 @@ void main() { v_TexCoord = applyFx(v_TexCoord); }"#;
         assert!(out.contains("vec2 _we_transform_uv(vec2 v)"), "{out}");
         assert!(out.contains("vec2(0.0, 0.0))*vec2(1.0, 1.0)"), "{out}");
         assert!(out.contains("texture2D(iChannel0, _we_transform_uv(vUv))"), "{out}");
+    }
+
+    #[test]
+    fn transformed_texcoord_written_by_the_fragment_is_a_local() {
+        let frag = "varying vec2 v_TexCoord;\nvoid main() {\n v_TexCoord.y = 1.0 - v_TexCoord.y;\n gl_FragColor = texture2D(iChannel0, v_TexCoord);\n}";
+        let vertex = r#"// [COMBO] {"material":"Mode","combo":"MODE","type":"options","default":0}
+uniform vec2 g_Offset; // {"material":"Offset","default":"0 0"}
+uniform vec2 g_Scale; // {"material":"Scale","default":"1 1"}
+uniform float g_Direction; // {"material":"Angle","default":0}
+varying vec2 v_TexCoord;
+vec2 applyFx(vec2 v) { return v; }
+void main() { v_TexCoord = applyFx(v_TexCoord); }"#;
+        let ctx = WeGlslContext { vertex_src: Some(vertex.to_string()), ..Default::default() };
+        let (out, _, _) = convert_we_glsl_ctx(frag, &ctx);
+        assert!(out.contains("vec2 _we_tc = _we_transform_uv(vUv);"), "{out}");
+        assert!(!out.contains("_we_transform_uv(vUv).y ="), "{out}");
     }
 
     #[test]

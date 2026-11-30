@@ -368,9 +368,21 @@ pub fn convert_particle_object(
 
     // Sprite sheet grid dimensions: use alpha-channel gap detection on the extracted PNG.
     // WE sprite sheets can be 1D horizontal strips or 2D grids (cols × rows).
+    // An animated texture's own frame table (TEXS) wins over gap detection:
+    // 3140318938's jellyfish sheet (18 frames on 4038x1869) has no alpha gaps,
+    // so every particle drew the whole sheet.
+    let (sprite, sheet_grid) = match sprite {
+        Some((name, grid)) => (Some(name), grid),
+        None => (None, None),
+    };
     let (sprite_cols, sprite_rows) = if let Some(ref sprite_name) = sprite {
         let sprite_path = dest.join(sprite_name);
-        count_sprite_grid(&sprite_path)
+        match sheet_grid
+            .and_then(|g| super::scene::crop_to_sprite_grid(&sprite_path, &g, warnings))
+        {
+            Some(sheet) => (sheet.cols, sheet.rows),
+            None => count_sprite_grid(&sprite_path),
+        }
     } else {
         (1, 1)
     };
@@ -755,7 +767,7 @@ fn extract_sprite(
     layer_id: &str,
     particle_json: &serde_json::Value,
     warnings: &mut Vec<String>,
-) -> Option<String> {
+) -> Option<(String, Option<crate::wallpaper::tex::SpriteGrid>)> {
     // WE particle JSON has a "material" field pointing to a material JSON file.
     // That material JSON has passes[0].textures[0] = the actual sprite texture path
     // (relative to the WE assets "materials/" directory, e.g. "particle/nature/rosepetals").
@@ -826,7 +838,7 @@ fn extract_sprite(
         if let Ok(Some(out)) =
             crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
         {
-            return out.file_name().map(|n| n.to_string_lossy().into_owned());
+            return out.file_name().map(|n| (n.to_string_lossy().into_owned(), crate::wallpaper::tex::parse_sprite_grid(&bytes)));
         }
     }
 
@@ -838,7 +850,7 @@ fn extract_sprite(
             if let Ok(Some(out)) =
                 crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
             {
-                return out.file_name().map(|n| n.to_string_lossy().into_owned());
+                return out.file_name().map(|n| (n.to_string_lossy().into_owned(), crate::wallpaper::tex::parse_sprite_grid(&bytes)));
             }
         }
     }
@@ -854,7 +866,7 @@ fn extract_sprite(
                 if let Ok(Some(out)) =
                     crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
                 {
-                    return out.file_name().map(|n| n.to_string_lossy().into_owned());
+                    return out.file_name().map(|n| (n.to_string_lossy().into_owned(), crate::wallpaper::tex::parse_sprite_grid(&bytes)));
                 }
             }
         }
@@ -870,7 +882,7 @@ fn extract_sprite(
                 if let Ok(Some(out)) =
                     crate::wallpaper::tex::extract_color_tex(&bytes, dest, &basename2, warnings)
                 {
-                    return out.file_name().map(|n| n.to_string_lossy().into_owned());
+                    return out.file_name().map(|n| (n.to_string_lossy().into_owned(), crate::wallpaper::tex::parse_sprite_grid(&bytes)));
                 }
             }
         }
@@ -887,13 +899,13 @@ fn extract_sprite(
         let out_path = dest.join(&out_name);
         if let Ok(Some(bytes)) = pkg.read_file(&sprite_path) {
             if std::fs::write(&out_path, &bytes).is_ok() {
-                return Some(out_name);
+                return Some((out_name, None));
             }
         }
         let fs_path = we_dir.join(&sprite_path);
         if fs_path.exists() {
             if std::fs::copy(&fs_path, &out_path).is_ok() {
-                return Some(out_name);
+                return Some((out_name, None));
             }
         }
     }

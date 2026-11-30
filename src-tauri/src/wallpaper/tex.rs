@@ -638,14 +638,17 @@ pub fn parse_sprite_grid(data: &[u8]) -> Option<SpriteGrid> {
     }
     let uniform = frames.iter().enumerate().all(|(k, f)| {
         let (cx, cy) = ((k as u32 % cols) as f32 * w, (k as u32 / cols) as f32 * h);
-        f.0 == 0 && (f.1 - t0).abs() < 1e-4 && f.2 == cx && f.3 == cy
+        // Frame times may wobble by a few ms (3140318938's jellyfish sheet:
+        // 0.11 s, then 0.10 s); the geometry must be exact.
+        f.0 == 0 && (f.1 - t0).abs() < 0.02 && f.2 == cx && f.3 == cy
             && f.4 == w && f.7 == h && f.5 == 0.0 && f.6 == 0.0
     });
     if !uniform {
         return None;
     }
     let rows = (n as u32).div_ceil(cols);
-    Some(SpriteGrid { cols, rows, frames: n as u32, fps: (1000.0 / t0 as f64).round() / 1000.0, cell_w: w as u32, cell_h: h as u32 })
+    let mean_t = frames.iter().map(|f| f.1 as f64).sum::<f64>() / n as f64;
+    Some(SpriteGrid { cols, rows, frames: n as u32, fps: (1000.0 / mean_t).round() / 1000.0, cell_w: w as u32, cell_h: h as u32 })
 }
 
 /// Parse a `.tex` blob's sampler flags: `(clamp_uvs, nearest)`. Returns None for
@@ -725,9 +728,10 @@ pub(crate) mod tests {
             let mut t = b"TEXS0003\0".to_vec();
             t.extend_from_slice(&(cells.len() as u32).to_le_bytes());
             t.extend_from_slice(&[0u8; 8]);
-            for &(x, y) in cells {
+            for (k, &(x, y)) in cells.iter().enumerate() {
                 t.extend_from_slice(&0u32.to_le_bytes());
-                for v in [0.1f32, x, y, 1.0, 0.0, 0.0, 1.0] {
+                let time = if k == 0 { 0.11f32 } else { 0.1 }; // a few ms of wobble
+                for v in [time, x, y, 1.0, 0.0, 0.0, 1.0] {
                     t.extend_from_slice(&v.to_le_bytes());
                 }
             }
@@ -737,7 +741,7 @@ pub(crate) mod tests {
         good.extend(table(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0)]));
         let g = parse_sprite_grid(&good).unwrap();
         assert_eq!((g.cols, g.rows, g.frames, g.cell_w, g.cell_h), (3, 2, 5, 1, 1));
-        assert!((g.fps - 10.0).abs() < 1e-3);
+        assert!((g.fps - 9.804).abs() < 1e-3, "{}", g.fps); // mean frame time 0.102 s
         let mut odd = data.clone();
         odd.extend(table(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]));
         assert!(parse_sprite_grid(&odd).is_none());
