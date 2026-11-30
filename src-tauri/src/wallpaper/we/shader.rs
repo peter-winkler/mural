@@ -382,6 +382,7 @@ pub fn convert_we_glsl_ctx(
 
     let body = demote_uniform_global_consts(&body);
     let body = brace_array_initializers_to_constructors(&body);
+    let body = return_from_empty_functions(&body);
     let mut result = format!(
         "{}\n{}{}{}",
         WE_COMPAT_PREAMBLE, combo_defs, inject_header, body
@@ -743,6 +744,10 @@ out vec4 fragColor;
 #define iChannel5 iChannel3
 #define iChannel6 iChannel3
 #define iChannel7 iChannel3
+#define g_Texture4Resolution g_Texture3Resolution
+#define g_Texture5Resolution g_Texture3Resolution
+#define g_Texture6Resolution g_Texture3Resolution
+#define g_Texture7Resolution g_Texture3Resolution
 // GLSL ES 3.00 reserved words used as variable names in some WE shaders
 #define sample _we_sample
 #define input _we_input
@@ -2702,6 +2707,21 @@ impl VisitorMut for IntFloatFixer {
     }
 }
 
+/// A value-returning function whose every `#if` branch was compiled out is
+/// empty; fxc accepts that, GLSL does not (3019043758's `ShadowMask` with
+/// SHADOWMASK 0, never called). Return zero.
+fn return_from_empty_functions(src: &str) -> String {
+    let re = Regex::new(
+        r"(?m)^(\s*(float|int|vec[234]|ivec[234]|mat[234])\s+\w+\s*\([^)]*\)\s*\{)\s*\}",
+    )
+    .unwrap();
+    re.replace_all(src, |c: &regex::Captures| {
+        let zero = if c[2].starts_with('i') { format!("{}(0)", &c[2]) } else { format!("{}(0.0)", &c[2]) };
+        format!("{} return {zero}; }}", &c[1])
+    })
+    .into_owned()
+}
+
 /// HLSL/GLSL 4.2 `T a[N] = { x, y };` is not GLSL ES; spell it `T[N](x, y)`
 /// (2862539849 bokeh_blur's `const vec2 kernel[kernelSampleCount] = {..};`).
 fn brace_array_initializers_to_constructors(src: &str) -> String {
@@ -3262,7 +3282,8 @@ mod tests {
         let (out, _, _) = convert_we_glsl(src);
         assert!(out.contains("iChannel0"), "iChannel0 not found: {}", out);
         assert!(out.contains("iChannel1"), "iChannel1 not found: {}", out);
-        assert!(!out.contains("g_Texture"), "g_Texture not removed: {}", out);
+        // (The preamble aliases g_Texture4-7Resolution; samplers must be gone.)
+        assert!(!out.contains("(g_Texture0") && !out.contains("(g_Texture1"), "g_Texture not removed: {}", out);
     }
 
     #[test]
@@ -4184,6 +4205,14 @@ fn untyped_vec4_in_unit_range_is_not_a_colour() {
     let (out, props, _) = convert_we_glsl(src);
     assert!(!props.values().any(|p| matches!(p, PropertyDef::Color { .. })), "{props:?}");
     assert!(out.contains("vec4 g_PerspectiveVars"), "{out}");
+}
+
+#[test]
+fn empty_value_function_returns_zero() {
+    let out = return_from_empty_functions("vec3 ShadowMask(vec2 uv) {\n\n}\nvoid main() {\n}\nint k() {}");
+    assert!(out.contains("vec3 ShadowMask(vec2 uv) { return vec3(0.0); }"), "{out}");
+    assert!(out.contains("int k() { return int(0); }"), "{out}");
+    assert!(out.contains("void main() {\n}"), "{out}");
 }
 
 #[test]
