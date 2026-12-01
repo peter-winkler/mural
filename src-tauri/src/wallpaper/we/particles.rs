@@ -10,6 +10,9 @@ use crate::wallpaper::manifest::{
 };
 use crate::wallpaper::pkg::PkgArchive;
 
+/// The drawn quad width per unit of authored particle size.
+pub(super) const WE_PARTICLE_SIZE_FACTOR: f64 = 0.5;
+
 /// Convert a WE particle object to a Mural Particle layer.
 ///
 /// Parses the WE particle JSON and generates a `ParticleConfig` plus a
@@ -168,9 +171,12 @@ pub fn convert_particle_object(
                 .unwrap_or(10.0);
             (s * 1080.0 / canvas_h, None)
         });
-    // Apply instance size multiplier, then derive sizeEnd.
-    let size_start = size_start * inst_size;
-    let size_min_opt = size_min_opt.map(|s| s * inst_size);
+    // Apply instance size multiplier, then derive sizeEnd. WE's particle
+    // vertex data carries half the authored size (the quad spans `size / 2`,
+    // as CaptSilver/wallpaper-scene-renderer feeds genericparticle.vert); the
+    // full size drew Ender Jellyfish 3140318938's sprites 2x too wide.
+    let size_start = size_start * inst_size * WE_PARTICLE_SIZE_FACTOR;
+    let size_min_opt = size_min_opt.map(|s| s * inst_size * WE_PARTICLE_SIZE_FACTOR);
     // sizeEnd = sizeStart so particles keep their birth size (WE default behaviour).
     let size_end = size_start;
 
@@ -1489,7 +1495,9 @@ mod tests {
         assert!(layer.particle_config.is_some());
         let cfg = layer.particle_config.unwrap();
         assert_eq!(cfg.sprite_scale, Some([-2.0, 1.0]));
-        assert_eq!(cfg.size, [10.0, 10.0]); // scale each sprite axis, not the base size
+        // Scale each sprite axis, not the base size; WE draws half the
+        // authored size.
+        assert_eq!(cfg.size, [10.0 * WE_PARTICLE_SIZE_FACTOR, 10.0 * WE_PARTICLE_SIZE_FACTOR]);
         assert_eq!(cfg.count, 30);
         assert!((cfg.lifetime[0] - 3.0).abs() < 1e-6);
         assert!((cfg.lifetime[1] - 6.0).abs() < 1e-6);
