@@ -1288,11 +1288,15 @@ static WE_KNOWN_GLOBALS: &[(&str, &str, &str, &[f64])] = &[
     ("g_TimeScale", "timescale", "float", &[1.0]),
     ("g_Center", "center", "vec2", &[0.5, 0.5]),
     ("g_SpinCenter", "spincenter", "vec2", &[0.5, 0.5]),
+    // WE's camera-parallax position, 0..1 per axis: centred with no pointer,
+    // as the harness assumes. depthparallax maps it through `* 2 - 1`, so the
+    // old (0, 0) was the corner, pushing Breaking the Clouds 3415190399's
+    // strong front layer (center 1, scale y 2) a fifth of the frame down.
     (
         "g_ParallaxPosition",
         "parallaxposition",
         "vec2",
-        &[0.0, 0.0],
+        &[0.5, 0.5],
     ),
     ("g_Offset", "offset", "vec2", &[0.0, 0.0]),
     ("g_Point0", "point0", "vec2", &[0.25, 0.25]),
@@ -4249,6 +4253,13 @@ fn preprocessor_ignores_directives_in_block_comments() {
     assert!(out.contains("void main() {}"), "{out}");
     assert!(out.contains("// {\"material\":\"a/*b\"}"), "{out}");
     assert!(!out.contains("5.0"), "{out}");
+}
+
+#[test]
+fn parallax_position_starts_centred() {
+    let src = "uniform vec2 g_ParallaxPosition;\nvoid main() { vec2 p = g_ParallaxPosition * 2.0 - 1.0; gl_FragColor = vec4(p, 0.0, 1.0); }\n";
+    let (out, _, _) = convert_we_glsl(src);
+    assert!(out.contains("vec2 g_ParallaxPosition = vec2(0.5, 0.5);"), "{out}");
 }
 
 #[test]
