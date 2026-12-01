@@ -1457,6 +1457,28 @@ fn glsl_fmt_f64(v: f64) -> String {
     }
 }
 
+/// WE renders a solid layer's effects into a target the size of the layer
+/// (its `size`), so `g_Texture0Resolution` is that size and an inlined MVP quad
+/// spans it in pixels, cover-cropped to the screen. Mural's target is the
+/// canvas. A solid layer has nothing to sample, so the shader can see the
+/// layer size as a constant, while the quad keeps the real canvas uniform to
+/// find the visible part. GraspOfTheAbyss (3141421197) ray-marches a 128x128
+/// solid layer from `2 * v_Position / g_Texture0Resolution.y`.
+pub fn solid_layer_resolution(src: &str, size: [f64; 2]) -> String {
+    let (w, h) = (size[0].max(1.0), size[1].max(1.0));
+    const QUAD: &str = "vec3((vUv * 2.0 - 1.0) * g_Texture0Resolution.xy * 0.5, 0.0)";
+    const MVP: &str = "mat4(2.0 / g_Texture0Resolution.x, 0.0, 0.0, 0.0, 0.0, 2.0 / g_Texture0Resolution.y,";
+    let s = src.replace(QUAD, "\u{1}QUAD").replace(MVP, "\u{1}MVP");
+    let s = Regex::new(r"\bg_Texture0Resolution\b")
+        .unwrap()
+        .replace_all(&s, format!("vec2({w:?}, {h:?})").as_str())
+        .into_owned();
+    let r = "g_Texture0Resolution";
+    let vis = format!("vec2(min({w:?}, {h:?} * {r}.x / {r}.y), min({h:?}, {w:?} * {r}.y / {r}.x))");
+    s.replace("\u{1}QUAD", &format!("vec3((vUv * 2.0 - 1.0) * {vis} * 0.5, 0.0)"))
+        .replace("\u{1}MVP", &format!("mat4(2.0 / {vis}.x, 0.0, 0.0, 0.0, 0.0, 2.0 / {vis}.y,"))
+}
+
 // ── Vertex-shader inlining ──────────────────────────────────────────────────────
 
 /// Merge an effect's vertex shader into its (already preprocessed) fragment
@@ -3951,6 +3973,19 @@ void main() {
         let clip = "attribute vec3 a_Position;\nvarying vec2 v_Position;\nvoid main() { gl_Position = vec4(a_Position, 1.0); v_Position.xy = a_Position.xy; }\n";
         let (out, _) = inline_vertex_varyings(frag, clip, &HashMap::new()).expect("inlined");
         assert!(out.contains("vec3 a_Position = vec3(vUv * 2.0 - 1.0, 0.0);"), "{out}");
+    }
+
+    #[test]
+    fn solid_layer_effect_sees_its_own_size() {
+        let frag = "varying vec2 v_Position;\nvoid main() { vec2 uv = 2.0 * v_Position / g_Texture0Resolution.y; gl_FragColor = vec4(uv, 0.0, 1.0); }\n";
+        let vertex = "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvarying vec2 v_Position;\nvoid main() { gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix); v_Position.xy = a_Position.xy; }\n";
+        let (inlined, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+        let out = solid_layer_resolution(&inlined, [128.0, 128.0]);
+        let vis = "vec2(min(128.0, 128.0 * g_Texture0Resolution.x / g_Texture0Resolution.y), min(128.0, 128.0 * g_Texture0Resolution.y / g_Texture0Resolution.x))";
+        assert!(out.contains(&format!("vec3 a_Position = vec3((vUv * 2.0 - 1.0) * {vis} * 0.5, 0.0);")), "{out}");
+        assert!(out.contains(&format!("mat4(2.0 / {vis}.x")), "{out}");
+        assert!(out.contains("2.0 * _we_v_Position / vec2(128.0, 128.0).y"), "{out}");
+        assert!(!out.replace(vis, "").contains("g_Texture0Resolution"), "{out}");
     }
 
     #[test]

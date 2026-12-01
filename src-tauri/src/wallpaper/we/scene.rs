@@ -620,6 +620,11 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 &prev_layer_id,
                                 obj_id,
                                 None, // object blend mode on the image layer
+                                // A solid layer's effects run at its own size in WE.
+                                obj.image
+                                    .as_deref()
+                                    .filter(|i| *i == "models/util/solidlayer.json")
+                                    .and_then(|_| super::transform::parse_we_size(&obj.size)),
                                 &mut warnings,
                             );
 

@@ -30,6 +30,7 @@ pub fn extract_effect_pipeline(
     prev_layer_id: &str,
     self_object_id: u64,
     object_blend_mode: Option<u32>,
+    solid_layer_size: Option<[f64; 2]>,
     warnings: &mut Vec<String>,
 ) -> Vec<ShaderPass> {
     let display_name = effect
@@ -150,6 +151,10 @@ pub fn extract_effect_pipeline(
         };
 
         let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
+        let converted = match solid_layer_size {
+            Some(size) => super::shader::solid_layer_resolution(&converted, size),
+            None => converted,
+        };
         let mut property_scripts =
             super::shader::scripted_material_uniforms(&shader_src, &glsl_ctx);
         property_scripts.retain(|k, _| extracted_props.contains_key(k));
@@ -427,6 +432,7 @@ mod tests {
             "obj1-bloom",
             "obj1",
             1,
+            None,
             None,
             &mut warnings,
         );
