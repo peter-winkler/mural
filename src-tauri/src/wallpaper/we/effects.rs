@@ -309,15 +309,6 @@ pub fn extract_effect_pipeline(
     passes
 }
 
-/// Resolve an effect texture that names `_rt_imageLayerComposite_<object_id>_a`.
-///
-/// A reference to the object's OWN composite from within its own effect chain
-/// reads the composite *as built so far* (image + prior effects), which is this
-/// effect's input. Resolving it to the object's terminal layer would form a
-/// feedback cycle and leave that terminal layer consumed and never drawn (the
-/// silent blanks in 2062877434 and 3357402729). A cross-object reference keeps
-/// a marker that scene conversion rewrites to the referenced object's final
-/// effect layer once all objects exist.
 /// A pass input naming the previous pass's output (the harness's scratch
 /// buffer), for passes that move it out of slot 0.
 pub(super) const PREVIOUS_PASS_INPUT: &str = "__prev_pass";
@@ -347,6 +338,15 @@ fn first_pass_reads_previous(bind: &[super::types::WeEffectBind]) -> bool {
     !bind.iter().any(|b| b.index == 0 && b.name != "previous")
 }
 
+/// Resolve an effect texture that names `_rt_imageLayerComposite_<object_id>_a`.
+///
+/// A reference to the object's OWN composite from within its own effect chain
+/// reads the composite *as built so far* (image + prior effects), which is this
+/// effect's input. Resolving it to the object's terminal layer would form a
+/// feedback cycle and leave that terminal layer consumed and never drawn (the
+/// silent blanks in 2062877434 and 3357402729). A cross-object reference keeps
+/// a marker that scene conversion rewrites to the referenced object's final
+/// effect layer once all objects exist.
 fn resolve_composite_input(object_id: u64, self_object_id: u64, prev_layer_id: &str) -> String {
     if object_id == self_object_id {
         prev_layer_id.to_string()

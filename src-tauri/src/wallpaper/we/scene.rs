@@ -208,6 +208,15 @@ fn hide_children_of_hidden(mut objects: Vec<WeObject>) -> Vec<WeObject> {
     objects
 }
 
+/// A compose/full-composition layer is a layer when its effects draw the
+/// scene beneath it, or when another object samples its composite: Ender
+/// Jellyfish 3140318938 tints and adds hidden, effect-less composition layers
+/// 1857 and 2330 into its background. Dropping them left those blend inputs
+/// unbound (Mural's scene ~2x too bright).
+fn backdrop_is_needed(has_effects: bool, composite_referenced: bool) -> bool {
+    has_effects || composite_referenced
+}
+
 fn is_backdrop_model(path: &str) -> bool {
     matches!(
         path,
@@ -437,7 +446,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             Ok(Some((LayerType::Color, None, Some(hex), None)))
                         }
                         p if is_backdrop_model(p) => {
-                            if has_effects {
+                            if backdrop_is_needed(has_effects, composite_referenced.contains(&obj_id)) {
                                 Ok(Some((LayerType::Backdrop, None, None, None)))
                             } else {
                                 Ok(None)
@@ -1776,6 +1785,13 @@ mod tests {
             image_color_tint(&serde_json::json!("1 0.4549 0.4549")),
             Some("#ff7474".to_string())
         );
+    }
+
+    #[test]
+    fn effectless_composition_layer_is_kept_only_when_sampled() {
+        assert!(backdrop_is_needed(false, true));
+        assert!(backdrop_is_needed(true, false));
+        assert!(!backdrop_is_needed(false, false));
     }
 
     #[test]
