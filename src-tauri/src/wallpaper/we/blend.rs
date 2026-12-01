@@ -8,28 +8,32 @@ use crate::wallpaper::manifest::BlendMode;
 
 /// Convert a WE scene object `colorBlendMode` value to a Mural `BlendMode`.
 ///
-/// WE values differ from the shader BLENDMODE combo values.
+/// WE numbers these like the shader `BLENDMODE` combo in `common_blending.h`
+/// (1 = Darken … 7 = Screen, 9 = Add, 31 = Add-by-opacity); CaptSilver's
+/// wallpaper-scene-renderer feeds the value straight into that combo. Modes
+/// Mural cannot draw fall back to Normal.
 pub fn object_blend_mode_to_mural(we_mode: u32) -> BlendMode {
     match we_mode {
-        0 => BlendMode::Normal,
-        1 => BlendMode::Add,
+        1 | 5 => BlendMode::Darken,
         2 => BlendMode::Multiply,
-        3 => BlendMode::Screen,
-        4 => BlendMode::Overlay,
-        6 => BlendMode::Lighten,
-        7 => BlendMode::ColorDodge,
-        8 => BlendMode::ColorBurn,
-        9 => BlendMode::HardLight,
-        11 => BlendMode::Difference,
-        12 => BlendMode::Exclusion,
-        13 => BlendMode::Hue,
-        16 => BlendMode::Luminosity,
-        22 => BlendMode::ColorBurn, // LinearBurn ≈ ColorBurn
-        23 => BlendMode::Add,       // LinearDodge = Add
-        25 => BlendMode::Subtract,
-        30 => BlendMode::Normal, // PassThrough
-        31 => BlendMode::Normal, // Translucent
-        32 => BlendMode::Normal, // FullTranslucent
+        3 => BlendMode::ColorBurn,
+        4 | 20 => BlendMode::Subtract,
+        6 | 10 => BlendMode::Lighten,
+        7 => BlendMode::Screen,
+        8 => BlendMode::ColorDodge,
+        9 | 31 => BlendMode::Add,
+        11 => BlendMode::Overlay,
+        12 => BlendMode::SoftLight,
+        13 => BlendMode::HardLight,
+        14 => BlendMode::VividLight,
+        15 => BlendMode::LinearLight,
+        16 => BlendMode::PinLight,
+        18 => BlendMode::Difference,
+        19 => BlendMode::Exclusion,
+        26 => BlendMode::Hue,
+        27 => BlendMode::Saturation,
+        28 => BlendMode::Color,
+        29 => BlendMode::Luminosity,
         _ => BlendMode::Normal,
     }
 }
@@ -41,12 +45,10 @@ mod tests {
     #[test]
     fn test_blend_mode_mapping() {
         assert_eq!(object_blend_mode_to_mural(0), BlendMode::Normal);
-        assert_eq!(object_blend_mode_to_mural(1), BlendMode::Add);
         assert_eq!(object_blend_mode_to_mural(2), BlendMode::Multiply);
-        assert_eq!(object_blend_mode_to_mural(3), BlendMode::Screen);
-        assert_eq!(object_blend_mode_to_mural(4), BlendMode::Overlay);
-        assert_eq!(object_blend_mode_to_mural(7), BlendMode::ColorDodge);
-        assert_eq!(object_blend_mode_to_mural(25), BlendMode::Subtract);
+        assert_eq!(object_blend_mode_to_mural(7), BlendMode::Screen);
+        assert_eq!(object_blend_mode_to_mural(9), BlendMode::Add);
+        assert_eq!(object_blend_mode_to_mural(11), BlendMode::Overlay);
         assert_eq!(object_blend_mode_to_mural(99), BlendMode::Normal); // unknown → Normal
     }
 }

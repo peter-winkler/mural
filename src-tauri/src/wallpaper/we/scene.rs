@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
+use super::blend::object_blend_mode_to_mural;
 use super::helpers::{
     check_prop_visibility, copy_preview, create_conversion_dir, read_bytes_from_pkg_or_fs,
     read_text_from_pkg_or_fs, sanitize_layer_id, we_color_to_hex, we_visible, write_manifest,
@@ -516,7 +517,11 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 src: src_name,
                                 visible: we_visible(&obj.visible),
                                 opacity: obj.alpha.value.unwrap_or(1.0),
-                                blend_mode: BlendMode::Normal,
+                                blend_mode: obj
+                                    .color_blend_mode
+                                    .as_f64()
+                                    .map(|m| object_blend_mode_to_mural(m as u32))
+                                    .unwrap_or_default(),
                                 properties: HashMap::new(),
                                 loop_video: true,
                                 fit,
@@ -686,6 +691,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                         // input to its effects; the last effect is what is drawn.
                         layers[last].opacity = std::mem::replace(&mut layers[img].opacity, 1.0);
                         layers[last].opacity_animation = layers[img].opacity_animation.take();
+                        // colorBlendMode composites the finished layer too.
+                        if layers[img].blend_mode != BlendMode::Normal {
+                            layers[last].blend_mode = std::mem::take(&mut layers[img].blend_mode);
+                        }
                     }
                 }
             }
@@ -1813,6 +1822,7 @@ mod tests {
             visible: serde_json::Value::Bool(true),
             alpha: Default::default(),
             color: serde_json::Value::Null,
+            color_blend_mode: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -1945,6 +1955,7 @@ mod tests {
             visible: serde_json::Value::Bool(true),
             alpha: crate::wallpaper::we::types::WeScalar::fixed(0.9),
             color: serde_json::Value::Null,
+            color_blend_mode: serde_json::Value::Null,
             origin: serde_json::json!("960.0 540.0 0.0"),
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -2101,6 +2112,7 @@ mod tests {
             visible: serde_json::Value::Null,
             alpha: Default::default(),
             color: serde_json::Value::Null,
+            color_blend_mode: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -2127,6 +2139,7 @@ mod tests {
             visible: serde_json::Value::Null,
             alpha: Default::default(),
             color: serde_json::Value::Null,
+            color_blend_mode: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,
@@ -2153,6 +2166,7 @@ mod tests {
             visible: serde_json::Value::Null,
             alpha: Default::default(),
             color: serde_json::Value::Null,
+            color_blend_mode: serde_json::Value::Null,
             origin: serde_json::Value::Null,
             scale: serde_json::Value::Null,
             angles: serde_json::Value::Null,

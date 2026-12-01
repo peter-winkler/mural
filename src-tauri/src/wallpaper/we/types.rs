@@ -206,6 +206,10 @@ pub struct WeObject {
     /// Object colour, "r g b" in 0–1 (solid layers fill with it).
     #[serde(default)]
     pub color: serde_json::Value,
+    /// How the finished layer composites onto the scene, in the shader
+    /// `BLENDMODE` numbering (7 = Screen, 9 = Add); 0 or absent is normal.
+    #[serde(default, rename = "colorBlendMode")]
+    pub color_blend_mode: serde_json::Value,
     // WE stores these as space-separated strings: "x y z"
     // They may also be absent (separators, sound-only objects, etc.)
     #[serde(default)]
