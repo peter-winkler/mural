@@ -92,6 +92,8 @@ pub fn convert_we_glsl_ctx(
         combos.insert(k.clone(), *v);
     }
 
+    invert_lut_flip_y(&mut combos);
+
     // 2. Evaluate `#if/#ifdef/#ifndef/#elif/#else/#endif` using those defaults
     let src = evaluate_preprocessor(src, &combos);
     // WE's built-in effects/transform applies its authored transform to the UV
@@ -2247,6 +2249,16 @@ fn replace_word(s: &str, from: &str, to: &str) -> String {
 
 // ── COMBO directive parser ────────────────────────────────────────────────────
 
+/// Mural uploads textures bottom row first (v = 0 at the image bottom), WE top
+/// row first. A shader that addresses a LUT by absolute texture position
+/// (Breaking the Clouds 3415190399's lut_loader) reads the mirrored row unless
+/// its `LUT_FLIP_Y` option, which mirrors that position, is inverted.
+fn invert_lut_flip_y(combos: &mut HashMap<String, i64>) {
+    if let Some(v) = combos.get_mut("LUT_FLIP_Y") {
+        *v = i64::from(*v == 0);
+    }
+}
+
 pub(super) fn parse_combo_defaults(src: &str) -> HashMap<String, i64> {
     let re =
         Regex::new(r#"// \[COMBO\] \{[^}]*"combo"\s*:\s*"([^"]+)"[^}]*"default"\s*:\s*(-?\d+)"#)
@@ -3471,6 +3483,15 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
         } else {
             panic!("Expected Toggle property, got {:?}", props.get("g_Enable"));
         }
+    }
+
+    #[test]
+    fn lut_flip_y_is_inverted_for_bottom_up_textures() {
+        let mut c = HashMap::from([("LUT_FLIP_Y".to_string(), 0)]);
+        invert_lut_flip_y(&mut c);
+        assert_eq!(c["LUT_FLIP_Y"], 1);
+        invert_lut_flip_y(&mut c);
+        assert_eq!(c["LUT_FLIP_Y"], 0);
     }
 
     #[test]
