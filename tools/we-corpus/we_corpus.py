@@ -412,7 +412,21 @@ def cmd_convert(a) -> None:
 def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float,
               burst: int = 0) -> dict:
     """Show a converted wallpaper the way Mural does (mural-runtime for
-    scene/web/shader, mpv for video) and grab the screen after a settle time."""
+    scene/web/shader, mpv for video) and grab the screen after a settle time.
+
+    A runtime that is still alive at the capture but never mapped any memory
+    or printed a line never started (a 185 MB debug binary paging in from a
+    busy disk); its frames are black and say nothing about the wallpaper, so
+    that attempt is repeated once."""
+    r = _run_mural_once(d, conv, out, env, runtime, timeout, burst)
+    if r.get("not_started"):
+        r = _run_mural_once(d, conv, out, env, runtime, timeout, burst)
+        r["retried"] = True
+    return r
+
+
+def _run_mural_once(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float,
+                    burst: int) -> dict:
     png = out / f"{d['id']}-mural.png"
     log = out / f"{d['id']}-mural.log"
     png.unlink(missing_ok=True)
@@ -456,7 +470,9 @@ def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: 
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
     time.sleep(1)  # let the layer surface go before the next item
+    not_started = exit_code is None and peak == 0 and log.stat().st_size == 0
     return {"png": png.name if png.exists() else None, "exit": exit_code,
+            "not_started": not_started,
             "renderer": "mpv" if conv["type"] == "video" else "mural-runtime",
             "compile_errors": shader_errors(log),
             "peak_rss_mb": peak // 1024, "warnings": conv.get("warnings", [])}
