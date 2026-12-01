@@ -84,9 +84,20 @@ pub fn we_transform_to_mural(
     // (a standard rotation matrix in y-up clip space).
     LayerTransform {
         origin: [nx, ny],
-        scale: [sx.max(0.0001), sy.max(0.0001)],
+        scale: [keep_nonzero(sx), keep_nonzero(sy)],
         rotation: rz.to_degrees(),
         anchor: [0.5, 0.5],
+    }
+}
+
+/// A scale factor kept away from zero but with its sign: WE mirrors a layer
+/// with a negative scale (3415190399's fog at "-4 3"), which the harness's
+/// transform matrix draws as a flip. Clamping to positive collapsed it.
+fn keep_nonzero(s: f64) -> f64 {
+    if s.abs() < 0.0001 {
+        0.0001_f64.copysign(s)
+    } else {
+        s
     }
 }
 
@@ -129,8 +140,8 @@ pub fn we_sized_transform(
     let [w, h] = parse_we_size(size)?;
     let mut t = we_transform_to_mural(origin, scale, angles, canvas_w, canvas_h);
     t.scale = [
-        (t.scale[0] * w / canvas_w).max(0.0001),
-        (t.scale[1] * h / canvas_h).max(0.0001),
+        keep_nonzero(t.scale[0] * w / canvas_w),
+        keep_nonzero(t.scale[1] * h / canvas_h),
     ];
     Some(t)
 }
@@ -225,6 +236,26 @@ mod tests {
             Some([2.0, 2.0])
         );
         assert_eq!(parse_we_vec2(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn negative_scale_mirrors_instead_of_collapsing() {
+        let t = we_transform_to_mural(
+            &serde_json::json!("960 540 0"),
+            &serde_json::json!("-4 3 1"),
+            &serde_json::Value::Null,
+            1920.0,
+            1080.0,
+        );
+        assert_eq!(t.scale, [-4.0, 3.0]);
+        let t = we_transform_to_mural(
+            &serde_json::json!("960 540 0"),
+            &serde_json::json!("0 -0.00001 1"),
+            &serde_json::Value::Null,
+            1920.0,
+            1080.0,
+        );
+        assert_eq!(t.scale, [0.0001, -0.0001]);
     }
 
     #[test]
