@@ -300,8 +300,14 @@ pub fn extract_effect_pipeline(
             BlendMode::Normal
         };
 
+        // A later pass that reads one of the effect's downscaled buffers sees
+        // that buffer's size in WE (blur's gaussian runs on a quarter-size
+        // copy, so its taps are four layer pixels apart; Astroneon 2866924725).
+        let input_scales = downscaled_inputs(pass_idx, &effect_pass.bind, &effect_json.fbos);
+
         passes.push(ShaderPass {
             src: glsl_filename,
+            input_scales,
             blend_mode: blend,
             inputs,
             input_configs,
@@ -312,6 +318,25 @@ pub fn extract_effect_pipeline(
     }
 
     passes
+}
+
+/// Slots of a later pass bound to one of the effect's downscaled buffers, with
+/// the buffer's divisor. Pass 0 reads the chain input, never a buffer of its own
+/// size.
+fn downscaled_inputs(
+    pass_idx: usize,
+    bind: &[super::types::WeEffectBind],
+    fbos: &[super::types::WeEffectFbo],
+) -> HashMap<u8, f64> {
+    if pass_idx == 0 {
+        return HashMap::new();
+    }
+    bind.iter()
+        .filter_map(|b| {
+            let fbo = fbos.iter().find(|f| f.name == b.name)?;
+            Some((b.index, fbo.scale.filter(|s| *s > 1.0)?))
+        })
+        .collect()
 }
 
 /// A pass input naming the previous pass's output (the harness's scratch
@@ -394,6 +419,25 @@ mod tests {
         assert_eq!(resolve_composite_input(7, 13, "obj-13"), marker);
         assert_ne!(marker, "obj-13");
     }
+    #[test]
+    fn blur_passes_read_quarter_size_buffers() {
+        // The shape of WE's effects/blur/effect.json.
+        let e: crate::wallpaper::we::types::WeEffectFile = serde_json::from_str(
+            r#"{"fbos": [{"name": "_rt_Q1", "scale": 4, "format": "rgba_backbuffer"},
+                         {"name": "_rt_Q2", "scale": 4}, {"name": "_rt_Full"}],
+                "passes": [
+                  {"material": "d", "target": "_rt_Q1", "bind": [{"name": "previous", "index": 0}]},
+                  {"material": "x", "target": "_rt_Q2", "bind": [{"name": "_rt_Q1", "index": 0}]},
+                  {"material": "c", "bind": [{"name": "_rt_Q2", "index": 0}, {"name": "previous", "index": 2}, {"name": "_rt_Full", "index": 1}]}
+                ]}"#,
+        )
+        .unwrap();
+        let at = |i: usize| downscaled_inputs(i, &e.passes[i].bind, &e.fbos);
+        assert!(at(0).is_empty());
+        assert_eq!(at(1), HashMap::from([(0u8, 4.0)]));
+        assert_eq!(at(2), HashMap::from([(0u8, 4.0)]));
+    }
+
     use crate::wallpaper::pkg::PkgArchive;
 
     fn make_empty_pkg(path: &std::path::Path) -> PkgArchive {

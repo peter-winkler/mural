@@ -2106,7 +2106,8 @@
           ? perLayerFbos[_in0].tex : srcFbo.tex;
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, _t0);
-        if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], W, H);
+        var _isc0 = (pass.input_scales && (pass.input_scales[0] || pass.input_scales["0"])) || 1;
+        if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], W / _isc0, H / _isc0);
         gl.uniform1i(pinfo.uChannel[0], 2);
       }
       // Additional explicit inputs (channels 1-3) from the pass config;
@@ -2117,7 +2118,8 @@
           if (_psid === "__prev_pass" && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, srcFbo.tex);
-            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);
+            var _iscp = (pass.input_scales && (pass.input_scales[_pch] || pass.input_scales[String(_pch)])) || 1;
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W / _iscp, H / _iscp);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           } else if (_psid && perLayerFbos[_psid] && _layerRenderStateById[_psid] === 2 && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);

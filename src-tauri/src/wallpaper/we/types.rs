@@ -273,6 +273,16 @@ pub struct WeEffectPass {
 #[derive(Debug, Deserialize)]
 pub struct WeEffectFile {
     pub passes: Vec<WeEffectFilePass>,
+    /// The effect's own render targets; `scale` divides the layer size.
+    #[serde(default)]
+    pub fbos: Vec<WeEffectFbo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WeEffectFbo {
+    pub name: String,
+    #[serde(default)]
+    pub scale: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]

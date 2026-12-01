@@ -331,6 +331,12 @@ pub struct ShaderPass {
     /// [`LayerDef::property_animations`].
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub property_animations: HashMap<String, KeyframeTrack>,
+    /// Inputs that are one of the effect's downscaled buffers, by slot: the
+    /// buffer's divisor (WE's effect.json `fbos[].scale`). The harness renders
+    /// every pass at full size, so it reports the input's resolution divided
+    /// by this, which makes a blur's texel steps as wide as WE's.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub input_scales: HashMap<u8, f64>,
 }
 
 /// A group of related layers that map to a single WE scene object.
