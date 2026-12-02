@@ -311,6 +311,14 @@ impl WallpaperManager {
                 // Kill any previous native runtime before starting a new one.
                 self.stop_native_runtime();
 
+                // In the Flatpak the runtime must start outside this sandbox:
+                // spawned here it gets no wlr-layer-shell (an ordinary window)
+                // and dies with the app. The autostart service launches it
+                // properly, so use it whenever it is installed.
+                if host_command::is_flatpak() && SystemService::get_service_status().installed {
+                    return self.start_via_service(&wallpaper_path);
+                }
+
                 match NativeRuntimeClient::spawn(wallpaper_path.as_ref(), monitor.as_deref()) {
                     Ok(client) => {
                         log::info!("[native-runtime] Using mural-runtime for {:?}", kind);
@@ -535,18 +543,15 @@ impl WallpaperManager {
         {
             let guard = self.native_runtime.lock().unwrap();
             if let Some(ref client) = *guard {
-                if let Some(pid) = client.child_pid() {
-                    log::info!("Pausing native runtime PID: {}", pid);
-                    // SIGUSR1 is the runtime's own pause; SIGSTOP would also
-                    // freeze its tray icon.
-                    let result =
-                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGUSR1)
-                            .context("Failed to pause native runtime");
-                    if result.is_ok() {
-                        self.paused.store(true, Ordering::Relaxed);
-                    }
-                    return result;
+                // The runtime's own pause, over its socket: not SIGSTOP, which
+                // would freeze its tray icon too, and not a signal to the PID
+                // file's pid, which under Flatpak is another sandbox's.
+                log::info!("Pausing native runtime");
+                let result = client.set_paused(true).context("Failed to pause native runtime");
+                if result.is_ok() {
+                    self.paused.store(true, Ordering::Relaxed);
                 }
+                return result;
             }
         }
         // Pause MPV if it's the active renderer.
@@ -573,16 +578,12 @@ impl WallpaperManager {
         {
             let guard = self.native_runtime.lock().unwrap();
             if let Some(ref client) = *guard {
-                if let Some(pid) = client.child_pid() {
-                    log::info!("Resuming native runtime PID: {}", pid);
-                    let result =
-                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGUSR2)
-                            .context("Failed to resume native runtime");
-                    if result.is_ok() {
-                        self.paused.store(false, Ordering::Relaxed);
-                    }
-                    return result;
+                log::info!("Resuming native runtime");
+                let result = client.set_paused(false).context("Failed to resume native runtime");
+                if result.is_ok() {
+                    self.paused.store(false, Ordering::Relaxed);
                 }
+                return result;
             }
         }
         // Resume MPV if it's the active renderer.
@@ -621,7 +622,7 @@ impl WallpaperManager {
         {
             let rt_guard = self.native_runtime.lock().unwrap();
             if let Some(ref client) = *rt_guard {
-                if client.socket_path().exists() {
+                if client.is_alive() {
                     return true;
                 }
                 log::info!("[native-runtime] Socket gone — runtime has exited");
@@ -822,6 +823,20 @@ impl WallpaperManager {
 
     /// Detect if linux-wallpaperengine is already running and get the wallpaper info
     pub fn detect_running_wallpaper(&self) -> Result<Option<String>> {
+        // A runtime answering on the shared socket: under Flatpak it lives in
+        // another sandbox, invisible to pgrep here. It shows the wallpaper
+        // last saved for the service.
+        if let Some(client) = NativeRuntimeClient::connect().filter(|c| c.is_alive()) {
+            if let Some(path) = SystemService::get_saved_wallpaper().ok().flatten() {
+                log::info!("[detect] mural-runtime answering at {}: {}", client.socket_path().display(), path);
+                *self.detected_socket.lock().unwrap() = Some(client.socket_path().to_path_buf());
+                *self.native_runtime.lock().unwrap() = Some(client);
+                *self.current_wallpaper.lock().unwrap() = Some(path.clone());
+                *self.using_service.lock().unwrap() = SystemService::is_service_running();
+                return Ok(Some(path));
+            }
+        }
+
         // Check for a running mural-runtime process first.
         // Command line: mural-runtime <wallpaper_dir> [--monitor N]
         // mural-runtime is bundled with the app, so look in our own (sandbox) PID namespace.

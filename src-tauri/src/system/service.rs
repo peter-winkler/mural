@@ -40,7 +40,6 @@ impl SystemService {
     }
 
     /// Get the saved wallpaper path
-    #[allow(dead_code)]
     pub fn get_saved_wallpaper() -> Result<Option<String>> {
         let config_path = Self::get_wallpaper_config_path()?;
         if config_path.exists() {

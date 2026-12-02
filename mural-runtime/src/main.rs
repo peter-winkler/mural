@@ -117,6 +117,16 @@ fn default_socket_path() -> PathBuf {
     let xdg_runtime =
         std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
     let dir = PathBuf::from(xdg_runtime);
+    // Under Flatpak each sandbox has a private XDG_RUNTIME_DIR and its own pid
+    // namespace, so a mural-<pid>.sock there is invisible to the app. The
+    // per-app directory is shared by every sandbox of this app; the name is
+    // fixed, the one the app looks for (native_runtime::runtime_socket_path).
+    if let Some(app_id) = std::env::var_os("FLATPAK_ID") {
+        let shared = dir.join("app").join(app_id);
+        if shared.is_dir() {
+            return shared.join("mural-runtime.sock");
+        }
+    }
     sweep_stale_runtime_files(&dir);
     dir.join(format!("mural-{}.sock", std::process::id()))
 }

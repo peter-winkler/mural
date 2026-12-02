@@ -146,6 +146,29 @@ impl NativeRuntimeClient {
         send_stop_sync(&self.socket_path);
     }
 
+    /// Whether a runtime answers on the socket. A runtime that was killed
+    /// leaves its socket file behind, so existence alone is not enough.
+    pub fn is_alive(&self) -> bool {
+        std::os::unix::net::UnixStream::connect(&self.socket_path).is_ok()
+    }
+
+    /// Pause or resume rendering through the runtime's own pause. Works
+    /// across Flatpak sandboxes, where the PID file's pid is another
+    /// namespace's.
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        use std::io::{BufRead, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(&self.socket_path)
+            .context("Failed to connect to mural-runtime socket")?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        writeln!(stream, "{}", set_paused_request(paused))?;
+        let mut reply = String::new();
+        std::io::BufReader::new(stream).read_line(&mut reply)?;
+        if !reply.contains("\"ok\":true") {
+            bail!("mural-runtime refused set_paused: {}", reply.trim());
+        }
+        Ok(())
+    }
+
     /// Return the OS PID by reading the PID file written by mural-runtime.
     pub fn child_pid(&self) -> Option<u32> {
         std::fs::read_to_string(&self.pid_path)
@@ -158,7 +181,16 @@ impl NativeRuntimeClient {
 pub fn runtime_socket_path() -> PathBuf {
     let xdg =
         std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
-    PathBuf::from(xdg).join("mural-runtime.sock")
+    let dir = PathBuf::from(xdg);
+    // Under Flatpak: the per-app directory every sandbox of this app shares,
+    // where the autostart service's runtime puts its socket too.
+    if let Some(app_id) = std::env::var_os("FLATPAK_ID") {
+        let shared = dir.join("app").join(app_id);
+        if shared.is_dir() {
+            return shared.join("mural-runtime.sock");
+        }
+    }
+    dir.join("mural-runtime.sock")
 }
 
 fn read_uid() -> u32 {
@@ -174,6 +206,10 @@ fn read_uid() -> u32 {
 }
 
 /// Send a stop command over a Unix socket synchronously (no async runtime needed).
+fn set_paused_request(paused: bool) -> String {
+    serde_json::json!({ "cmd": "set_paused", "paused": paused }).to_string()
+}
+
 fn send_stop_sync(socket_path: &Path) {
     use std::io::Write;
     if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket_path) {
@@ -257,6 +293,36 @@ fn find_mural_runtime_from(exe: Option<&Path>) -> Result<PathBuf> {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[test]
+    fn pause_goes_over_the_socket_and_a_dead_socket_is_not_alive() {
+        let dir = std::env::temp_dir().join(format!("mural-pause-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket_path = dir.join("mural-runtime.sock");
+        let _ = std::fs::remove_file(&socket_path);
+        let client = NativeRuntimeClient { socket_path: socket_path.clone(), pid_path: dir.join("x.pid") };
+        assert!(!client.is_alive());
+
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            line
+        });
+        client.set_paused(true).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+        // The runtime's IpcRequest::SetPaused, tagged by "cmd".
+        assert_eq!(sent, serde_json::json!({ "cmd": "set_paused", "paused": true }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[cfg(test)]
 mod tests {
