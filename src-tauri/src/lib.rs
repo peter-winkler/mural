@@ -122,6 +122,17 @@ pub fn run() {
                     .map_err(|e| format!("Failed to create wallpaper manager: {}", e))?,
             );
 
+            // Rewrite an installed login service so its start script matches
+            // this version (it bakes in paths and argument handling).
+            if system::SystemService::get_service_status().installed {
+                let lwe_path = wallpaper_manager.get_linux_wallpaperengine_path();
+                std::thread::spawn(move || {
+                    if let Err(e) = system::SystemService::install_service(&lwe_path) {
+                        log::warn!("Could not refresh the login service: {e}");
+                    }
+                });
+            }
+
             // Initialize database and Steam session
             let (db, steam_session) = tauri::async_runtime::block_on(async {
                 let db = LibraryDatabase::new()

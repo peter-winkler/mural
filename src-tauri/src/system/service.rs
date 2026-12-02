@@ -132,6 +132,7 @@ FPS=30
 VOLUME=50
 AUDIO_ENABLED=true
 MOUSE_ENABLED=true
+AUTO_PAUSE_FULLSCREEN=false
 MONITOR=""
 
 if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
@@ -139,6 +140,7 @@ if command -v jq &>/dev/null && [ -f "$SETTINGS_FILE" ]; then
     VOLUME=$(jq -r '.volume // 50' "$SETTINGS_FILE" 2>/dev/null || echo 50)
     AUDIO_ENABLED=$(jq -r '.audio_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
     MOUSE_ENABLED=$(jq -r '.mouse_input_enabled // true' "$SETTINGS_FILE" 2>/dev/null || echo true)
+    AUTO_PAUSE_FULLSCREEN=$(jq -r 'if .no_fullscreen_pause == true then false else (.auto_pause_on_fullscreen // false) end' "$SETTINGS_FILE" 2>/dev/null || echo false)
     MONITOR=$(jq -r '.monitor // empty' "$SETTINGS_FILE" 2>/dev/null)
 fi
 
@@ -165,6 +167,17 @@ if [ "$MOUSE_ENABLED" = "false" ]; then
     ARGS+=(--disable-mouse)
 fi
 
+if [ "$AUTO_PAUSE_FULLSCREEN" != "true" ]; then
+    ARGS+=(--no-fullscreen-pause)
+fi
+
+# Mural's own copy of Wallpaper Engine's assets (Settings > Steam Account);
+# without it lwe finds a desktop Steam install itself.
+WE_ASSETS={we_assets}
+if [ -d "$WE_ASSETS/shaders" ]; then
+    ARGS+=(--assets-dir "$WE_ASSETS")
+fi
+
 # Wallpaper Engine "web" wallpapers: lwe's bundled CEF aborts at startup with
 # "close symbol missing" unless libcef.so is preloaded.
 if grep -qiE '"type"[[:space:]]*:[[:space:]]*"web"' "$WALLPAPER/project.json" 2>/dev/null; then
@@ -180,6 +193,11 @@ exec "$LWE_PATH" "${{ARGS[@]}}"
             settings_file = settings_path.display(),
             lwe_path = linux_wallpaperengine_path,
             cef_candidates = crate::wallpaper::manager::LWE_CEF_CANDIDATES.join(" "),
+            we_assets = host_command::shell_quote(
+                &crate::steam::session::managed_wallpaper_engine_dir()
+                    .join("assets")
+                    .to_string_lossy()
+            ),
             mural_runtime_cmd = host_command::runtime_launch_prefix(&mural_runtime_path)
                 .iter()
                 .map(|w| host_command::shell_quote(w))

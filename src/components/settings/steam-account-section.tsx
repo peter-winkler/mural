@@ -106,10 +106,10 @@ function WallpaperEngineAssetsCard({ isActive, signedIn }: { isActive: boolean; 
       {signedIn && (
         <Button variant="outline" size="sm" className="gap-2" disabled={installing} onClick={install}>
           {installing ? <Loader2 className="size-4 animate-spin" /> : managed ? <RefreshCw className="size-4" /> : <Download className="size-4" />}
-          {managed ? "Update" : "Install"}
+          {installing ? "Downloading" : managed ? "Update" : "Install"}
         </Button>
       )}
-      {managed && (
+      {managed && !installing && (
         <Button variant="outline" size="sm" className="gap-2 text-error hover:text-error" disabled={installing} onClick={remove}>
           <Trash2 className="size-4" /> Remove
         </Button>
