@@ -417,16 +417,20 @@ pub fn run(
         glib::ControlFlow::Continue
     });
 
-    // Pause/resume from a shell watcher: SIGUSR1 pauses, SIGUSR2 resumes.
-    {
+    // The tray icon, filled in once its channels exist (below).
+    let tray: std::rc::Rc<std::cell::RefCell<Option<ksni::blocking::Handle<crate::tray::MuralTray>>>> =
+        Default::default();
+
+    // Pause/resume from a shell watcher or the app: SIGUSR1 pauses, SIGUSR2
+    // resumes. (Not SIGSTOP: a stopped process cannot answer the tray.)
+    for (sig, paused) in [(SIGUSR1, true), (SIGUSR2, false)] {
         let ctl = controller.clone();
-        glib::unix_signal_add_local(SIGUSR1, move || {
-            ctl.set_reason(PauseReason::Manual, true);
-            glib::ControlFlow::Continue
-        });
-        let ctl = controller.clone();
-        glib::unix_signal_add_local(SIGUSR2, move || {
-            ctl.set_reason(PauseReason::Manual, false);
+        let tray = tray.clone();
+        glib::unix_signal_add_local(sig, move || {
+            ctl.set_reason(PauseReason::Manual, paused);
+            if let Some(handle) = tray.borrow().as_ref() {
+                crate::tray::set_paused(handle, paused);
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -442,6 +446,10 @@ pub fn run(
             ctl.set_reason(reason, active);
             glib::ControlFlow::Continue
         });
+    }
+    if !preview {
+        *tray.borrow_mut() =
+            crate::tray::start(wallpaper_title(&wallpaper_dir), pause_tx.clone(), ipc_tx.clone());
     }
 
     // Native fullscreen-occlusion detection (wlr-foreign-toplevel). Started after
@@ -1127,6 +1135,18 @@ fn build_media_js(snap: &MediaSnapshot, pos: f64, idx: Option<usize>, track_chan
 
 fn read_manifest_audio_flag(wallpaper_dir: &Path) -> bool {
     read_manifest_bool_flag(wallpaper_dir, "audio")
+}
+
+/// The wallpaper's `mural.json` title, else its directory name.
+fn wallpaper_title(wallpaper_dir: &Path) -> String {
+    std::fs::read_to_string(wallpaper_dir.join("mural.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["title"].as_str().map(str::to_owned))
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            wallpaper_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        })
 }
 
 fn read_manifest_bool_flag(wallpaper_dir: &Path, key: &str) -> bool {

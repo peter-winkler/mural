@@ -14,6 +14,7 @@ mod media;
 mod media_http;
 mod occlusion;
 mod outputs;
+mod tray;
 mod runtime;
 mod settings;
 

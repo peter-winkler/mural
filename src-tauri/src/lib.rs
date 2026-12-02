@@ -26,7 +26,6 @@ fn get_preview_server_port() -> u16 {
 }
 use steam::api::get_api_key_from_keyring;
 use steam::{SteamSession, WorkshopClient};
-use system::TrayManager;
 use tauri::Manager;
 use tokio::sync::RwLock;
 use wallpaper::WallpaperManager;
@@ -131,8 +130,6 @@ fn run_http_bridge_only() {
     });
 }
 
-/// Whether the system tray was created (see `setup`).
-static TRAY_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -156,19 +153,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // Setup system tray. libappindicator-sys panics (rather than
-            // erroring) when no appindicator library is installed; a missing
-            // tray must not take the whole app down.
-            let handle = app.handle().clone();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                TrayManager::setup_tray(&handle)
-            })) {
-                Ok(Ok(())) => TRAY_AVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed),
-                Ok(Err(e)) => log::warn!("System tray unavailable: {e}"),
-                Err(_) => log::warn!(
-                    "System tray unavailable: no (ayatana-)appindicator3 library; closing the window will quit"
-                ),
-            }
+            // No tray icon here: mural-runtime shows one for as long as a
+            // wallpaper is up, and its "Open Mural" relaunches or raises this
+            // app. Closing the window quits; the wallpaper is detached and
+            // keeps running.
 
             // Read Steam API key from keyring first, then fall back to environment variable
             let api_key = get_api_key_from_keyring()
@@ -394,19 +382,6 @@ pub fn run() {
             commands::is_store_wallpaper_installed,
             commands::publish_to_store,
         ])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Without a tray there is no way back to a hidden window: quit.
-                if !TRAY_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                // Hide to tray instead of exiting — keeps audio capture, the audio push
-                // loop, and any running wallpaper alive while the UI is not visible.
-                // The user can quit via the tray "Quit" item when they actually want to exit.
-                api.prevent_close();
-                let _ = window.hide();
-            }
-        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -537,8 +537,10 @@ impl WallpaperManager {
             if let Some(ref client) = *guard {
                 if let Some(pid) = client.child_pid() {
                     log::info!("Pausing native runtime PID: {}", pid);
+                    // SIGUSR1 is the runtime's own pause; SIGSTOP would also
+                    // freeze its tray icon.
                     let result =
-                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGSTOP)
+                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGUSR1)
                             .context("Failed to pause native runtime");
                     if result.is_ok() {
                         self.paused.store(true, Ordering::Relaxed);
@@ -574,7 +576,7 @@ impl WallpaperManager {
                 if let Some(pid) = client.child_pid() {
                     log::info!("Resuming native runtime PID: {}", pid);
                     let result =
-                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGCONT)
+                        send_signal_if_matches(pid as i32, "mural-runtime", Signal::SIGUSR2)
                             .context("Failed to resume native runtime");
                     if result.is_ok() {
                         self.paused.store(false, Ordering::Relaxed);

@@ -31,7 +31,7 @@ path = "src/bin/we_convert.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "devtools", "protocol-asset", "image-png"] }
+tauri = { version = "2", features = ["devtools", "protocol-asset", "image-png"] }
 include_dir = "0.7"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
@@ -58,8 +58,6 @@ chrono = { version = "0.4", features = ["serde"] }
 # File system paths
 directories = "5.0"
 
-# System tray
-tray-icon = "0.17"
 
 # Logging
 log = "0.4"

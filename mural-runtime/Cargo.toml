@@ -48,3 +48,4 @@ ureq = { version = "2", features = ["tls"] }
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+ksni = { version = "0.3", features = ["blocking"] }
