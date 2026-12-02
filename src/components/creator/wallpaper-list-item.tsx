@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { type CreatorWallpaper, localFileUrl } from "@/types/tauri";
 import { LivePreview } from "@/components/wallpaper/live-preview";
 import { useState } from "react";
+import { useHover } from "@/hooks/useHover";
 import { wallpaperTypeIcon } from "./utils";
 
 interface WallpaperListItemProps {
@@ -29,7 +30,7 @@ export function WallpaperListItem({
   onPlay,
   onPublish,
 }: WallpaperListItemProps) {
-  const [hovered, setHovered] = useState(false);
+  const { hovered, bind: hoverBind } = useHover<HTMLDivElement>();
   const [imageFailed, setImageFailed] = useState(false);
   const preview = wallpaper.manifest.preview;
   return (
@@ -41,8 +42,7 @@ export function WallpaperListItem({
           : "hover:bg-surface-hover text-foreground-secondary hover:text-foreground"
       )}
       onClick={onSelect}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      {...hoverBind}
     >
       <div className="relative aspect-video w-12 shrink-0 overflow-hidden rounded-sm bg-background">
         {preview && !imageFailed ? (

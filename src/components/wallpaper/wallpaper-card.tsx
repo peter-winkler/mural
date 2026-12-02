@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from "react";
 import { LivePreview } from "./live-preview";
+import { useHover } from "@/hooks/useHover";
 import { localFileUrl } from "@/types/tauri";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -97,7 +98,7 @@ export function WallpaperCard({
 }: WallpaperCardProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageError, setImageError] = useState(false);
-  const [isHovered, setIsHovered] = useState(false);
+  const { hovered: isHovered, bind: hoverBind } = useHover<HTMLDivElement>();
 
   // Convert local file paths to Tauri asset URLs
   const previewSrc = useMemo(() => {
@@ -142,8 +143,7 @@ export function WallpaperCard({
         <div
           className="group relative flex flex-col overflow-hidden rounded-lg border border-border bg-surface transition-shadow hover:border-border hover:shadow-lg"
           style={{ contain: "layout style paint" }}
-          onMouseEnter={() => setIsHovered(true)}
-          onMouseLeave={() => setIsHovered(false)}
+          {...hoverBind}
         >
           {/* Preview Image - 16:9 aspect ratio, scales with card width */}
           <div className="relative aspect-video overflow-hidden bg-background">
