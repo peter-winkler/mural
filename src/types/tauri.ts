@@ -849,6 +849,12 @@ export async function generatePreviewHtml(wallpaperPath: string): Promise<Previe
   return apiCall('generate_preview_html', { wallpaperPath });
 }
 
+/** Save a frame from Studio's live preview as the project's preview.png
+ *  (only when it has none). Returns the preview's file name. */
+export async function saveCreatorPreview(wallpaperPath: string, pngDataUrl: string): Promise<string> {
+  return apiCall('save_creator_preview', { wallpaperPath, pngDataUrl });
+}
+
 // ============================================================================
 // Community Store Commands
 // ============================================================================

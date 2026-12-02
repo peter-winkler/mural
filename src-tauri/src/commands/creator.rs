@@ -308,12 +308,66 @@ pub async fn write_creator_file(
 #[tauri::command]
 pub async fn save_creator_manifest(
     wallpaper_path: String,
-    manifest: MuralManifest,
+    mut manifest: MuralManifest,
 ) -> Result<(), String> {
+    let dir = PathBuf::from(&wallpaper_path);
+    keep_saved_preview(&mut manifest, &dir);
     let json =
         serde_json::to_string_pretty(&manifest).map_cmd_err("Failed to serialise manifest")?;
-    let manifest_path = PathBuf::from(&wallpaper_path).join("mural.json");
-    std::fs::write(manifest_path, json).map_cmd_err("Failed to write mural.json")
+    std::fs::write(dir.join("mural.json"), json).map_cmd_err("Failed to write mural.json")
+}
+
+/// Studio saves its in-memory manifest; keep a preview captured since it
+/// was loaded instead of dropping it.
+fn keep_saved_preview(manifest: &mut MuralManifest, dir: &std::path::Path) {
+    if manifest.preview.is_some() {
+        return;
+    }
+    if let Ok(on_disk) = MuralManifest::load(dir) {
+        if let Some(p) = on_disk.preview.filter(|p| dir.join(p).is_file()) {
+            manifest.preview = Some(p);
+        }
+    }
+}
+
+/// Save a frame captured from Studio's live preview (a PNG data URL) as the
+/// project's `preview.png`, for projects that have no preview image.
+/// Returns the preview's file name.
+#[tauri::command]
+pub async fn save_creator_preview(wallpaper_path: String, png_data_url: String) -> Result<String, String> {
+    use base64::Engine;
+    let dir = PathBuf::from(&wallpaper_path);
+    let mut manifest = MuralManifest::load(&dir).map_cmd_err("Failed to load manifest")?;
+    if let Some(p) = manifest.preview.as_ref().filter(|p| dir.join(p).is_file()) {
+        return Ok(p.clone());
+    }
+    let b64 = png_data_url
+        .strip_prefix("data:image/png;base64,")
+        .ok_or("Expected a PNG data URL")?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_cmd_err("Invalid preview data")?;
+    // Reject blank captures (an unrendered WebGL canvas reads back as one colour).
+    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .map_cmd_err("Invalid preview image")?
+        .to_rgba8();
+    if is_flat(&img) {
+        return Err("Preview frame was blank".into());
+    }
+    std::fs::write(dir.join("preview.png"), &png).map_cmd_err("Failed to write preview.png")?;
+    manifest.preview = Some("preview.png".to_string());
+    manifest.save(&dir).map_cmd_err("Failed to update mural.json")?;
+    Ok("preview.png".to_string())
+}
+
+fn is_flat(img: &image::RgbaImage) -> bool {
+    let mut px = img.pixels();
+    let Some(first) = px.next() else { return true };
+    px.step_by(7).all(|p| {
+        p.0.iter()
+            .zip(first.0.iter())
+            .all(|(a, b)| (*a as i16 - *b as i16).abs() <= 2)
+    })
 }
 
 /// Delete a creator wallpaper directory entirely.
@@ -838,6 +892,36 @@ fn safe_filename(filename: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_frames_are_rejected_and_rendered_ones_kept() {
+        let blank = image::RgbaImage::from_pixel(32, 16, image::Rgba([0, 0, 0, 255]));
+        assert!(is_flat(&blank));
+        let mut drawn = blank.clone();
+        for x in 0..32 {
+            drawn.put_pixel(x, 8, image::Rgba([200, 90, 40, 255]));
+        }
+        assert!(!is_flat(&drawn));
+    }
+
+    #[test]
+    fn studio_save_keeps_a_captured_preview() {
+        let dir = std::env::temp_dir().join(format!("mural-keep-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("preview.png"), b"png").unwrap();
+        std::fs::write(
+            dir.join("mural.json"),
+            r#"{"version":"1","type":"shader","title":"T","entry":"a.glsl","preview":"preview.png"}"#,
+        )
+        .unwrap();
+        let mut stale: MuralManifest = serde_json::from_str(
+            r#"{"version":"1","type":"shader","title":"T","entry":"a.glsl"}"#,
+        )
+        .unwrap();
+        keep_saved_preview(&mut stale, &dir);
+        assert_eq!(stale.preview.as_deref(), Some("preview.png"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn test_confine_creator_wallpaper_dir_rejects_outside_path() {

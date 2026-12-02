@@ -308,6 +308,7 @@ pub fn run() {
             commands::reorder_scene_layers,
             commands::import_creator_file,
             commands::generate_preview_html,
+            commands::save_creator_preview,
             commands::convert_workshop_wallpaper,
             get_preview_server_port,
             // Community Store

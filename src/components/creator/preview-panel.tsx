@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "lucide-react";
-import { type CreatorWallpaper, type PreviewContent, generatePreviewHtml } from "@/types/tauri";
+import { type CreatorWallpaper, type PreviewContent, generatePreviewHtml, saveCreatorPreview } from "@/types/tauri";
 import { getAudioState } from "@/types/audio";
 import { toast } from "sonner";
 import { isTauriContext } from "@/utils/env";
@@ -28,6 +28,9 @@ interface PreviewPanelProps {
   aspectRatio?: AspectRatioValue;
   onAspectRatioChange?: (v: AspectRatioValue) => void;
 }
+
+/** Projects whose preview frame was captured this session. */
+const capturedPreviews = new Set<string>();
 
 export function PreviewPanel({
   wallpaper,
@@ -59,6 +62,38 @@ export function PreviewPanel({
   }, [wallpaper.path]);
 
   useEffect(() => { load(); }, [load]);
+
+  // A project without a preview image (shaders and scenes made in Studio)
+  // gets one from the live preview: one rendered frame, saved as preview.png.
+  useEffect(() => {
+    if (!isActive || preview?.type !== "srcdoc" || wallpaper.manifest.preview) return;
+    if (capturedPreviews.has(wallpaper.path)) return;
+    const path = wallpaper.path;
+    const timer = setTimeout(() => {
+      const win = iframeRef.current?.contentWindow;
+      const doc = iframeRef.current?.contentDocument;
+      const canvas = doc?.querySelector("canvas");
+      if (!win || !canvas || canvas.width < 2) return;
+      // Read back inside a frame callback, after the wallpaper has drawn and
+      // before the WebGL buffer is presented and cleared.
+      win.requestAnimationFrame(() => {
+        try {
+          const scale = Math.min(1, 640 / canvas.width);
+          const out = document.createElement("canvas");
+          out.width = Math.round(canvas.width * scale);
+          out.height = Math.round(canvas.height * scale);
+          out.getContext("2d")?.drawImage(canvas, 0, 0, out.width, out.height);
+          capturedPreviews.add(path);
+          saveCreatorPreview(path, out.toDataURL("image/png")).catch((e) =>
+            console.warn("Preview capture not saved:", e),
+          );
+        } catch (e) {
+          console.warn("Preview capture failed:", e);
+        }
+      });
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [isActive, preview, nonce, wallpaper.path, wallpaper.manifest.preview]);
 
   useEffect(() => {
     // Skip the signal value that was present on mount — only react to changes.
