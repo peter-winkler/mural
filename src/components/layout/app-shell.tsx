@@ -64,7 +64,11 @@ export function AppShell({
           <Header
             activeView={activeView}
             steam={steam}
-            onOpenSettings={() => onViewChange("settings")}
+            onOpenSettings={() => {
+              onViewChange("settings");
+              // Views stay mounted; wait for Settings to show, then jump to the account.
+              setTimeout(() => document.getElementById("steam-account")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+            }}
           />
 
           {/* Content */}

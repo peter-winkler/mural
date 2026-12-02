@@ -59,3 +59,29 @@ pub async fn steam_sign_in_cancel(state: State<'_, AppState>) -> Result<(), Stri
 pub async fn steam_sign_out(state: State<'_, AppState>) -> Result<(), String> {
     session(&state).sign_out().await.map_cmd_err("Could not sign out")
 }
+
+/// Wallpaper Engine's shared assets: where they come from and any install in progress.
+#[tauri::command]
+pub async fn get_wallpaper_engine_assets(
+    state: State<'_, AppState>,
+) -> Result<crate::steam::WallpaperEngineAssets, String> {
+    Ok(session(&state).wallpaper_engine_assets().await)
+}
+
+/// Download or update Wallpaper Engine's assets into Mural's folder.
+/// Returns when done; poll `get_wallpaper_engine_assets` for progress.
+#[tauri::command]
+pub async fn install_wallpaper_engine_assets(state: State<'_, AppState>) -> Result<(), String> {
+    session(&state)
+        .install_wallpaper_engine_assets()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn remove_wallpaper_engine_assets(state: State<'_, AppState>) -> Result<(), String> {
+    session(&state)
+        .remove_wallpaper_engine_assets()
+        .await
+        .map_cmd_err("Could not remove Wallpaper Engine assets")
+}

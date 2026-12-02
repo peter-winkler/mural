@@ -69,6 +69,56 @@ pub struct SteamSession {
     generation: Arc<std::sync::atomic::AtomicU64>,
     /// One DepotDownloader run with the session at a time.
     downloads: Arc<Mutex<()>>,
+    /// Wallpaper Engine asset install in progress (percent), and its last error.
+    we_install: Arc<RwLock<(Option<f32>, Option<String>)>>,
+}
+
+/// Wallpaper Engine's shared assets (shaders, materials, particles), which
+/// Workshop scenes reference and linux-wallpaperengine needs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WallpaperEngineAssets {
+    /// The assets folder in use, if any.
+    pub path: Option<String>,
+    /// "mural" (downloaded by Mural) or "steam" (a desktop Steam install).
+    pub source: Option<String>,
+    /// Size of Mural's own copy in bytes (0 when none).
+    pub managed_bytes: u64,
+    /// Install or update running: percent done.
+    pub progress: Option<f32>,
+    pub error: Option<String>,
+}
+
+/// Mural's own copy of Wallpaper Engine's install folder.
+pub fn managed_wallpaper_engine_dir() -> PathBuf {
+    steam_root().join("steamapps/common/wallpaper_engine")
+}
+
+/// Wallpaper Engine's `assets` folder: Mural's own copy first, then a
+/// desktop Steam install's.
+pub fn wallpaper_engine_assets() -> Option<(PathBuf, &'static str)> {
+    let home = home();
+    let candidates = [
+        (managed_wallpaper_engine_dir(), "mural"),
+        (home.join(".steam/steam/steamapps/common/wallpaper_engine"), "steam"),
+        (home.join(".local/share/Steam/steamapps/common/wallpaper_engine"), "steam"),
+        (home.join(".var/app/com.valvesoftware.Steam/data/Steam/steamapps/common/wallpaper_engine"), "steam"),
+    ];
+    candidates
+        .into_iter()
+        .map(|(d, src)| (d.join("assets"), src))
+        .find(|(a, _)| a.join("shaders").is_dir())
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn home() -> PathBuf {
@@ -117,6 +167,7 @@ impl SteamSession {
             sign_in: Arc::new(Mutex::new(None)),
             generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             downloads: Arc::new(Mutex::new(())),
+            we_install: Arc::new(RwLock::new((None, None))),
         }
     }
 
@@ -246,6 +297,79 @@ impl SteamSession {
                 Err(e)
             }
         }
+    }
+
+    pub async fn wallpaper_engine_assets(&self) -> WallpaperEngineAssets {
+        let found = wallpaper_engine_assets();
+        let (progress, error) = self.we_install.read().await.clone();
+        WallpaperEngineAssets {
+            path: found.as_ref().map(|(p, _)| p.display().to_string()),
+            source: found.map(|(_, s)| s.to_string()),
+            managed_bytes: dir_size(&managed_wallpaper_engine_dir().join("assets")),
+            progress,
+            error,
+        }
+    }
+
+    /// Download (or update) Wallpaper Engine's `assets` folder into Mural's
+    /// folder: only those files (about 80 MB), not the Windows program. The
+    /// account must own Wallpaper Engine. Returns when done.
+    pub async fn install_wallpaper_engine_assets(&self) -> Result<()> {
+        let account = self.account().await.ok_or_else(|| anyhow!("Sign in to Steam first"))?;
+        {
+            let mut w = self.we_install.write().await;
+            if w.0.is_some() {
+                return Err(anyhow!("Wallpaper Engine assets are already being installed"));
+            }
+            *w = (Some(0.0), None);
+        }
+        let _one = self.downloads.lock().await;
+        let state = self.we_install.clone();
+        let progress: Box<dyn Fn(f32) + Send + Sync> = Box::new(move |pct| {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let mut w = state.write().await;
+                if w.0.is_some() {
+                    w.0 = Some(pct);
+                }
+            });
+        });
+        let dir = managed_wallpaper_engine_dir();
+        log::info!("Installing Wallpaper Engine assets into {:?} as {account}", dir);
+        let result = self
+            .dd()?
+            .download_app(&account, WALLPAPER_ENGINE_APP, "windows", &["^assets/"], &dir, Some(progress))
+            .await;
+        let error = result.as_ref().err().map(|e| {
+            let m = e.to_string();
+            if m.contains("session expired") {
+                m
+            } else if m.contains("not available from this account") || m.contains("No subscription") {
+                "This Steam account doesn't own Wallpaper Engine".to_string()
+            } else {
+                m
+            }
+        });
+        if error.as_deref().is_some_and(|m| m.contains("session expired")) {
+            self.remember(|r| r.expired = true).await;
+        }
+        *self.we_install.write().await = (None, error.clone());
+        match error {
+            None => Ok(()),
+            Some(e) => Err(anyhow!(e)),
+        }
+    }
+
+    /// Delete Mural's copy of Wallpaper Engine's assets.
+    pub async fn remove_wallpaper_engine_assets(&self) -> Result<()> {
+        if self.we_install.read().await.0.is_some() {
+            return Err(anyhow!("Wait for the install to finish"));
+        }
+        let dir = managed_wallpaper_engine_dir();
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
     }
 
     /// Steam folders that may hold Workshop items: Mural's own first, then a

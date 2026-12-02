@@ -555,6 +555,30 @@ export async function steamSignOut(): Promise<void> {
   return apiCall('steam_sign_out');
 }
 
+/** Wallpaper Engine's shared assets (shaders, materials) that Workshop scenes need. */
+export interface WallpaperEngineAssets {
+  path?: string | null;
+  /** "mural" = Mural's own copy, "steam" = a desktop Steam install. */
+  source?: 'mural' | 'steam' | null;
+  managed_bytes: number;
+  /** Percent while installing or updating. */
+  progress?: number | null;
+  error?: string | null;
+}
+
+export async function getWallpaperEngineAssets(): Promise<WallpaperEngineAssets> {
+  return apiCall('get_wallpaper_engine_assets');
+}
+
+/** Download or update the assets into Mural's folder; resolves when done. */
+export async function installWallpaperEngineAssets(): Promise<void> {
+  return apiCall('install_wallpaper_engine_assets');
+}
+
+export async function removeWallpaperEngineAssets(): Promise<void> {
+  return apiCall('remove_wallpaper_engine_assets');
+}
+
 // ============================================================================
 // Dev Logs Commands
 // ============================================================================

@@ -308,6 +308,13 @@ impl WallpaperConfig {
             self.fps.to_string(),
         ];
 
+        // Wallpaper Engine's shared assets: Mural's own copy when there is
+        // one, else lwe finds a desktop Steam install itself.
+        if let Some((assets, "mural")) = crate::steam::wallpaper_engine_assets() {
+            args.push("--assets-dir".to_string());
+            args.push(assets.to_string_lossy().to_string());
+        }
+
         // Audio settings
         if !self.audio_enabled {
             args.push("--silent".to_string());

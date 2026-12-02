@@ -168,27 +168,13 @@ fn bundled_fallbacks() -> Vec<(&'static str, &'static str)> {
 
 /// Try to locate the Wallpaper Engine GLSL asset directory.
 ///
-/// Searches common Steam installation paths in order.  Returns the first
-/// directory that looks like `<steam>/steamapps/common/wallpaper_engine/assets/shaders/`.
+/// Returns `<wallpaper_engine>/assets/shaders` from Mural's own install or a
+/// desktop Steam install.
 ///
 /// Returns `None` when WE is not installed or cannot be found.
 pub fn find_we_assets_dir() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-
-    let steam_roots = [
-        home.join(".steam/steam"),
-        home.join(".local/share/Steam"),
-        home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
-        PathBuf::from("/usr/share/steam"),
-    ];
-
-    for root in &steam_roots {
-        let candidate = root.join("steamapps/common/wallpaper_engine/assets/shaders");
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    None
+    // Mural's own copy (Settings > Steam Account), then desktop Steam's.
+    crate::steam::wallpaper_engine_assets().map(|(assets, _)| assets.join("shaders"))
 }
 
 /// Read a built-in Wallpaper Engine texture (e.g. `"util/clouds_256"`,

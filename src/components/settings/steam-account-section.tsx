@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, LogOut, RefreshCw, Smartphone, User, Users } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, Eye, EyeOff, Loader2, LogOut, Package, RefreshCw, Smartphone, Trash2, User, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "./settings-section";
 import {
   getSteamStatus,
+  getWallpaperEngineAssets,
+  installWallpaperEngineAssets,
+  removeWallpaperEngineAssets,
+  type WallpaperEngineAssets,
   steamSignInCancel,
   steamSignInCode,
   steamSignInPassword,
@@ -28,6 +32,89 @@ function QrCode({ rows }: { rows: boolean[][] }) {
     <svg viewBox={`0 0 ${size} ${size}`} className="size-44 rounded-md bg-white" shapeRendering="crispEdges" role="img" aria-label="Sign-in QR code">
       <path d={d} fill="#000" />
     </svg>
+  );
+}
+
+/**
+ * Wallpaper Engine's shared assets: Mural downloads just the assets folder
+ * (not the Windows program) with the signed-in account.
+ */
+function WallpaperEngineAssetsCard({ isActive, signedIn }: { isActive: boolean; signedIn: boolean }) {
+  const [assets, setAssets] = useState<WallpaperEngineAssets | null>(null);
+  const refresh = useCallback(async () => {
+    try {
+      setAssets(await getWallpaperEngineAssets());
+    } catch (e) {
+      console.error("Failed to read Wallpaper Engine assets:", e);
+    }
+  }, []);
+  const installing = assets?.progress != null;
+  useEffect(() => {
+    if (!isActive) return;
+    refresh();
+    const t = setInterval(refresh, installing ? 1000 : 10000);
+    return () => clearInterval(t);
+  }, [isActive, installing, refresh]);
+
+  const install = async () => {
+    const t = setTimeout(refresh, 300);
+    try {
+      await installWallpaperEngineAssets();
+      toast.success("Wallpaper Engine assets installed");
+    } catch (e) {
+      toast.error(`${e}`);
+    } finally {
+      clearTimeout(t);
+      refresh();
+    }
+  };
+  const remove = async () => {
+    try {
+      await removeWallpaperEngineAssets();
+      toast.success("Removed Mural's copy of the Wallpaper Engine assets");
+    } catch (e) {
+      toast.error(`${e}`);
+    }
+    refresh();
+  };
+
+  if (!assets) return null;
+  const managed = assets.managed_bytes > 0;
+  const mb = Math.round(assets.managed_bytes / 1e6);
+  const line = installing
+    ? `Downloading… ${Math.round(assets.progress ?? 0)}%`
+    : assets.source === "mural"
+      ? `Installed by Mural · ${mb} MB`
+      : assets.source === "steam"
+        ? "Using your desktop Steam's Wallpaper Engine"
+        : "Not installed. Wallpaper Engine scenes need these shaders and materials.";
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-border bg-surface p-4" data-testid="we-assets">
+      <div className="flex size-10 items-center justify-center rounded-lg bg-accent/10 text-accent">
+        <Package className="size-5" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">Wallpaper Engine assets</p>
+        <p className="truncate text-xs text-foreground-muted" title={assets.path ?? undefined}>{line}</p>
+        {assets.error && !installing && <p className="text-xs text-error">{assets.error}</p>}
+        {installing && (
+          <div className="mt-1.5 h-1 overflow-hidden rounded bg-border">
+            <div className="h-full bg-accent transition-all" style={{ width: `${assets.progress ?? 0}%` }} />
+          </div>
+        )}
+      </div>
+      {signedIn && (
+        <Button variant="outline" size="sm" className="gap-2" disabled={installing} onClick={install}>
+          {installing ? <Loader2 className="size-4 animate-spin" /> : managed ? <RefreshCw className="size-4" /> : <Download className="size-4" />}
+          {managed ? "Update" : "Install"}
+        </Button>
+      )}
+      {managed && (
+        <Button variant="outline" size="sm" className="gap-2 text-error hover:text-error" disabled={installing} onClick={remove}>
+          <Trash2 className="size-4" /> Remove
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -300,12 +387,15 @@ export function SteamAccountSection({ isActive }: { isActive: boolean }) {
   }
 
   return (
-    <SettingsSection
-      title="Steam Account"
-      description="Mural's own sign-in for Workshop downloads, separate from your desktop Steam"
-      icon={User}
-    >
-      {body}
-    </SettingsSection>
+    <div id="steam-account" className="scroll-mt-4">
+      <SettingsSection
+        title="Steam Account"
+        description="Mural's own sign-in for Workshop downloads, separate from your desktop Steam"
+        icon={User}
+      >
+        {body}
+        {status?.available && <WallpaperEngineAssetsCard isActive={isActive} signedIn={signedIn} />}
+      </SettingsSection>
+    </div>
   );
 }

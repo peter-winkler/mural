@@ -277,6 +277,9 @@ pub fn run() {
             commands::steam_sign_in_code,
             commands::steam_sign_in_cancel,
             commands::steam_sign_out,
+            commands::get_wallpaper_engine_assets,
+            commands::install_wallpaper_engine_assets,
+            commands::remove_wallpaper_engine_assets,
             // Wallpaper Manager
             commands::start_wallpaper,
             commands::stop_wallpaper,
