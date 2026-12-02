@@ -766,6 +766,9 @@ pub struct ManifestSource {
     pub converted_at: String,
     /// Mural version whose converter produced it.
     pub converter: String,
+    /// What the converter could not reproduce (absent for older conversions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<crate::wallpaper::we::fidelity::Fidelity>,
 }
 
 fn default_true() -> bool {

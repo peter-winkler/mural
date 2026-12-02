@@ -65,6 +65,8 @@ export interface ManifestSource {
   workshop_id?: string;
   original_path: string;
   converted_at: string;
+  /** What the converter could not reproduce (absent for older conversions). */
+  fidelity?: { level: 'faithful' | 'minor' | 'major'; problems?: string[] };
   converter: string;
 }
 

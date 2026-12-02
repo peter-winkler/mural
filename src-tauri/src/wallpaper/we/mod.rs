@@ -7,6 +7,7 @@ pub mod animation;
 pub mod assets;
 pub mod blend;
 pub mod effects;
+pub mod fidelity;
 pub mod helpers;
 pub mod particles;
 pub mod properties;
@@ -46,6 +47,7 @@ pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
         original_path: we_dir.to_string_lossy().into_owned(),
         converted_at: chrono::Utc::now().to_rfc3339(),
         converter: env!("CARGO_PKG_VERSION").into(),
+        fidelity: Some(fidelity::assess(&result.warnings)),
     };
     let mut manifest = MuralManifest::load(&out)?;
     manifest.source = Some(source.clone());
