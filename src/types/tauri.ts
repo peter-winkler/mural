@@ -50,6 +50,20 @@ export interface Wallpaper {
   last_used_at?: string;
   is_favorite: boolean;
   tags: string[];
+  /** "steam_workshop", "mural_created" or "mural_store". */
+  source?: string;
+  mural_version?: string;
+  /** The converted (native) version of this Workshop wallpaper, if any. */
+  native_path?: string;
+}
+
+/** Where a converted wallpaper came from (mural.json `source`). */
+export interface ManifestSource {
+  kind: string;
+  workshop_id?: string;
+  original_path: string;
+  converted_at: string;
+  converter: string;
 }
 
 export interface NewWallpaper {
@@ -777,6 +791,8 @@ export interface MuralManifest {
   layers?: LayerDef[];
   groups?: LayerGroup[];
   property_groups?: { label: string; properties: string[] }[];
+  /** Set on converted wallpapers; absent on ones made in Studio. */
+  source?: ManifestSource;
 }
 
 export type PropertyDef =

@@ -876,6 +876,7 @@ mod tests {
             layers: vec![],
             groups: vec![],
             property_groups: vec![],
+            source: None,
         }
     }
 
@@ -1525,6 +1526,7 @@ void main() {
             layers: vec![shader_layer("bg", "bg.glsl"), sprite_layer],
             groups: vec![],
             property_groups: vec![],
+            source: None,
         };
 
         let html = generate_scene_harness(&manifest, &dir).unwrap();
@@ -1757,6 +1759,7 @@ void main() {
             layers: vec![bg_layer, rain_layer, snow_layer],
             groups: vec![],
             property_groups: vec![],
+            source: None,
         };
 
         let html = generate_scene_harness(&manifest, &dir).unwrap();
@@ -1904,6 +1907,7 @@ void main() {
             layers: vec![bg_layer, clock_layer, date_layer],
             groups: vec![],
             property_groups: vec![],
+            source: None,
         };
 
         let html = generate_scene_harness(&manifest, &dir).unwrap();

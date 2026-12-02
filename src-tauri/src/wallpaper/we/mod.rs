@@ -21,6 +21,7 @@ pub mod web;
 
 pub use types::ConversionResult;
 
+use crate::wallpaper::manifest::{ManifestSource, MuralManifest};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
@@ -30,6 +31,138 @@ use std::path::Path;
 /// type-specific conversion path.  The new wallpaper is created under
 /// the Mural creator directory (`~/.local/share/mural/created/`).
 pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
+    let base = helpers::conversion_base_dir()?;
+    // A failed or panicking conversion must not leave its half-made output
+    // behind: each one used to leave an empty directory, and the next attempt
+    // then got a "-1" name.
+    let guard = NewDirGuard::new(&base);
+    let mut result = convert_inner(we_dir)?;
+    guard.disarm();
+
+    let mut out = std::path::PathBuf::from(&result.path);
+    let source = ManifestSource {
+        kind: "steam_workshop".into(),
+        workshop_id: workshop_id_of(we_dir),
+        original_path: we_dir.to_string_lossy().into_owned(),
+        converted_at: chrono::Utc::now().to_rfc3339(),
+        converter: env!("CARGO_PKG_VERSION").into(),
+    };
+    let mut manifest = MuralManifest::load(&out)?;
+    manifest.source = Some(source.clone());
+    helpers::write_manifest(&out, &manifest)?;
+    if let Some(id) = &source.workshop_id {
+        remove_superseded_conversions(&base, &out, id);
+        if let Some(renamed) = reclaim_base_name(&out) {
+            out = renamed;
+            result.path = out.to_string_lossy().into_owned();
+        }
+    }
+    Ok(result)
+}
+
+/// The Workshop item id of a Wallpaper Engine directory: its name when that
+/// is the numeric id (Steam's layout), else project.json's `workshopid`.
+pub(crate) fn workshop_id_of(we_dir: &Path) -> Option<String> {
+    let name = we_dir.file_name()?.to_string_lossy();
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
+        return Some(name.into_owned());
+    }
+    let raw = std::fs::read_to_string(we_dir.join("project.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    match &json["workshopid"] {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Every converted wallpaper under `base`, by the Workshop id it came from.
+pub fn conversions_by_workshop_id(base: &Path) -> std::collections::HashMap<String, std::path::PathBuf> {
+    let mut found = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir(base) else { return found };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(manifest) = MuralManifest::load(&dir) else { continue };
+        if let Some(id) = manifest.source.and_then(|s| s.workshop_id) {
+            found.insert(id, dir);
+        }
+    }
+    found
+}
+
+/// A new conversion of the same Workshop item replaces the older ones.
+fn remove_superseded_conversions(base: &Path, keep: &Path, workshop_id: &str) {
+    let Ok(entries) = std::fs::read_dir(base) else { return };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if dir == keep {
+            continue;
+        }
+        let same = MuralManifest::load(&dir)
+            .ok()
+            .and_then(|m| m.source)
+            .and_then(|s| s.workshop_id)
+            .is_some_and(|id| id == workshop_id);
+        if same {
+            log::info!("[convert] replacing older conversion {}", dir.display());
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                log::warn!("[convert] could not remove {}: {e}", dir.display());
+            }
+        }
+    }
+}
+
+/// `cybering-1` becomes `cybering` once the conversion it replaced is gone.
+fn reclaim_base_name(dir: &Path) -> Option<std::path::PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    let (stem, n) = name.rsplit_once('-')?;
+    if stem.is_empty() || n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let target = dir.with_file_name(stem);
+    if target.exists() {
+        return None;
+    }
+    std::fs::rename(dir, &target).ok()?;
+    Some(target)
+}
+
+/// Removes directories created under `base` after it was made, unless
+/// disarmed: the cleanup for a conversion that failed or panicked.
+struct NewDirGuard {
+    base: std::path::PathBuf,
+    before: std::collections::HashSet<std::path::PathBuf>,
+    armed: bool,
+}
+
+impl NewDirGuard {
+    fn new(base: &Path) -> Self {
+        Self { base: base.to_path_buf(), before: list_dirs(base), armed: true }
+    }
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for NewDirGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        for dir in list_dirs(&self.base).difference(&self.before) {
+            log::info!("[convert] removing output of failed conversion {}", dir.display());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn list_dirs(base: &Path) -> std::collections::HashSet<std::path::PathBuf> {
+    std::fs::read_dir(base)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default()
+}
+
+fn convert_inner(we_dir: &Path) -> Result<ConversionResult> {
     let project_path = we_dir.join("project.json");
     if !project_path.exists() {
         bail!("No project.json found in '{}'", we_dir.display());
@@ -114,6 +247,84 @@ fn resolve_preset(
         }
     }
     Ok((base, dep_dir))
+}
+
+#[cfg(test)]
+mod source_link_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mural-link-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn converted(base: &Path, dir: &str, workshop_id: Option<&str>) -> std::path::PathBuf {
+        let d = base.join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        let source = workshop_id.map(|id| {
+            serde_json::json!({ "kind": "steam_workshop", "workshop_id": id,
+                "original_path": "/w", "converted_at": "t", "converter": "0" })
+        });
+        let mut m = serde_json::json!({ "version": "1", "type": "web", "title": dir, "entry": "index.html" });
+        if let Some(s) = source {
+            m["source"] = s;
+        }
+        std::fs::write(d.join("mural.json"), m.to_string()).unwrap();
+        d
+    }
+
+    #[test]
+    fn failed_conversion_leaves_no_directory() {
+        let base = tmp("guard");
+        let kept = base.join("made-before");
+        std::fs::create_dir_all(&kept).unwrap();
+        {
+            let _guard = NewDirGuard::new(&base);
+            std::fs::create_dir_all(base.join("half-made")).unwrap();
+        } // dropped armed: the conversion failed
+        assert!(kept.exists());
+        assert!(!base.join("half-made").exists());
+
+        let guard = NewDirGuard::new(&base);
+        std::fs::create_dir_all(base.join("finished")).unwrap();
+        guard.disarm();
+        assert!(base.join("finished").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn conversions_are_found_by_workshop_id_and_superseded() {
+        let base = tmp("index");
+        let old = converted(&base, "cybering", Some("2326102392"));
+        let new = converted(&base, "cybering-1", Some("2326102392"));
+        let mine = converted(&base, "toon-ocean", None);
+        remove_superseded_conversions(&base, &new, "2326102392");
+        assert!(!old.exists() && new.exists() && mine.exists());
+        let renamed = reclaim_base_name(&new).expect("cybering is free again");
+        assert_eq!(renamed, old);
+        assert_eq!(reclaim_base_name(&mine), None, "no numeric suffix");
+        let found = conversions_by_workshop_id(&base);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["2326102392"], renamed);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn workshop_id_comes_from_the_directory_or_project_json() {
+        let base = tmp("wid");
+        let steam = base.join("2326102392");
+        std::fs::create_dir_all(&steam).unwrap();
+        assert_eq!(workshop_id_of(&steam).as_deref(), Some("2326102392"));
+        let local = base.join("my-copy");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("project.json"), r#"{"workshopid": 860771710}"#).unwrap();
+        assert_eq!(workshop_id_of(&local).as_deref(), Some("860771710"));
+        std::fs::write(local.join("project.json"), r#"{"title": "x"}"#).unwrap();
+        assert_eq!(workshop_id_of(&local), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg(test)]
@@ -777,18 +988,21 @@ mod tests {
         println!("Testing determinism with: {}", test_path.display());
 
         // Convert twice.
+        // The second conversion replaces the first's directory, so read the
+        // first manifest before converting again.
         let r1 = convert_wallpaper(&test_path).expect("first conversion failed");
-        let r2 = convert_wallpaper(&test_path).expect("second conversion failed");
-
-        // Compare mural.json manifests.
         let m1 = std::fs::read_to_string(std::path::Path::new(&r1.path).join("mural.json"))
             .expect("read first mural.json");
+        let r2 = convert_wallpaper(&test_path).expect("second conversion failed");
         let m2 = std::fs::read_to_string(std::path::Path::new(&r2.path).join("mural.json"))
             .expect("read second mural.json");
 
-        // Parse and re-serialize to normalise key ordering.
-        let v1: serde_json::Value = serde_json::from_str(&m1).expect("parse first mural.json");
-        let v2: serde_json::Value = serde_json::from_str(&m2).expect("parse second mural.json");
+        // Parse and re-serialize to normalise key ordering; the source link
+        // carries the conversion time.
+        let mut v1: serde_json::Value = serde_json::from_str(&m1).expect("parse first mural.json");
+        let mut v2: serde_json::Value = serde_json::from_str(&m2).expect("parse second mural.json");
+        v1.as_object_mut().map(|o| o.remove("source"));
+        v2.as_object_mut().map(|o| o.remove("source"));
 
         if v1 == v2 {
             println!("✓  mural.json is identical across both conversions");

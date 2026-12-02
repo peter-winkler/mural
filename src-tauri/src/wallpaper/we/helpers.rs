@@ -37,13 +37,18 @@ pub fn sanitize_layer_id(s: &str) -> String {
     }
 }
 
+/// The Mural creator directory conversions are written under.
+pub fn conversion_base_dir() -> Result<PathBuf> {
+    Ok(dirs::data_local_dir()
+        .context("Could not determine local data directory")?
+        .join("mural")
+        .join("created"))
+}
+
 /// Create a new directory under the Mural creator directory for the converted
 /// wallpaper.  The directory name is derived from `title`.
 pub fn create_conversion_dir(title: &str) -> Result<PathBuf> {
-    let base = dirs::data_local_dir()
-        .context("Could not determine local data directory")?
-        .join("mural")
-        .join("created");
+    let base = conversion_base_dir()?;
     std::fs::create_dir_all(&base).context("Failed to create creator directory")?;
 
     let slug: String = title

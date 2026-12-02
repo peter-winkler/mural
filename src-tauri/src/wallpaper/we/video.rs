@@ -60,6 +60,7 @@ pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         layers: Vec::new(),
         groups: Vec::new(),
         property_groups: Vec::new(),
+        source: None,
     };
     write_manifest(&dest, &manifest)?;
 

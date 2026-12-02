@@ -176,6 +176,7 @@ mod tests {
             layers: vec![],
             groups: vec![],
             property_groups: vec![],
+            source: None,
         }
     }
 

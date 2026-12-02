@@ -298,6 +298,8 @@ export interface MuralManifest {
   groups?: LayerGroup[];
   /** Property groups for inspector display organization. */
   property_groups?: PropertyGroup[];
+  /** Set on converted wallpapers; absent on ones made in Studio. */
+  source?: import("./tauri").ManifestSource;
 }
 
 export interface PropertyGroup {

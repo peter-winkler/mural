@@ -567,7 +567,10 @@ async fn handle_list_library(
         .db
         .list_wallpapers(filter)
         .await
-        .map(Json)
+        .map(|mut wallpapers| {
+            crate::library::models::attach_native_paths(&mut wallpapers);
+            Json(wallpapers)
+        })
         .map_err(|e| ErrorResponse {
             error: format!("Failed to list library: {}", e),
         })

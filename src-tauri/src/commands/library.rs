@@ -118,11 +118,13 @@ pub async fn list_library(
     filter: WallpaperFilter,
     state: State<'_, AppState>,
 ) -> Result<Vec<Wallpaper>, String> {
-    state
+    let mut wallpapers = state
         .db
         .list_wallpapers(filter)
         .await
-        .map_cmd_err("Failed to list library")
+        .map_cmd_err("Failed to list library")?;
+    crate::library::models::attach_native_paths(&mut wallpapers);
+    Ok(wallpapers)
 }
 
 #[tauri::command]

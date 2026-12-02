@@ -32,6 +32,21 @@ pub struct Wallpaper {
     pub source: String,
     /// Mural format version for native wallpapers; None for Steam Workshop entries.
     pub mural_version: Option<String>,
+    /// The native (converted) version of a Workshop wallpaper, if one exists:
+    /// the Mural wallpaper directory whose manifest names this workshop_id.
+    /// Not stored; filled in when the library is listed.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_path: Option<String>,
+}
+
+/// Fill in `native_path` from the converted wallpapers on disk.
+pub fn attach_native_paths(wallpapers: &mut [Wallpaper]) {
+    let Ok(base) = crate::wallpaper::we::helpers::conversion_base_dir() else { return };
+    let conversions = crate::wallpaper::we::conversions_by_workshop_id(&base);
+    for w in wallpapers.iter_mut() {
+        w.native_path = conversions.get(&w.workshop_id).map(|p| p.to_string_lossy().into_owned());
+    }
 }
 
 fn default_source() -> String {

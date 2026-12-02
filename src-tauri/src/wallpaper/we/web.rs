@@ -85,6 +85,7 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         layers: Vec::new(),
         groups: Vec::new(),
         property_groups: Vec::new(),
+        source: None,
     };
     write_manifest(&dest, &manifest)?;
 

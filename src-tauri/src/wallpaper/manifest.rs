@@ -745,6 +745,27 @@ pub struct MuralManifest {
     /// Property groups for inspector display organization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub property_groups: Vec<PropertyGroup>,
+    /// Where a converted wallpaper came from. `None` for wallpapers made in
+    /// Studio; a remix drops it, becoming the user's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ManifestSource>,
+}
+
+/// The original a converted wallpaper was made from, linking the native
+/// version to its library card.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ManifestSource {
+    /// `steam_workshop` for Wallpaper Engine items.
+    pub kind: String,
+    /// The Workshop item id, when the original came from the Workshop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop_id: Option<String>,
+    /// Directory of the original when it was converted.
+    pub original_path: String,
+    /// RFC 3339 time of conversion.
+    pub converted_at: String,
+    /// Mural version whose converter produced it.
+    pub converter: String,
 }
 
 fn default_true() -> bool {

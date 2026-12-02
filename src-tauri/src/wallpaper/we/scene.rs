@@ -833,6 +833,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         layers,
         groups,
         property_groups: Vec::new(),
+        source: None,
     };
     write_manifest(&dest, &manifest)?;
 
