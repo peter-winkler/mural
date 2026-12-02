@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Star, Users, Monitor, Tag, Eye, Loader2 } from "lucide-react";
 import { playsNative, fallbackReason, type WallpaperData, type Collection } from "./wallpaper-card";
+import { LivePreview } from "./live-preview";
 import {
   automaticPlaysNative,
   engineChoice,
@@ -126,6 +127,7 @@ export function WallpaperDetail({
     }
     return wallpaper.previewUrl;
   }, [wallpaper?.previewUrl]);
+  const livePath = wallpaper && playsNative(wallpaper) ? wallpaper.nativePath : undefined;
 
   if (!wallpaper) return null;
 
@@ -167,6 +169,9 @@ export function WallpaperDetail({
               onLoad={() => setImageLoaded(true)}
             />
           )}
+
+          {/* Mural-native wallpapers play live while the dialog is open */}
+          <LivePreview path={livePath} active={open} delayMs={0} className="object-contain" />
 
           {/* Download Progress Overlay */}
           {isDownloading && (

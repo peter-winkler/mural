@@ -7,7 +7,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MoreVertical, Trash2, Play, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { type CreatorWallpaper } from "@/types/tauri";
+import { type CreatorWallpaper, localFileUrl } from "@/types/tauri";
+import { LivePreview } from "@/components/wallpaper/live-preview";
+import { useState } from "react";
 import { wallpaperTypeIcon } from "./utils";
 
 interface WallpaperListItemProps {
@@ -27,6 +29,9 @@ export function WallpaperListItem({
   onPlay,
   onPublish,
 }: WallpaperListItemProps) {
+  const [hovered, setHovered] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const preview = wallpaper.manifest.preview;
   return (
     <div
       className={cn(
@@ -36,8 +41,25 @@ export function WallpaperListItem({
           : "hover:bg-surface-hover text-foreground-secondary hover:text-foreground"
       )}
       onClick={onSelect}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
-      {wallpaperTypeIcon(wallpaper.manifest.type)}
+      <div className="relative aspect-video w-12 shrink-0 overflow-hidden rounded-sm bg-background">
+        {preview && !imageFailed ? (
+          <img
+            src={localFileUrl(`${wallpaper.path}/${preview}`)}
+            alt=""
+            className="size-full object-cover"
+            loading="lazy"
+            onError={() => setImageFailed(true)}
+          />
+        ) : (
+          <div className="flex size-full items-center justify-center">
+            {wallpaperTypeIcon(wallpaper.manifest.type)}
+          </div>
+        )}
+        <LivePreview path={wallpaper.path} active={hovered} />
+      </div>
       <span className="flex-1 truncate text-sm">{wallpaper.manifest.title}</span>
       <div
         className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100"

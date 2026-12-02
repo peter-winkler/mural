@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
+import { LivePreview } from "./live-preview";
 import { localFileUrl } from "@/types/tauri";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -126,6 +127,7 @@ export function WallpaperCard({
 
   const menu = wallpaperActions(wallpaper, actions, collections, isDownloading);
   const preview = menu.find((m) => m.id === "preview");
+  const livePath = playsNative(wallpaper) ? wallpaper.nativePath : undefined;
 
   const formatNumber = (num?: number) => {
     if (!num) return "0";
@@ -168,10 +170,14 @@ export function WallpaperCard({
               </div>
             )}
 
+            {/* Mural-native wallpapers play live while hovered */}
+            <LivePreview path={livePath} active={isHovered} />
+
             {/* Hover Overlay */}
             <div
               className={cn(
-                "absolute inset-0 flex items-center justify-center gap-2 bg-black/60 transition-opacity",
+                "absolute inset-0 flex items-center justify-center gap-2 transition-opacity",
+                livePath ? "bg-black/25" : "bg-black/60",
                 isHovered ? "opacity-100" : "opacity-0"
               )}
             >

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { RefreshCw } from "lucide-react";
 import { type CreatorWallpaper, type PreviewContent, generatePreviewHtml, saveCreatorPreview } from "@/types/tauri";
 import { getAudioState } from "@/types/audio";
+import { forgetLivePreview } from "@/components/wallpaper/live-preview";
 import { toast } from "sonner";
 import { isTauriContext } from "@/utils/env";
 import { cn } from "@/lib/utils";
@@ -52,6 +53,7 @@ export function PreviewPanel({
     setGenerating(true);
     try {
       const result = await generatePreviewHtml(wallpaper.path);
+      forgetLivePreview(wallpaper.path); // hover previews pick up the edit too
       setPreview(result);
       setNonce((n) => n + 1);
     } catch (err) {
