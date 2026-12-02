@@ -369,7 +369,10 @@ pub async fn remix_wallpaper(wallpaper_path: String) -> Result<CreatorWallpaper,
 }
 
 #[tauri::command]
-pub async fn delete_creator_wallpaper(wallpaper_path: String) -> Result<(), String> {
+pub async fn delete_creator_wallpaper(
+    wallpaper_path: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<(), String> {
     // Safety: only allow deletion from within the creator directory.
     let creator = creator_dir().map_cmd_err("Failed to locate creator directory")?;
     let path = PathBuf::from(&wallpaper_path);
@@ -379,7 +382,11 @@ pub async fn delete_creator_wallpaper(wallpaper_path: String) -> Result<(), Stri
     if !path.is_dir() {
         return Err(format!("'{}' is not a directory", wallpaper_path));
     }
-    std::fs::remove_dir_all(&path).map_cmd_err("Failed to delete wallpaper directory")
+    std::fs::remove_dir_all(&path).map_cmd_err("Failed to delete wallpaper directory")?;
+    if let Err(e) = state.db.forget_path(&wallpaper_path).await {
+        log::warn!("Deleted {wallpaper_path} but could not drop its favourite/collections: {e}");
+    }
+    Ok(())
 }
 
 /// Return the wallpaper kind for a creator wallpaper.

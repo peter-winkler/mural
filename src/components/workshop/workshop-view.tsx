@@ -1,6 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { FilterBar, type FilterOption } from "./filter-bar";
-import { WallpaperGrid, WallpaperDetail, type WallpaperData } from "@/components/wallpaper";
+import {
+  WallpaperGrid,
+  WallpaperDetail,
+  type WallpaperActionHandlers,
+  type WallpaperData,
+} from "@/components/wallpaper";
 import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle } from "lucide-react";
 import {
@@ -18,6 +23,8 @@ import {
   type WorkshopItem,
   type SortType,
   type TimePeriod,
+  listLibrary,
+  deleteFromLibrary,
 } from "@/types/tauri";
 import { toast } from "sonner";
 
@@ -341,11 +348,9 @@ export function WorkshopView() {
   };
 
   // Handle subscribe (download) or apply
-  const handleApply = async (wallpaper: WallpaperData) => {
-    if (!wallpaper.workshopId) return;
-
-    if (!wallpaper.isDownloaded) {
-      // One step: download (which adds it to the Library), then set it.
+  // Download a Workshop item, which adds it to the Library; its path, or null.
+  const addToLibrary = async (wallpaper: WallpaperData): Promise<string | null> => {
+      if (!wallpaper.workshopId) return null;
       const workshopId = wallpaper.workshopId;
       toast.info(`Adding "${wallpaper.title}"...`);
       setDownloadProgress((prev) => new Map(prev).set(workshopId, { progress: -1, message: "Connecting to Steam..." }));
@@ -382,6 +387,14 @@ export function WorkshopView() {
           return next;
         });
       }
+      return downloadedPath;
+  };
+
+  const handleApply = async (wallpaper: WallpaperData) => {
+    if (!wallpaper.workshopId) return;
+    if (!wallpaper.isDownloaded) {
+      // One step: add it to the Library, then set it.
+      const downloadedPath = await addToLibrary(wallpaper);
       if (downloadedPath) await applyWithServiceCheck(wallpaper, downloadedPath);
     } else {
       try {
@@ -478,7 +491,19 @@ export function WorkshopView() {
     }
   };
 
-  // Handle unsubscribe from Steam Workshop (optimistic update)
+  const actionHandlers: WallpaperActionHandlers = {
+    onApply: handleApply,
+    onPreview: handlePreview,
+    onViewDetails: handleViewDetails,
+    onAddToLibrary: (w) => void addToLibrary(w),
+    onOpenInWorkshop: handleOpenInWorkshop,
+    onRemove: (w) => {
+      setDetailOpen(false);
+      handleUnsubscribe(w);
+    },
+  };
+
+  // Remove from library: unsubscribe and drop it from the Library (optimistic)
   const handleUnsubscribe = (wallpaper: WallpaperData) => {
     if (!wallpaper.workshopId) return;
 
@@ -492,10 +517,16 @@ export function WorkshopView() {
       return next;
     });
 
-    // Fire off the API call without blocking
-    unsubscribeFromWorkshop(workshopId)
+    // Same as Remove from library in the Library: unsubscribe and drop the row
+    Promise.all([
+      unsubscribeFromWorkshop(workshopId),
+      listLibrary({}).then((rows) => {
+        const row = rows.find((r) => r.workshop_id === workshopId);
+        return row ? deleteFromLibrary(row.id) : undefined;
+      }),
+    ])
       .then(() => {
-        toast.success(`Unsubscribed from "${title}"`);
+        toast.success(`Removed "${title}" from your library`);
       })
       .catch((err) => {
         console.error("Failed to unsubscribe:", err);
@@ -547,12 +578,8 @@ export function WorkshopView() {
         <WallpaperGrid
           wallpapers={wallpapers}
           isLoading={loading}
-          showWorkshopActions={true}
-          onApply={handleApply}
-          onPreview={handlePreview}
-          onViewDetails={handleViewDetails}
-          onOpenInWorkshop={handleOpenInWorkshop}
-          onUnsubscribe={handleUnsubscribe}
+          showInLibraryBadge={true}
+          actions={actionHandlers}
           onLoadMore={handleLoadMore}
           hasMore={hasMore}
           emptyState={
@@ -573,9 +600,7 @@ export function WorkshopView() {
         wallpaper={selectedWallpaper}
         open={detailOpen}
         onOpenChange={setDetailOpen}
-        onApply={handleApply}
-        onPreview={handlePreview}
-        onOpenInWorkshop={handleOpenInWorkshop}
+        actions={actionHandlers}
       />
 
       {/* Service Install Dialog */}

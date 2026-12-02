@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { localFileUrl } from "@/types/tauri";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -8,31 +8,25 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   ContextMenu,
   ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  WallpaperActionItems,
+  automaticPlaysNative,
+  wallpaperActions,
+  type WallpaperActionHandlers,
+} from "./wallpaper-actions";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import {
-  Play,
-  MoreVertical,
-  Heart,
-  ExternalLink,
-  Trash2,
-  FolderPlus,
-  Star,
-  Eye,
-  Loader2,
-  UserMinus,
-  ArrowRightLeft,
-} from "lucide-react";
+import { Play, MoreVertical, Heart, Star, Eye, Loader2 } from "lucide-react";
 
 export interface WallpaperData {
   id: string;
@@ -66,7 +60,7 @@ export function playsNative(w: WallpaperData): boolean {
   if (!w.nativePath) return false;
   if (w.preferNative) return true;
   if (w.preferOriginal) return false;
-  return w.nativeFidelity?.level !== "major";
+  return automaticPlaysNative(w);
 }
 
 /** Why the original plays automatically, when it does: the conversion's problems. */
@@ -89,37 +83,16 @@ export interface Collection {
 interface WallpaperCardProps {
   wallpaper: WallpaperData;
   collections?: Collection[];
-  showWorkshopActions?: boolean;
-  showLibraryActions?: boolean;
-  onApply: (wallpaper: WallpaperData) => void;
-  onPreview?: (wallpaper: WallpaperData) => void;
-  onViewDetails: (wallpaper: WallpaperData) => void;
-  onToggleFavorite?: (wallpaper: WallpaperData) => void;
-  onUnsubscribe?: (wallpaper: WallpaperData) => void;
-  onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
-  onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
-  onConvertToMural?: (wallpaper: WallpaperData) => void;
-  /** Play the Wallpaper Engine original of a converted wallpaper. */
-  onApplyOriginal?: (wallpaper: WallpaperData) => void;
-  /** Delete a wallpaper made in Studio. */
-  onDelete?: (wallpaper: WallpaperData) => void;
+  /** Discover: mark items already in the Library. */
+  showInLibraryBadge?: boolean;
+  actions: WallpaperActionHandlers;
 }
 
 export function WallpaperCard({
   wallpaper,
   collections = [],
-  showWorkshopActions = false,
-  showLibraryActions = false,
-  onApply,
-  onPreview,
-  onViewDetails,
-  onToggleFavorite,
-  onUnsubscribe,
-  onAddToCollection,
-  onOpenInWorkshop,
-  onConvertToMural,
-  onApplyOriginal,
-  onDelete,
+  showInLibraryBadge = false,
+  actions,
 }: WallpaperCardProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -151,17 +124,8 @@ export function WallpaperCard({
     wallpaper.downloadProgress < 100;
   const isSpinnerMode = wallpaper.downloadProgress === -1;
 
-  const handleApply = useCallback(() => {
-    onApply(wallpaper);
-  }, [onApply, wallpaper]);
-
-  const handlePreview = useCallback(() => {
-    onPreview?.(wallpaper);
-  }, [onPreview, wallpaper]);
-
-  const handleViewDetails = useCallback(() => {
-    onViewDetails(wallpaper);
-  }, [onViewDetails, wallpaper]);
+  const menu = wallpaperActions(wallpaper, actions, collections, isDownloading);
+  const preview = menu.find((m) => m.id === "preview");
 
   const formatNumber = (num?: number) => {
     if (!num) return "0";
@@ -215,22 +179,17 @@ export function WallpaperCard({
                 variant="default"
                 size="sm"
                 className="gap-1.5"
-                onClick={handleApply}
+                onClick={() => actions.onApply(wallpaper)}
                 disabled={isDownloading}
               >
                 <Play className="size-3.5" />
-                {wallpaper.isDownloaded ? "Apply" : "Get & set"}
+                Set
               </Button>
 
-              {onPreview && wallpaper.isDownloaded && (
+              {preview && (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button
-                      variant="secondary"
-                      size="icon"
-                      className="size-8"
-                      onClick={handlePreview}
-                    >
+                    <Button variant="secondary" size="icon" className="size-8" onClick={preview.run}>
                       <Eye className="size-4" />
                     </Button>
                   </TooltipTrigger>
@@ -238,19 +197,16 @@ export function WallpaperCard({
                 </Tooltip>
               )}
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="size-8"
-                    onClick={handleViewDetails}
-                  >
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary" size="icon" className="size-8" aria-label="More actions">
                     <MoreVertical className="size-4" />
                   </Button>
-                </TooltipTrigger>
-                <TooltipContent>View Details</TooltipContent>
-              </Tooltip>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-60">
+                  <WallpaperActionItems actions={menu} menu="dropdown" />
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {/* Download Progress */}
@@ -283,7 +239,7 @@ export function WallpaperCard({
             )}
 
             {/* In Discover: already in your Library */}
-            {showWorkshopActions && wallpaper.isDownloaded && (
+            {showInLibraryBadge && wallpaper.isDownloaded && (
               <div className="absolute right-2 top-2">
                 <Badge variant="success" className="text-[10px]">
                   In library
@@ -344,126 +300,8 @@ export function WallpaperCard({
         </div>
       </ContextMenuTrigger>
 
-      {/* Context Menu */}
-      <ContextMenuContent className="w-48">
-        <ContextMenuItem onClick={handleApply} disabled={isDownloading}>
-          <Play className="mr-2 size-4" />
-          {wallpaper.isDownloaded ? "Apply Wallpaper" : "Get & Set as wallpaper"}
-        </ContextMenuItem>
-
-        {onApplyOriginal && playsNative(wallpaper) && wallpaper.workshopId && (
-          <ContextMenuItem onClick={() => onApplyOriginal(wallpaper)}>
-            <Play className="mr-2 size-4" />
-            Apply Wallpaper Engine Original
-          </ContextMenuItem>
-        )}
-
-        <ContextMenuItem onClick={handleViewDetails}>
-          <Eye className="mr-2 size-4" />
-          View Details
-        </ContextMenuItem>
-
-        {onPreview && wallpaper.isDownloaded && (
-          <ContextMenuItem onClick={handlePreview}>
-            <Eye className="mr-2 size-4" />
-            Preview Wallpaper
-          </ContextMenuItem>
-        )}
-
-        {/* Separator before favorites/collections section */}
-        {(onToggleFavorite || (collections.length > 0 && onAddToCollection)) && (
-          <ContextMenuSeparator />
-        )}
-
-        {onToggleFavorite && (
-          <ContextMenuItem onClick={() => onToggleFavorite(wallpaper)}>
-            <Heart
-              className={cn(
-                "mr-2 size-4",
-                wallpaper.isFavorite && "fill-current"
-              )}
-            />
-            {wallpaper.isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-          </ContextMenuItem>
-        )}
-
-        {collections.length > 0 && onAddToCollection && (
-          <ContextMenuSub>
-            <ContextMenuSubTrigger>
-              <FolderPlus className="mr-2 size-4" />
-              Add to Collection
-            </ContextMenuSubTrigger>
-            <ContextMenuSubContent className="w-40">
-              {collections.map((collection) => (
-                <ContextMenuItem
-                  key={collection.id}
-                  onClick={() => onAddToCollection(wallpaper, collection.id)}
-                >
-                  {collection.name}
-                </ContextMenuItem>
-              ))}
-            </ContextMenuSubContent>
-          </ContextMenuSub>
-        )}
-
-        {showWorkshopActions && onOpenInWorkshop && wallpaper.workshopId && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => onOpenInWorkshop(wallpaper)}>
-              <ExternalLink className="mr-2 size-4" />
-              Open in Steam Workshop
-            </ContextMenuItem>
-          </>
-        )}
-
-        {showLibraryActions && onUnsubscribe && wallpaper.workshopId && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onClick={() => onUnsubscribe(wallpaper)}
-              className="text-error focus:text-error"
-            >
-              <Trash2 className="mr-2 size-4" />
-              Unsubscribe & Delete
-            </ContextMenuItem>
-          </>
-        )}
-
-        {onConvertToMural && wallpaper.isDownloaded && wallpaper.workshopId && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => onConvertToMural(wallpaper)}>
-              <ArrowRightLeft className="mr-2 size-4" />
-              {wallpaper.nativePath ? "Reconvert to Mural" : "Convert to Mural"}
-            </ContextMenuItem>
-          </>
-        )}
-
-        {onDelete && !wallpaper.workshopId && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onClick={() => onDelete(wallpaper)}
-              className="text-error focus:text-error"
-            >
-              <Trash2 className="mr-2 size-4" />
-              Delete Wallpaper
-            </ContextMenuItem>
-          </>
-        )}
-
-        {showWorkshopActions && onUnsubscribe && wallpaper.workshopId && wallpaper.isDownloaded && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              onClick={() => onUnsubscribe(wallpaper)}
-              className="text-error focus:text-error"
-            >
-              <UserMinus className="mr-2 size-4" />
-              Unsubscribe
-            </ContextMenuItem>
-          </>
-        )}
+      <ContextMenuContent className="w-60">
+        <WallpaperActionItems actions={menu} menu="context" />
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -14,9 +14,12 @@ import { AddLayerDialog } from "./add-layer-dialog";
 interface CreatorViewProps {
   isActive: boolean;
   onPlayWallpaper?: (path: string) => void;
+  /** A project to open (Edit / Remix in Studio from the Library). */
+  openPath?: string | null;
+  onOpened?: () => void;
 }
 
-export function CreatorView({ isActive, onPlayWallpaper }: CreatorViewProps) {
+export function CreatorView({ isActive, onPlayWallpaper, openPath, onOpened }: CreatorViewProps) {
   const {
     wallpapers, selected, showCreate, setShowCreate, loading,
     centerTab, setCenterTab, previewRestartSignal, setPreviewRestartSignal,
@@ -29,7 +32,7 @@ export function CreatorView({ isActive, onPlayWallpaper }: CreatorViewProps) {
     handleLayerMove, handleVisualTransformChange, handleVisualTransformCommit,
     handleToggleGroupCollapse, handleToggleGroupVisibility,
     pushUndo,
-  } = useCreatorState(isActive, onPlayWallpaper);
+  } = useCreatorState(isActive, onPlayWallpaper, openPath, onOpened);
 
   const [rightTab, setRightTab] = useState<RightTab>("inspector");
 

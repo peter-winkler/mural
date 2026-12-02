@@ -6,23 +6,14 @@ import {
   type WallpaperData,
   type Collection,
 } from "./wallpaper-card";
+import type { WallpaperActionHandlers } from "./wallpaper-actions";
 
 interface WallpaperGridProps {
   wallpapers: WallpaperData[];
   collections?: Collection[];
   isLoading?: boolean;
-  showWorkshopActions?: boolean;
-  showLibraryActions?: boolean;
-  onApply: (wallpaper: WallpaperData) => void;
-  onPreview?: (wallpaper: WallpaperData) => void;
-  onViewDetails: (wallpaper: WallpaperData) => void;
-  onToggleFavorite?: (wallpaper: WallpaperData) => void;
-  onUnsubscribe?: (wallpaper: WallpaperData) => void;
-  onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
-  onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
-  onConvertToMural?: (wallpaper: WallpaperData) => void;
-  onApplyOriginal?: (wallpaper: WallpaperData) => void;
-  onDelete?: (wallpaper: WallpaperData) => void;
+  showInLibraryBadge?: boolean;
+  actions: WallpaperActionHandlers;
   onLoadMore?: () => void;
   hasMore?: boolean;
   emptyState?: React.ReactNode;
@@ -33,18 +24,8 @@ export function WallpaperGrid({
   wallpapers,
   collections = [],
   isLoading = false,
-  showWorkshopActions = false,
-  showLibraryActions = false,
-  onApply,
-  onPreview,
-  onViewDetails,
-  onToggleFavorite,
-  onUnsubscribe,
-  onAddToCollection,
-  onOpenInWorkshop,
-  onConvertToMural,
-  onApplyOriginal,
-  onDelete,
+  showInLibraryBadge = false,
+  actions,
   onLoadMore,
   hasMore = false,
   emptyState,
@@ -106,18 +87,8 @@ export function WallpaperGrid({
             <WallpaperCard
               wallpaper={wallpaper}
               collections={collections}
-              showWorkshopActions={showWorkshopActions}
-              showLibraryActions={showLibraryActions}
-              onApply={onApply}
-              onPreview={onPreview}
-              onViewDetails={onViewDetails}
-              onToggleFavorite={onToggleFavorite}
-              onUnsubscribe={onUnsubscribe}
-              onAddToCollection={onAddToCollection}
-              onOpenInWorkshop={onOpenInWorkshop}
-              onConvertToMural={onConvertToMural}
-              onApplyOriginal={onApplyOriginal}
-              onDelete={onDelete}
+              showInLibraryBadge={showInLibraryBadge}
+              actions={actions}
             />
           </div>
         ))}

@@ -70,7 +70,7 @@ export function WallpaperListItem({
               onClick={onDelete}
             >
               <Trash2 className="mr-2 size-4" />
-              Delete
+              Delete project
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

@@ -6,7 +6,6 @@ import {
   type TextConfig,
   type LayerTransform,
   listCreatorWallpapers,
-  publishToStore,
   deleteCreatorWallpaper,
   addSceneLayer,
   removeSceneLayer,
@@ -17,6 +16,7 @@ import {
 import { type LayerPresetOptions } from "@/components/creator/glsl-presets";
 import { type AspectRatioValue } from "@/components/creator/preview-panel";
 import { toast } from "sonner";
+import { publishProject } from "@/lib/publish";
 
 function topLayerId(manifest: MuralManifest): string | null {
   const layers = manifest.layers ?? [];
@@ -32,7 +32,13 @@ const DEFAULT_TEXT_CONFIG: TextConfig = {
   dynamic: false,
 };
 
-export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: string) => void) {
+export function useCreatorState(
+  isActive: boolean,
+  onPlayWallpaper?: (path: string) => void,
+  /** A project to select once it is listed (Edit / Remix in Studio). */
+  openPath?: string | null,
+  onOpened?: () => void,
+) {
   const [wallpapers, setWallpapers] = useState<CreatorWallpaper[]>([]);
   const [selected, setSelected] = useState<CreatorWallpaper | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -95,6 +101,16 @@ export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: stri
   useEffect(() => {
     if (isActive) loadWallpapers();
   }, [isActive, loadWallpapers]);
+
+  useEffect(() => {
+    if (!openPath) return;
+    const target = wallpapers.find((w) => w.path === openPath);
+    if (target) {
+      selectWallpaper(target);
+      onOpened?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openPath, wallpapers]);
 
   /** Single helper for updating selected manifest — replaces 5 duplicated lambdas. */
   const updateManifest = useCallback((updated: MuralManifest) => {
@@ -167,26 +183,9 @@ export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: stri
     }
   };
 
-  // Publish a project to the Mural Store under its author name and this
-  // install's author id (made once, kept in localStorage).
   const handlePublish = async (wallpaper: CreatorWallpaper) => {
-    const author = wallpaper.manifest.author.trim();
-    if (!author) {
-      toast.error("Set an author in the project's details before publishing");
-      return;
-    }
-    let authorId = localStorage.getItem("mural.store.authorId");
-    if (!authorId) {
-      authorId = crypto.randomUUID();
-      localStorage.setItem("mural.store.authorId", authorId);
-    }
-    toast.info(`Publishing "${wallpaper.manifest.title}"...`);
-    try {
-      const id = await publishToStore(wallpaper.path, author, authorId);
-      toast.success(`Published "${wallpaper.manifest.title}" to the Mural Store (${id})`);
-    } catch (err) {
-      toast.error(`Publish failed: ${err}`);
-    }
+    await publishProject(wallpaper);
+    loadWallpapers();
   };
 
   const handlePlay = (wallpaper: CreatorWallpaper) => {

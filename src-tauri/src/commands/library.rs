@@ -1,6 +1,8 @@
 //! Library database commands for managing downloaded wallpapers.
 
-use crate::library::{Collection, LibraryStats, NewWallpaper, Wallpaper, WallpaperFilter};
+use crate::library::{
+    Collection, LibraryStats, NewWallpaper, PathMarks, Wallpaper, WallpaperFilter,
+};
 use crate::AppState;
 use directories::BaseDirs;
 use std::path::PathBuf;
@@ -353,4 +355,38 @@ mod play_path_tests {
         assert_eq!(choose_play_path(native(), Some("wallpaper_engine"), "/w/1".into()), "/w/1");
         assert_eq!(choose_play_path(None, None, "/w/1".into()), "/w/1");
     }
+}
+
+/// Flip the favourite flag of a wallpaper made in Studio (keyed by path).
+#[tauri::command]
+pub async fn toggle_path_favorite(path: String, state: State<'_, AppState>) -> Result<bool, String> {
+    state
+        .db
+        .toggle_path_favorite(&path)
+        .await
+        .map_cmd_err("Failed to toggle favorite")
+}
+
+/// Add a wallpaper made in Studio (keyed by path) to a collection.
+#[tauri::command]
+pub async fn add_path_to_collection(
+    collection_id: i64,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .db
+        .add_path_to_collection(collection_id, &path)
+        .await
+        .map_cmd_err("Failed to add to collection")
+}
+
+/// Favourites and collection membership of wallpapers made in Studio.
+#[tauri::command]
+pub async fn get_path_marks(state: State<'_, AppState>) -> Result<PathMarks, String> {
+    state
+        .db
+        .path_marks()
+        .await
+        .map_cmd_err("Failed to load favourites")
 }

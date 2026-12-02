@@ -37,6 +37,7 @@ function App() {
   // View state
   const [currentView, setCurrentView] = useState<View>("library");
   const [discoverSource, setDiscoverSource] = useState<"steam" | "store">("steam");
+  const [studioOpenPath, setStudioOpenPath] = useState<string | null>(null);
 
   // System status
   const [steamInstalled, setSteamInstalled] = useState(false);
@@ -453,7 +454,10 @@ function App() {
           <div className="h-full overflow-y-auto">
             <LibraryView
               isActive={currentView === "library"}
-              onOpenStudio={() => setCurrentView("studio")}
+              onOpenStudio={(path) => {
+                setStudioOpenPath(path ?? null);
+                setCurrentView("studio");
+              }}
             />
           </div>
         </div>
@@ -461,6 +465,8 @@ function App() {
           <div className="h-full overflow-hidden">
             <CreatorView
               isActive={currentView === "studio"}
+              openPath={studioOpenPath}
+              onOpened={() => setStudioOpenPath(null)}
               onPlayWallpaper={async (path) => {
                 try {
                   await startWallpaper(path);

@@ -117,6 +117,26 @@ impl LibraryDatabase {
             .execute(&self.pool)
             .await;
 
+        // Wallpapers made in Studio have no library row; their favourite flag
+        // and collection membership are kept by project path instead.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS path_favorites (path TEXT PRIMARY KEY NOT NULL)",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS collection_paths (
+                collection_id INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                PRIMARY KEY (collection_id, path),
+                FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 
@@ -361,6 +381,10 @@ impl LibraryDatabase {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        sqlx::query("DELETE FROM collection_paths WHERE collection_id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
 
         Ok(())
     }
@@ -377,6 +401,68 @@ impl LibraryDatabase {
         Ok(())
     }
 
+    // Wallpapers made in Studio, keyed by project path
+
+    /// Flip a project's favourite flag; returns the new state.
+    pub async fn toggle_path_favorite(&self, path: &str) -> Result<bool> {
+        let removed = sqlx::query("DELETE FROM path_favorites WHERE path = ?")
+            .bind(path)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        if removed > 0 {
+            return Ok(false);
+        }
+        sqlx::query("INSERT INTO path_favorites (path) VALUES (?)")
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn add_path_to_collection(&self, collection_id: i64, path: &str) -> Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO collection_paths (collection_id, path) VALUES (?, ?)")
+            .bind(collection_id)
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Drop a project's marks (when the project is deleted).
+    pub async fn forget_path(&self, path: &str) -> Result<()> {
+        sqlx::query("DELETE FROM path_favorites WHERE path = ?")
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM collection_paths WHERE path = ?")
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn path_marks(&self) -> Result<PathMarks> {
+        let favorites = sqlx::query("SELECT path FROM path_favorites ORDER BY path")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .map(|r| r.get::<String, _>("path"))
+            .collect();
+        let collections = sqlx::query(
+            "SELECT collection_id, path FROM collection_paths ORDER BY collection_id, path",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| (r.get::<i64, _>("collection_id"), r.get::<String, _>("path")))
+        .collect();
+        Ok(PathMarks {
+            favorites,
+            collections,
+        })
+    }
+
     // Statistics
 
     pub async fn get_stats(&self) -> Result<LibraryStats> {
@@ -386,10 +472,13 @@ impl LibraryDatabase {
             .get::<i64, _>("count");
 
         let total_favorites =
-            sqlx::query("SELECT COUNT(*) as count FROM wallpapers WHERE favorite = 1")
-                .fetch_one(&self.pool)
-                .await?
-                .get::<i64, _>("count");
+            sqlx::query(
+                "SELECT (SELECT COUNT(*) FROM wallpapers WHERE favorite = 1) \
+                 + (SELECT COUNT(*) FROM path_favorites) as count",
+            )
+            .fetch_one(&self.pool)
+            .await?
+            .get::<i64, _>("count");
 
         let total_collections = sqlx::query("SELECT COUNT(*) as count FROM collections")
             .fetch_one(&self.pool)
@@ -402,6 +491,14 @@ impl LibraryDatabase {
             total_collections,
         })
     }
+}
+
+/// Favourites and collection membership of wallpapers made in Studio.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PathMarks {
+    pub favorites: Vec<String>,
+    /// (collection id, project path)
+    pub collections: Vec<(i64, String)>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -449,6 +546,32 @@ mod tests {
 
         let id = db.add_wallpaper(wallpaper).await;
         assert!(id.is_ok());
+    }
+
+    #[tokio::test]
+    async fn projects_are_favourited_and_collected_by_path() {
+        let db = in_memory_db().await;
+        let p = "/data/created/nebula";
+        assert!(db.toggle_path_favorite(p).await.unwrap());
+        assert_eq!(db.get_stats().await.unwrap().total_favorites, 1);
+        let c = db.create_collection("Space").await.unwrap();
+        db.add_path_to_collection(c, p).await.unwrap();
+        db.add_path_to_collection(c, p).await.unwrap();
+        let marks = db.path_marks().await.unwrap();
+        assert_eq!(marks.favorites, vec![p.to_string()]);
+        assert_eq!(marks.collections, vec![(c, p.to_string())]);
+
+        assert!(!db.toggle_path_favorite(p).await.unwrap());
+        assert_eq!(db.get_stats().await.unwrap().total_favorites, 0);
+        db.delete_collection(c).await.unwrap();
+        assert!(db.path_marks().await.unwrap().collections.is_empty());
+
+        db.toggle_path_favorite(p).await.unwrap();
+        let c2 = db.create_collection("Again").await.unwrap();
+        db.add_path_to_collection(c2, p).await.unwrap();
+        db.forget_path(p).await.unwrap();
+        let marks = db.path_marks().await.unwrap();
+        assert!(marks.favorites.is_empty() && marks.collections.is_empty());
     }
 
     #[tokio::test]

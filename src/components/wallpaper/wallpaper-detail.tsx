@@ -11,67 +11,74 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  Play,
-  Heart,
-  ExternalLink,
-  Star,
-  Users,
-  Monitor,
-  Tag,
-  Eye,
-  Loader2,
-} from "lucide-react";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Star, Users, Monitor, Tag, Eye, Loader2 } from "lucide-react";
 import { playsNative, fallbackReason, type WallpaperData, type Collection } from "./wallpaper-card";
+import {
+  automaticPlaysNative,
+  engineChoice,
+  wallpaperActions,
+  wallpaperKind,
+  type EngineChoice,
+  type WallpaperActionHandlers,
+} from "./wallpaper-actions";
 
-function EngineSection({ wallpaper, onSetEngine, onConvert, onRemix }: {
+function EngineSection({ wallpaper, onSetEngine }: {
   wallpaper: WallpaperData;
-  onRemix?: (wallpaper: WallpaperData) => void;
-  onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
-  onConvert?: (wallpaper: WallpaperData) => void;
+  onSetEngine?: (wallpaper: WallpaperData, engine: EngineChoice) => void;
 }) {
-  const native = playsNative(wallpaper);
+  const kind = wallpaperKind(wallpaper);
+  const choice = engineChoice(wallpaper);
   const segment = (on: boolean) =>
     "px-3 py-1.5 text-xs transition-colors " +
     (on ? "bg-accent text-white" : "text-foreground-muted hover:text-foreground");
+  const reason = fallbackReason(wallpaper);
   return (
-    <div className="space-y-2 rounded-lg border border-border bg-surface p-3">
-      <p className="text-xs font-medium uppercase tracking-wide text-foreground-muted">Engine</p>
-      {!wallpaper.workshopId ? (
+    <div className="mb-4 space-y-2 rounded-lg border border-border bg-surface p-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-foreground-muted">Play with</p>
+      {kind === "own" || kind === "store" ? (
         <p className="text-sm text-foreground-secondary">
           <span className="text-success">◆ Native.</span> Made for Mural; nothing to convert.
         </p>
-      ) : wallpaper.nativePath ? (
+      ) : kind === "native" ? (
         <>
-          <div className="inline-flex overflow-hidden rounded-md border border-border">
-            <button className={segment(native)} onClick={() => onSetEngine?.(wallpaper, "native")}>
-              ◆ Native
-            </button>
-            <button className={segment(!native)} onClick={() => onSetEngine?.(wallpaper, "wallpaper_engine")}>
-              ◇ Wallpaper Engine original
-            </button>
+          <div className="inline-flex overflow-hidden rounded-md border border-border" role="radiogroup">
+            {([
+              ["automatic", `Automatic (${automaticPlaysNative(wallpaper) ? "native" : "Wallpaper Engine"})`],
+              ["native", "◆ Native"],
+              ["wallpaper_engine", "◇ Wallpaper Engine"],
+            ] as [EngineChoice, string][]).map(([key, label]) => (
+              <button
+                key={key}
+                role="radio"
+                aria-checked={choice === key}
+                className={segment(choice === key)}
+                onClick={() => onSetEngine?.(wallpaper, key)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          {fallbackReason(wallpaper) ? (
+          {reason ? (
             <div className="space-y-1 text-xs">
               <p className="text-warning">
-                Playing the original automatically: the conversion left something out.
-                Choose Native to play it anyway.
+                Playing the original: the conversion left something out. Choose Native to play it anyway.
               </p>
               <ul className="list-disc space-y-0.5 pl-4 text-foreground-muted">
-                {fallbackReason(wallpaper)!.slice(0, 3).map((p) => (
+                {reason.slice(0, 3).map((p) => (
                   <li key={p} className="break-words">{p}</li>
                 ))}
               </ul>
             </div>
           ) : (
             <p className="text-xs text-foreground-muted">
-              Converted for Mural's own renderer. If it looks wrong, play the original;
-              Mural remembers the choice for this wallpaper.
+              {playsNative(wallpaper) ? "Plays in Mural's own renderer." : "Plays through linux-wallpaperengine."}{" "}
+              Automatic plays the native version unless its conversion left something out.
             </p>
-          )}
-          {onRemix && (
-            <Button size="sm" variant="outline" onClick={() => onRemix(wallpaper)}>
-              Remix in Studio
-            </Button>
           )}
         </>
       ) : (
@@ -80,14 +87,9 @@ function EngineSection({ wallpaper, onSetEngine, onConvert, onRemix }: {
             <span className="text-warning">◇ Wallpaper Engine.</span> Plays through linux-wallpaperengine.
           </p>
           <p className="text-xs text-foreground-muted">
-            Making it native gives a real desktop layer, the tray icon and pausing under
-            fullscreen apps. The original is kept.
+            Make native for a real desktop layer, the tray icon and pausing under fullscreen
+            apps. The original is kept.
           </p>
-          {onConvert && (
-            <Button size="sm" variant="outline" onClick={() => onConvert(wallpaper)}>
-              Make native
-            </Button>
-          )}
         </>
       )}
     </div>
@@ -99,30 +101,15 @@ interface WallpaperDetailProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   collections?: Collection[];
-  onApply: (wallpaper: WallpaperData) => void;
-  onPreview?: (wallpaper: WallpaperData) => void;
-  onToggleFavorite?: (wallpaper: WallpaperData) => void;
-  onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
-  onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
-  /** Choose which engine plays a converted Workshop wallpaper. */
-  onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
-  /** Convert a Workshop wallpaper so it can play natively. */
-  onConvert?: (wallpaper: WallpaperData) => void;
-  /** Copy the native version into a new Studio project. */
-  onRemix?: (wallpaper: WallpaperData) => void;
+  actions: WallpaperActionHandlers;
 }
 
 export function WallpaperDetail({
   wallpaper,
   open,
   onOpenChange,
-  onApply,
-  onPreview,
-  onToggleFavorite,
-  onOpenInWorkshop,
-  onSetEngine,
-  onConvert,
-  onRemix,
+  collections = [],
+  actions,
 }: WallpaperDetailProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
 
@@ -262,73 +249,60 @@ export function WallpaperDetail({
             )}
           </div>
 
-          {/* Engine: how a library wallpaper plays */}
-          {wallpaper.origin && (
-            <EngineSection wallpaper={wallpaper} onSetEngine={onSetEngine} onConvert={onConvert} onRemix={onRemix} />
+          {wallpaper.origin && wallpaperKind(wallpaper) !== "discover" && (
+            <EngineSection wallpaper={wallpaper} onSetEngine={actions.onSetEngine} />
           )}
 
-          {/* Actions */}
-          <div className="flex items-center gap-3">
-            <Button
-              size="lg"
-              className="gap-2"
-              onClick={() => onApply(wallpaper)}
-              disabled={isDownloading}
-            >
-              <Play className="size-4" />
-              {wallpaper.isDownloaded ? "Apply Wallpaper" : "Get & Set as wallpaper"}
-            </Button>
-
-            {onPreview && wallpaper.isDownloaded && (
-              <Button
-                variant="outline"
-                size="lg"
-                className="gap-2"
-                onClick={() => onPreview(wallpaper)}
-              >
-                <Eye className="size-4" />
-                Preview
-              </Button>
-            )}
-
-            {onToggleFavorite && (
-              <Button
-                variant={wallpaper.isFavorite ? "default" : "outline"}
-                size="lg"
-                className={cn(
+          {/* Actions: the same list as the card's menus */}
+          <div className="flex flex-wrap items-center gap-2">
+            {wallpaperActions(wallpaper, actions, collections, isDownloading)
+              .filter((a) => a.id !== "details" && a.id !== "engine")
+              .map((a) => {
+                const Icon = a.icon;
+                const look = cn(
                   "gap-2",
-                  wallpaper.isFavorite && "bg-accent/20 text-accent hover:bg-accent/30"
-                )}
-                onClick={() => onToggleFavorite(wallpaper)}
-              >
-                <Heart
-                  className={cn(
-                    "size-4",
-                    wallpaper.isFavorite && "fill-current"
-                  )}
-                />
-                {wallpaper.isFavorite ? "Favorited" : "Favorite"}
-              </Button>
-            )}
-
-            {onOpenInWorkshop && wallpaper.workshopId && (
-              <Button
-                variant="outline"
-                size="lg"
-                className="gap-2"
-                onClick={() => onOpenInWorkshop(wallpaper)}
-              >
-                <ExternalLink className="size-4" />
-                Steam Workshop
-              </Button>
-            )}
+                  a.danger && "text-error hover:text-error",
+                  a.active && "bg-accent/20 text-accent hover:bg-accent/30",
+                );
+                if (a.choices) {
+                  return (
+                    <DropdownMenu key={a.id}>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="outline" className={look} data-action={a.id}>
+                          <Icon className="size-4" />
+                          {a.label}…
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent>
+                        {a.choices.map((c) => (
+                          <DropdownMenuItem key={c.key} onClick={c.run}>{c.label}</DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  );
+                }
+                return (
+                  <Button
+                    key={a.id}
+                    variant={a.id === "set" ? "default" : "outline"}
+                    className={look}
+                    disabled={a.disabled}
+                    onClick={a.run}
+                    title={a.hint}
+                    data-action={a.id}
+                  >
+                    <Icon className={cn("size-4", a.active && "fill-current")} />
+                    {a.label}
+                  </Button>
+                );
+              })}
           </div>
 
-          {/* Downloaded status */}
-          {wallpaper.isDownloaded && (
+          {/* Discover: already in your Library */}
+          {!wallpaper.origin && wallpaper.isDownloaded && (
             <div className="mt-4 flex items-center gap-2 text-sm text-success">
               <div className="size-2 rounded-full bg-success" />
-              Already in your library
+              In your library
             </div>
           )}
         </div>

@@ -333,6 +333,9 @@ pub fn run() {
             commands::list_collections,
             commands::delete_collection,
             commands::add_to_collection,
+            commands::toggle_path_favorite,
+            commands::add_path_to_collection,
+            commands::get_path_marks,
             commands::get_library_stats,
             // System Service
             commands::install_service,

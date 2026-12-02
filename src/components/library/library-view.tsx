@@ -1,7 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { LibraryToolbar } from "./library-toolbar";
 import { CollectionTabs } from "./collection-tabs";
-import { WallpaperGrid, WallpaperDetail, playsNative, type WallpaperData, type Collection as WallpaperCollection } from "@/components/wallpaper";
+import {
+  WallpaperGrid,
+  WallpaperDetail,
+  playsNative,
+  type EngineChoice,
+  type WallpaperActionHandlers,
+  type WallpaperData,
+  type Collection as WallpaperCollection,
+} from "@/components/wallpaper";
 import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,6 +32,9 @@ import {
   getWallpaperWarnings,
   getServiceStatus,
   listCreatorWallpapers,
+  getPathMarks,
+  togglePathFavorite,
+  addPathToCollection,
   deleteCreatorWallpaper,
   convertWorkshopWallpaper,
   refreshLibraryPreviews,
@@ -36,8 +47,10 @@ import {
   type NewWallpaper,
   type LibrarySortBy,
   type CreatorWallpaper,
+  type PathMarks,
 } from "@/types/tauri";
 import { toast } from "sonner";
+import { publishProject } from "@/lib/publish";
 
 function libraryWallpaperToWallpaperData(
   wallpaper: Wallpaper
@@ -61,14 +74,14 @@ function libraryWallpaperToWallpaperData(
 /** Card id for a wallpaper made in Studio (not a library DB row). */
 const CREATED_PREFIX = "created:";
 
-function creatorWallpaperToWallpaperData(w: CreatorWallpaper): WallpaperData {
+function creatorWallpaperToWallpaperData(w: CreatorWallpaper, marks?: PathMarks): WallpaperData {
   return {
     id: CREATED_PREFIX + w.path,
     title: w.manifest.title || w.path.split("/").pop() || "Untitled",
     author: "You",
     previewUrl: w.manifest.preview ? `${w.path}/${w.manifest.preview}` : undefined,
     isDownloaded: true,
-    isFavorite: false,
+    isFavorite: !!marks?.favorites.includes(w.path),
     type: w.manifest.type,
     origin: "mine",
     nativePath: w.path,
@@ -85,6 +98,7 @@ interface MergeOptions {
   sortBy: LibrarySortBy;
   origin?: OriginFilter;
   engine?: EngineFilter;
+  marks?: PathMarks;
 }
 
 /**
@@ -102,11 +116,14 @@ export function mergeLibrary(
     (!opts.origin || opts.origin === "all" || w.origin === opts.origin) &&
     (!opts.engine || opts.engine === "any" || (opts.engine === "native") === playsNative(w));
   const steam = rows.map(libraryWallpaperToWallpaperData).filter(keep);
-  if (opts.favoritesOnly || opts.collection) return steam;
   const q = opts.query.trim().toLowerCase();
+  const inCollection = (path: string) =>
+    !!opts.marks?.collections.some(([c, p]) => c === opts.collection && p === path);
   const own = created
     .filter((w) => !w.manifest.source?.workshop_id)
-    .map(creatorWallpaperToWallpaperData)
+    .filter((w) => !opts.collection || inCollection(w.path))
+    .map((w) => creatorWallpaperToWallpaperData(w, opts.marks))
+    .filter((w) => !opts.favoritesOnly || w.isFavorite)
     .filter((w) => !q || w.title.toLowerCase().includes(q))
     .filter(keep);
   if (opts.sortBy === "title") {
@@ -154,8 +171,8 @@ function FilterChips<T extends string>({ chips, value, onChange }: {
 
 interface LibraryViewProps {
   isActive?: boolean;
-  /** Switch to Studio (after a remix). */
-  onOpenStudio?: () => void;
+  /** Switch to Studio, opening the given project if there is one. */
+  onOpenStudio?: (path?: string) => void;
 }
 
 /**
@@ -180,6 +197,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
   const [creatorWallpapers, setCreatorWallpapers] = useState<CreatorWallpaper[]>([]);
+  const [pathMarks, setPathMarks] = useState<PathMarks>({ favorites: [], collections: [] });
   const [creatorLoading, setCreatorLoading] = useState(false);
 
   // Sync state
@@ -281,6 +299,9 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   // Steam card below). Reloaded whenever the Library is shown.
   const loadCreated = useCallback(() => {
     setCreatorLoading(true);
+    getPathMarks()
+      .then(setPathMarks)
+      .catch((err) => console.error("Failed to load project favourites:", err));
     listCreatorWallpapers()
       .then(setCreatorWallpapers)
       .catch((err) => console.error("Failed to load creator wallpapers:", err))
@@ -412,6 +433,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
       sortBy,
       origin: originFilter,
       engine: engineFilter,
+      marks: pathMarks,
     },
   );
   const wallpaperData = allWallpaperData.slice(0, visibleCount);
@@ -486,7 +508,6 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   };
 
   const handleApply = (wallpaper: WallpaperData) => applyWith(wallpaper, false);
-  const handleApplyOriginal = (wallpaper: WallpaperData) => applyWith(wallpaper, true);
 
   const applyWith = async (wallpaper: WallpaperData, original: boolean) => {
     try {
@@ -550,11 +571,22 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
 
   // Handle toggle favorite (optimistic update)
   const handleToggleFavorite = (wallpaper: WallpaperData) => {
-    const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
-    if (!libraryWallpaper) {
-      toast.info("Favourites are for Workshop wallpapers for now");
+    if (wallpaper.id.startsWith(CREATED_PREFIX)) {
+      const path = wallpaper.id.slice(CREATED_PREFIX.length);
+      togglePathFavorite(path)
+        .then((on) => {
+          setPathMarks((m) => ({
+            ...m,
+            favorites: on ? [...m.favorites, path] : m.favorites.filter((p) => p !== path),
+          }));
+          toast.success(on ? "Added to favorites" : "Removed from favorites");
+          loadStats();
+        })
+        .catch((err) => toast.error(`Failed to update favorite: ${err}`));
       return;
     }
+    const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
+    if (!libraryWallpaper) return;
 
     const libraryId = libraryWallpaper.id;
     const currentState = libraryWallpaper.is_favorite;
@@ -596,13 +628,18 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   // Handle add to collection
   const handleAddToCollection = async (wallpaper: WallpaperData, collectionId: number) => {
     const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
-    if (!libraryWallpaper) {
-      toast.info("Collections are for Workshop wallpapers for now");
-      return;
-    }
+    const path = wallpaper.id.startsWith(CREATED_PREFIX)
+      ? wallpaper.id.slice(CREATED_PREFIX.length)
+      : null;
+    if (!libraryWallpaper && !path) return;
 
     try {
-      await addToCollection(collectionId, libraryWallpaper.id);
+      if (path) {
+        await addPathToCollection(collectionId, path);
+        setPathMarks((m) => ({ ...m, collections: [...m.collections, [collectionId, path]] }));
+      } else {
+        await addToCollection(collectionId, libraryWallpaper!.id);
+      }
       const collection = collections.find((c) => c.id === collectionId);
       toast.success(`Added to "${collection?.name}"`);
     } catch (err) {
@@ -654,10 +691,10 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   };
 
   // Choose which engine plays a converted Workshop wallpaper (remembered)
-  const handleSetEngine = async (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => {
+  const handleSetEngine = async (wallpaper: WallpaperData, engine: EngineChoice) => {
     const row = wallpapers.find((w) => String(w.id) === wallpaper.id);
     if (!row) return;
-    const preferred = engine;
+    const preferred = engine === "automatic" ? null : engine;
     try {
       await setPreferredEngine(row.id, preferred);
       setWallpapers((prev) =>
@@ -671,7 +708,9 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
       toast.success(
         engine === "native"
           ? `"${wallpaper.title}" plays natively`
-          : `"${wallpaper.title}" plays the Wallpaper Engine original`,
+          : engine === "wallpaper_engine"
+            ? `"${wallpaper.title}" plays the Wallpaper Engine original`
+            : `"${wallpaper.title}" picks its engine automatically`,
       );
     } catch (err) {
       toast.error(`Failed to save engine choice: ${err}`);
@@ -685,10 +724,49 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
       const project = await remixWallpaper(wallpaper.nativePath);
       toast.success(`Remixed into Studio as "${project.manifest.title}"`);
       setDetailOpen(false);
-      onOpenStudio?.();
+      onOpenStudio?.(project.path);
     } catch (err) {
       toast.error(`Remix failed: ${err}`);
     }
+  };
+
+  const createdPath = (w: WallpaperData) =>
+    w.id.startsWith(CREATED_PREFIX) ? w.id.slice(CREATED_PREFIX.length) : null;
+
+  const handleEditInStudio = (wallpaper: WallpaperData) => {
+    const path = createdPath(wallpaper);
+    if (!path) return;
+    setDetailOpen(false);
+    onOpenStudio?.(path);
+  };
+
+  const handlePublish = async (wallpaper: WallpaperData) => {
+    const project = creatorWallpapers.find((w) => w.path === createdPath(wallpaper));
+    if (!project) return;
+    await publishProject(project);
+    loadCreated();
+  };
+
+  // Remove: your own project is deleted, anything else leaves the Library
+  const handleRemove = (wallpaper: WallpaperData) => {
+    setDetailOpen(false);
+    if (createdPath(wallpaper)) void handleDeleteCreated(wallpaper);
+    else handleUnsubscribe(wallpaper);
+  };
+
+  const actionHandlers: WallpaperActionHandlers = {
+    onApply: handleApply,
+    onPreview: handlePreview,
+    onViewDetails: handleViewDetails,
+    onSetEngine: handleSetEngine,
+    onConvert: (w) => void handleConvertToMural(w),
+    onRemix: handleRemix,
+    onEditInStudio: handleEditInStudio,
+    onToggleFavorite: handleToggleFavorite,
+    onAddToCollection: handleAddToCollection,
+    onOpenInWorkshop: handleOpenInWorkshop,
+    onPublish: handlePublish,
+    onRemove: handleRemove,
   };
 
   // Delete a wallpaper made in Studio
@@ -800,17 +878,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
           wallpapers={wallpaperData}
           collections={wallpaperCollections}
           isLoading={loading || (creatorLoading && allWallpaperData.length === 0)}
-          showLibraryActions={true}
-          onApply={handleApply}
-          onPreview={handlePreview}
-          onViewDetails={handleViewDetails}
-          onToggleFavorite={handleToggleFavorite}
-          onUnsubscribe={handleUnsubscribe}
-          onAddToCollection={handleAddToCollection}
-          onOpenInWorkshop={handleOpenInWorkshop}
-          onConvertToMural={handleConvertToMural}
-          onApplyOriginal={handleApplyOriginal}
-          onDelete={handleDeleteCreated}
+          actions={actionHandlers}
           hasMore={hasMore}
           onLoadMore={handleLoadMore}
           emptyState={
@@ -836,14 +904,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
         open={detailOpen}
         onOpenChange={setDetailOpen}
         collections={wallpaperCollections}
-        onApply={handleApply}
-        onPreview={handlePreview}
-        onToggleFavorite={handleToggleFavorite}
-        onAddToCollection={handleAddToCollection}
-        onOpenInWorkshop={handleOpenInWorkshop}
-        onSetEngine={handleSetEngine}
-        onConvert={handleConvertToMural}
-        onRemix={handleRemix}
+        actions={actionHandlers}
       />
 
       {/* Service Install Dialog */}

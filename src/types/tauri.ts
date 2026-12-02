@@ -447,6 +447,25 @@ export async function addToCollection(collectionId: number, wallpaperId: number)
   return apiCall('add_to_collection', { collectionId, wallpaperId });
 }
 
+/** Favourites and collections of wallpapers made in Studio, keyed by path. */
+export interface PathMarks {
+  favorites: string[];
+  /** [collection id, project path] */
+  collections: [number, string][];
+}
+
+export async function togglePathFavorite(path: string): Promise<boolean> {
+  return apiCall('toggle_path_favorite', { path });
+}
+
+export async function addPathToCollection(collectionId: number, path: string): Promise<void> {
+  return apiCall('add_path_to_collection', { collectionId, path });
+}
+
+export async function getPathMarks(): Promise<PathMarks> {
+  return apiCall('get_path_marks');
+}
+
 export async function getLibraryStats(): Promise<LibraryStats> {
   return apiCall('get_library_stats');
 }
