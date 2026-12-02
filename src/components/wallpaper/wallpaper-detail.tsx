@@ -171,7 +171,7 @@ export function WallpaperDetail({
           )}
 
           {/* Mural-native wallpapers play live while the dialog is open */}
-          <LivePreview path={livePath} active={open} delayMs={0} className="object-contain" />
+          <LivePreview path={livePath} active={open} delayMs={0} priority={1} className="object-contain" />
 
           {/* Download Progress Overlay */}
           {isDownloading && (

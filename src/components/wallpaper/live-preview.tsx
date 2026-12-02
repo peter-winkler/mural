@@ -16,6 +16,7 @@ export function LivePreview({
   active,
   className,
   delayMs = 200,
+  priority = 0,
 }: {
   /** Wallpaper directory holding mural.json. */
   path?: string;
@@ -23,6 +24,8 @@ export function LivePreview({
   className?: string;
   /** Wait before starting, so sweeping the pointer across a grid starts nothing. */
   delayMs?: number;
+  /** A higher one (the detail dialog) is never displaced by a lower one (a card behind it). */
+  priority?: number;
 }) {
   const [content, setContent] = useState<PreviewContent | null>(null);
   const [shown, setShown] = useState(false);
@@ -35,11 +38,11 @@ export function LivePreview({
       try {
         const c = await cachedPreview(path);
         if (cancelled || !c) return;
-        claim(token, () => {
+        const won = claim(token, priority, () => {
           setContent(null);
           setShown(false);
         });
-        setContent(c);
+        if (won) setContent(c);
       } catch (e) {
         console.warn("Live preview unavailable:", e);
       }
@@ -51,7 +54,7 @@ export function LivePreview({
       setContent(null);
       setShown(false);
     };
-  }, [active, path, delayMs]);
+  }, [active, path, delayMs, priority]);
 
   if (!content) return null;
   const layer = cn(
@@ -80,11 +83,16 @@ export function LivePreview({
 
 // ── One live preview at a time ───────────────────────────────────────────────
 
-let owner: { token: object; stop: () => void } | null = null;
+let owner: { token: object; priority: number; stop: () => void } | null = null;
 
-function claim(token: object, stop: () => void) {
-  if (owner && owner.token !== token) owner.stop();
-  owner = { token, stop };
+/** Take the single live slot unless a higher-priority preview holds it. */
+function claim(token: object, priority: number, stop: () => void): boolean {
+  if (owner && owner.token !== token) {
+    if (owner.priority > priority) return false;
+    owner.stop();
+  }
+  owner = { token, priority, stop };
+  return true;
 }
 
 function release(token: object) {
