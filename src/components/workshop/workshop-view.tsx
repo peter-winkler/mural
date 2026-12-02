@@ -1,14 +1,29 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { FilterBar, type FilterOption } from "./filter-bar";
+import { cn } from "@/lib/utils";
+import { BrowseFilterSidebar } from "./browse-filters";
+import { DiscoverHome } from "./discover-home";
+import {
+  defaultFilters,
+  describe,
+  loadPinned,
+  monitorTags,
+  savePinned,
+  SORTS,
+  toWorkshopQuery,
+  TREND_WINDOWS,
+  type BrowseFilters,
+} from "./browse-model";
 import {
   WallpaperGrid,
   WallpaperDetail,
   type WallpaperActionHandlers,
   type WallpaperData,
 } from "@/components/wallpaper";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, Pin, Search, X } from "lucide-react";
 import {
-  searchWorkshop,
+  queryWorkshop,
+  getAvailableMonitors,
+  type MonitorInfo,
   downloadWallpaper,
   isWallpaperDownloaded,
   getWallpaperPath,
@@ -19,41 +34,12 @@ import {
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
   type WorkshopItem,
-  type SortType,
-  type TimePeriod,
   listLibrary,
   deleteFromLibrary,
 } from "@/types/tauri";
 import { toast } from "sonner";
 
-// Common Wallpaper Engine categories (exact tag names from Steam Workshop)
-const CATEGORIES: FilterOption[] = [
-  { value: "Anime", label: "Anime" },
-  { value: "Abstract", label: "Abstract" },
-  { value: "Nature", label: "Nature" },
-  { value: "Sci-Fi", label: "Sci-Fi" },
-  { value: "Fantasy", label: "Fantasy" },
-  { value: "Game", label: "Gaming" },
-  { value: "Relaxing", label: "Relaxing" },
-  { value: "MMD", label: "MMD" },
-  { value: "Landscape", label: "Landscape" },
-  { value: "Girls", label: "Girls" },
-  { value: "Technology", label: "Technology" },
-  { value: "Cyberpunk", label: "Cyberpunk" },
-];
-
-// Common wallpaper resolutions (exact tag names from Steam Workshop)
-const RESOLUTIONS: FilterOption[] = [
-  { value: "1920 x 1080", label: "1920×1080 (FHD)" },
-  { value: "2560 x 1440", label: "2560×1440 (QHD)" },
-  { value: "3840 x 2160", label: "3840×2160 (4K)" },
-  { value: "Ultrawide 2560 x 1080", label: "Ultrawide 21:9" },
-  { value: "Ultrawide 3440 x 1440", label: "Ultrawide QHD" },
-  { value: "Dual 3840 x 1080", label: "Dual Monitor" },
-  { value: "Triple 5760 x 1080", label: "Triple Monitor" },
-];
-
-function workshopItemToWallpaperData(
+export function workshopItemToWallpaperData(
   item: WorkshopItem,
   isDownloaded: boolean = false,
   downloadProgress?: { progress: number; message?: string }
@@ -95,13 +81,20 @@ function workshopItemToWallpaperData(
 }
 
 export function WorkshopView() {
-  // Filter state
-  const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState<SortType>("popular");
-  const [timePeriod, setTimePeriod] = useState<TimePeriod>(null);
-  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
-  const [selectedResolutions, setSelectedResolutions] = useState<string[]>([]);
-  const [safeMode, setSafeMode] = useState(true); // Default to safe mode enabled
+  const [tab, setTab] = useState<"discover" | "browse">("discover");
+  const [filters, setFilters] = useState<BrowseFilters>(defaultFilters);
+  const [searchText, setSearchText] = useState("");
+  const [matureAllowed, setMatureAllowed] = useState(() => localStorage.getItem("mural.workshop.mature") === "1");
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [total, setTotal] = useState(0);
+  const [pinsVersion, setPinsVersion] = useState(0);
+
+  useEffect(() => {
+    getAvailableMonitors().then(setMonitors).catch(() => setMonitors([]));
+  }, []);
+  useEffect(() => {
+    localStorage.setItem("mural.workshop.mature", matureAllowed ? "1" : "0");
+  }, [matureAllowed]);
 
   // Data state
   const [items, setItems] = useState<WorkshopItem[]>([]);
@@ -122,17 +115,7 @@ export function WorkshopView() {
   // Track loaded IDs to prevent duplicates
   const loadedIdsRef = useRef(new Set<string>());
   const isLoadingRef = useRef(false);
-  const hasInitializedRef = useRef(false);
-  const itemsPerPage = 20;
-
-  // Track current filter values to detect actual changes
-  const currentFiltersRef = useRef({
-    sortBy,
-    timePeriod,
-    selectedCategories: [...selectedCategories],
-    selectedResolutions: [...selectedResolutions],
-    safeMode,
-  });
+  const itemsPerPage = 24;
 
   // Load items
   const loadItems = useCallback(
@@ -153,18 +136,9 @@ export function WorkshopView() {
       setError("");
 
       try {
-        // Build tags array from selected filters
-        // Add "Everyone" tag when safe mode is enabled to exclude mature content
-        const tags = [
-          ...selectedCategories,
-          ...selectedResolutions,
-          ...(safeMode ? ["Everyone"] : []),
-        ];
-
-        // Use null query for popular/browse mode
-        const query = searchQuery || null;
-
-        const results = await searchWorkshop(query, page, itemsPerPage, tags, sortBy, timePeriod);
+        const page_ = await queryWorkshop(toWorkshopQuery(filters, page, itemsPerPage, monitors));
+        const results = page_.items;
+        setTotal(page_.total);
 
         // Filter out duplicates
         const newItems = results.filter(
@@ -202,18 +176,10 @@ export function WorkshopView() {
           setItems((prev) => [...prev, ...newItems]);
         }
 
-        // Check if there are more items to load
-        setHasMore(results.length === itemsPerPage);
+        setHasMore(page_.has_more);
       } catch (err) {
         console.error("Failed to load workshop items:", err);
-        const errorMsg = String(err);
-        if (errorMsg.includes("Forbidden") || errorMsg.includes("key=")) {
-          setError(
-            "Search requires a Steam API key. Browse popular wallpapers instead, or add your Steam Web API key in Settings."
-          );
-        } else {
-          setError(`Failed to load wallpapers: ${errorMsg}`);
-        }
+        setError(String(err));
         setHasMore(false);
       } finally {
         setLoading(false);
@@ -223,60 +189,54 @@ export function WorkshopView() {
         }
       }
     },
-    [searchQuery, sortBy, timePeriod, selectedCategories, selectedResolutions, safeMode]
+    [filters, monitors]
   );
 
-  // Reset and reload when filters change
+  // Reload whenever the search changes while Browse is showing.
+  const lastQueryRef = useRef("");
   useEffect(() => {
-    // Check if filters actually changed (avoid re-render-triggered reloads)
-    const prev = currentFiltersRef.current;
-    const categoriesChanged = JSON.stringify(prev.selectedCategories) !== JSON.stringify(selectedCategories);
-    const resolutionsChanged = JSON.stringify(prev.selectedResolutions) !== JSON.stringify(selectedResolutions);
-    const sortChanged = prev.sortBy !== sortBy;
-    const timePeriodChanged = prev.timePeriod !== timePeriod;
-    const safeModeChanged = prev.safeMode !== safeMode;
-
-    const filtersActuallyChanged = categoriesChanged || resolutionsChanged || sortChanged || timePeriodChanged || safeModeChanged;
-
-    // On first run (initialization), load items
-    if (!hasInitializedRef.current) {
-      hasInitializedRef.current = true;
-      loadItems(1, true);
-      return;
-    }
-
-    // Skip if filters haven't actually changed (just a re-render)
-    if (!filtersActuallyChanged) {
-      return;
-    }
-
-    // Update the ref to track current filter values
-    currentFiltersRef.current = {
-      sortBy,
-      timePeriod,
-      selectedCategories: [...selectedCategories],
-      selectedResolutions: [...selectedResolutions],
-      safeMode,
-    };
-
+    if (tab !== "browse") return;
+    const sig = JSON.stringify([filters, monitors.length]);
+    if (sig === lastQueryRef.current) return;
+    lastQueryRef.current = sig;
     setItems([]);
     setCurrentPage(1);
     setHasMore(true);
     setError("");
-    // loadedIdsRef is cleared inside loadItems when isInitialLoad=true
     loadItems(1, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortBy, timePeriod, selectedCategories, selectedResolutions, safeMode]);
+  }, [tab, filters, monitors, loadItems]);
 
-  // Handle search
-  const handleSearch = () => {
-    setItems([]);
-    setCurrentPage(1);
-    setHasMore(true);
-    setError("");
-    // loadedIdsRef is cleared inside loadItems when isInitialLoad=true
-    loadItems(1, true);
+  const updateFilters = (f: BrowseFilters) => {
+    // A search without text can't be ranked by relevance.
+    if (f.sort === "relevance" && !f.text.trim()) f = { ...f, sort: "trend" };
+    setFilters(f);
   };
+  const submitSearch = () => {
+    const text = searchText.trim();
+    updateFilters({ ...filters, text, sort: text && filters.sort === "trend" ? "relevance" : filters.sort });
+  };
+  const openInBrowse = (f: BrowseFilters) => {
+    setSearchText(f.text);
+    setFilters(f);
+    setTab("browse");
+  };
+  const pinSearch = () => {
+    const rows = loadPinned();
+    rows.push({ id: String(Date.now()), title: describe(filters), filters });
+    savePinned(rows);
+    setPinsVersion((v) => v + 1);
+    toast.success(`Pinned "${describe(filters)}" to Discover`);
+  };
+
+  /** Mark which of these are already in the Library. */
+  const noteItems = useCallback((list: WorkshopItem[]) => {
+    Promise.all(list.map((i) => isWallpaperDownloaded(i.publishedfileid).then((d) => (d ? i.publishedfileid : null)).catch(() => null))).then(
+      (ids) => {
+        const owned = ids.filter((x): x is string => !!x);
+        if (owned.length) setDownloadedIds((prev) => new Set([...prev, ...owned]));
+      },
+    );
+  }, []);
 
   // Load more for infinite scroll
   const handleLoadMore = useCallback(() => {
@@ -288,7 +248,9 @@ export function WorkshopView() {
   }, [currentPage, isLoadingMore, loading, hasMore, loadItems]);
 
   // Convert items to WallpaperData
-  const wallpapers: WallpaperData[] = items.map((item) =>
+  const wallpapers: WallpaperData[] = items
+    .filter((item) => !(filters.hideOwned && downloadedIds.has(item.publishedfileid)))
+    .map((item) =>
     workshopItemToWallpaperData(
       item,
       downloadedIds.has(item.publishedfileid),
@@ -513,64 +475,140 @@ export function WorkshopView() {
       });
   };
 
+  const toCard = useCallback(
+    (item: WorkshopItem) =>
+      workshopItemToWallpaperData(item, downloadedIds.has(item.publishedfileid), downloadProgress.get(item.publishedfileid)),
+    [downloadedIds, downloadProgress],
+  );
+  const myMonitors = monitorTags(monitors).filter((t) => t !== "Dynamic resolution").join(", ") || "unknown";
+  const chips = activeChips(filters, updateFilters);
+  const sortLabel =
+    (SORTS.find((x) => x.value === filters.sort)?.label ?? "") +
+    (filters.sort === "trend" ? ` · ${TREND_WINDOWS.find((w) => w.days === filters.days)?.label ?? ""}` : "");
+
   return (
-    <div className="flex flex-col h-full">
-      {/* Filter Bar */}
-      <div className="shrink-0 p-4 border-b border-border">
-        <FilterBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          onSearch={handleSearch}
-          sortBy={sortBy}
-          onSortChange={(newSort) => {
-            setSortBy(newSort);
-            // Reset time period when switching away from trending
-            if (newSort !== "trending" && timePeriod !== null) {
-              setTimePeriod(null);
-            }
-          }}
-          timePeriod={timePeriod}
-          onTimePeriodChange={setTimePeriod}
-          selectedCategories={selectedCategories}
-          onCategoriesChange={setSelectedCategories}
-          selectedResolutions={selectedResolutions}
-          onResolutionsChange={setSelectedResolutions}
-          categories={CATEGORIES}
-          resolutions={RESOLUTIONS}
-          safeMode={safeMode}
-          onSafeModeChange={setSafeMode}
-        />
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-1 px-4 pt-3">
+        {(["discover", "browse"] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={cn(
+              "rounded-md px-3 py-1 text-sm capitalize",
+              tab === t ? "bg-accent text-accent-foreground font-medium" : "text-foreground-muted hover:text-foreground",
+            )}
+          >
+            {t}
+          </button>
+        ))}
       </div>
 
-      {/* Error Banner */}
-      {error && (
-        <div className="mx-4 mt-4 p-4 rounded-lg bg-error/10 border border-error/30 flex items-start gap-3">
-          <AlertCircle className="size-5 text-error shrink-0 mt-0.5" />
-          <p className="text-sm text-error">{error}</p>
+      {tab === "discover" && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3">
+          <DiscoverHome
+            active={tab === "discover"}
+            matureAllowed={matureAllowed}
+            monitors={monitors}
+            toCard={toCard}
+            actions={actionHandlers}
+            onItems={noteItems}
+            onSeeAll={openInBrowse}
+            pinsVersion={pinsVersion}
+          />
         </div>
       )}
 
-      {/* Grid */}
-      <div className="flex-1 min-h-0 p-4">
-        <WallpaperGrid
-          wallpapers={wallpapers}
-          isLoading={loading}
-          showInLibraryBadge={true}
-          actions={actionHandlers}
-          onLoadMore={handleLoadMore}
-          hasMore={hasMore}
-          emptyState={
-            <div className="text-center py-12">
-              <p className="text-lg font-medium text-foreground-secondary">
-                No wallpapers found
-              </p>
-              <p className="text-sm text-foreground-muted mt-1">
-                Try adjusting your search or filters
-              </p>
+      {tab === "browse" && (
+        <div className="flex min-h-0 flex-1 gap-4 px-4 pt-3">
+          <aside
+            className={cn(
+              "w-60 shrink-0 overflow-y-auto rounded-lg border border-border bg-surface px-2 py-1",
+              filters.collection && "pointer-events-none opacity-40",
+            )}
+            title={filters.collection ? "A collection is shown as its creator ordered it; remove the collection chip to filter" : undefined}
+          >
+            <BrowseFilterSidebar
+              filters={filters}
+              onChange={updateFilters}
+              monitorLabel={myMonitors}
+              matureAllowed={matureAllowed}
+              onMatureAllowedChange={setMatureAllowed}
+            />
+          </aside>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <form
+              className="flex shrink-0 items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitSearch();
+              }}
+            >
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-foreground-muted" />
+                <input
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Search titles, descriptions and tags…"
+                  className="w-full rounded-md border border-border bg-background py-1.5 pl-9 pr-3 text-sm"
+                />
+              </div>
+              <label className="flex items-center gap-1 whitespace-nowrap text-xs text-foreground-muted">
+                <input type="checkbox" checked={filters.exact} onChange={(e) => updateFilters({ ...filters, exact: e.target.checked })} />
+                Exact phrase
+              </label>
+              <button type="submit" className="rounded-md bg-accent px-3 py-1.5 text-sm text-accent-foreground">
+                Search
+              </button>
+              <button
+                type="button"
+                onClick={pinSearch}
+                className="flex items-center gap-1 whitespace-nowrap rounded-md border border-border px-2.5 py-1.5 text-xs hover:border-accent"
+                title="Show this search as a row on Discover"
+              >
+                <Pin className="size-3.5" /> Pin as Discover row
+              </button>
+            </form>
+
+            <div className="mt-2 flex min-h-6 shrink-0 flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-foreground-muted">{filters.collection ? "In collection order" : sortLabel}</span>
+              {chips}
+              {chips.length > 0 && (
+                <button type="button" className="text-foreground-muted hover:text-foreground" onClick={() => { setSearchText(""); updateFilters(defaultFilters()); }}>
+                  Clear all
+                </button>
+              )}
+              <span className="ml-auto text-foreground-muted">
+                {total > 0 && `${total.toLocaleString()} ${filters.creator || filters.collection ? "wallpapers" : "matches"}`}
+              </span>
             </div>
-          }
-        />
-      </div>
+
+            {error && (
+              <div className="mt-2 flex items-start gap-3 rounded-lg border border-error/30 bg-error/10 p-3">
+                <AlertCircle className="mt-0.5 size-4 shrink-0 text-error" />
+                <p className="text-sm text-error">{error}</p>
+              </div>
+            )}
+
+            <div className="mt-2 min-h-0 flex-1">
+              <WallpaperGrid
+                wallpapers={wallpapers}
+                isLoading={loading}
+                showInLibraryBadge={true}
+                actions={actionHandlers}
+                onLoadMore={handleLoadMore}
+                hasMore={hasMore}
+                emptyState={
+                  <div className="py-12 text-center">
+                    <p className="text-lg font-medium text-foreground-secondary">No wallpapers found</p>
+                    <p className="mt-1 text-sm text-foreground-muted">Try removing a filter</p>
+                  </div>
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Detail Modal */}
       <WallpaperDetail
@@ -582,4 +620,46 @@ export function WorkshopView() {
 
     </div>
   );
+}
+
+/** Removable chips for every active filter. */
+function activeChips(f: BrowseFilters, set: (f: BrowseFilters) => void) {
+  const chip = (key: string, label: string, onRemove: () => void, negative = false) => (
+    <button
+      key={key}
+      type="button"
+      onClick={onRemove}
+      className={cn(
+        "flex items-center gap-1 rounded-full border px-2 py-0.5",
+        negative ? "border-error/50 bg-error/15" : "border-accent bg-accent/15",
+      )}
+    >
+      {label}
+      <X className="size-3 opacity-70" />
+    </button>
+  );
+  const out = [];
+  if (f.creator) out.push(chip("creator", `By ${f.creator.name}`, () => set({ ...f, creator: null })));
+  if (f.collection) out.push(chip("collection", `Collection: ${f.collection.title}`, () => set({ ...f, collection: null })));
+  if (f.text) out.push(chip("text", `“${f.text}”${f.exact ? " (exact)" : ""}`, () => set({ ...f, text: "", sort: f.sort === "relevance" ? "trend" : f.sort })));
+  for (const key of ["type", "genre", "features"] as const) {
+    for (const [tag, s] of Object.entries(f[key])) {
+      out.push(
+        chip(`${key}-${tag}`, s === -1 ? `not ${tag}` : tag, () => {
+          const next = { ...f[key] };
+          delete next[tag];
+          set({ ...f, [key]: next });
+        }, s === -1),
+      );
+    }
+  }
+  if (Object.values(f.genre).filter((v) => v === 1).length > 1) out.push(<span key="gm" className="text-foreground-muted">genres: match {f.genreMatchAll ? "all" : "any"}</span>);
+  if (f.fitsMyMonitors) out.push(chip("fit", "Fits my monitors", () => set({ ...f, fitsMyMonitors: false })));
+  for (const r of f.resolutions) out.push(chip(`res-${r}`, r, () => set({ ...f, resolutions: f.resolutions.filter((x) => x !== r) })));
+  if (!(f.ages.length === 1 && f.ages[0] === "Everyone")) out.push(chip("ages", f.ages.join(" + "), () => set({ ...f, ages: ["Everyone"] })));
+  if (f.released !== "any") out.push(chip("rel", `Released: past ${f.released}`, () => set({ ...f, released: "any" })));
+  if (f.updated !== "any") out.push(chip("upd", `Updated: past ${f.updated}`, () => set({ ...f, updated: "any" })));
+  if (f.hideOwned) out.push(chip("own", "Not in my library", () => set({ ...f, hideOwned: false })));
+  if (f.includePresets) out.push(chip("pre", "Including presets", () => set({ ...f, includePresets: false })));
+  return out;
 }

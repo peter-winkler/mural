@@ -169,20 +169,63 @@ export interface WallpiperStatus {
 // Workshop API Commands
 // ============================================================================
 
-export type SortType = 'popular' | 'recent' | 'trending';
+export type WorkshopSortKey =
+  | 'trend' | 'top_rated' | 'most_subscribed' | 'most_upvoted'
+  | 'newest' | 'recently_updated' | 'relevance' | 'friends_favorites';
 
-/** Time period for filtering workshop results (in days) */
-export type TimePeriod = 1 | 3 | 7 | null;
+/** One Workshop search (mirrors steam::query::WorkshopQuery). */
+export interface WorkshopQuery {
+  text?: string | null;
+  exact?: boolean;
+  sort?: WorkshopSortKey;
+  /** Trend window, 1..365 days. */
+  days?: number | null;
+  allTags?: string[];
+  /** Each group needs at least one of its tags. */
+  anyOf?: string[][];
+  excludedTags?: string[];
+  /** Allowed age ratings; empty = Everyone only. */
+  ages?: string[];
+  includePresets?: boolean;
+  createdAfter?: number | null;
+  createdBefore?: number | null;
+  updatedAfter?: number | null;
+  updatedBefore?: number | null;
+  creator?: string | null;
+  collection?: string | null;
+  page: number;
+  perPage: number;
+}
 
-export async function searchWorkshop(
-  query: string | null,
-  page: number,
-  perPage: number,
-  tags: string[],
-  sortBy?: SortType,
-  days?: TimePeriod
-): Promise<WorkshopItem[]> {
-  return apiCall('search_workshop', { query, page, perPage, tags, sortBy, days });
+export interface WorkshopPage {
+  items: WorkshopItem[];
+  total: number;
+  has_more: boolean;
+}
+
+/** One curated row from Wallpaper Engine's Discover feed. */
+export interface DiscoverEntry {
+  category: 'creator' | 'keyword' | 'collection';
+  itemid?: string | null;
+  keyword?: string | null;
+  exact: boolean;
+  querytypes: string[];
+  tags: string[];
+  includetags: string[];
+  excludetags: string[];
+  coversubmission?: string | null;
+}
+
+export async function queryWorkshop(query: WorkshopQuery): Promise<WorkshopPage> {
+  return apiCall('query_workshop', { query });
+}
+
+export async function getWorkshopDiscover(): Promise<DiscoverEntry[]> {
+  return apiCall('get_workshop_discover', {});
+}
+
+export async function getWorkshopItems(ids: string[]): Promise<WorkshopItem[]> {
+  return apiCall('get_workshop_items', { ids });
 }
 
 export async function getWorkshopDetails(workshopIds: string[]): Promise<WorkshopItem[]> {

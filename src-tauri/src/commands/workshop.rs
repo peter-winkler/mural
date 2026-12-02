@@ -1,67 +1,10 @@
 //! Steam Workshop API commands for searching and browsing wallpapers.
 
-use crate::steam::{SearchParams, SortType, WorkshopItem};
+use crate::steam::WorkshopItem;
 use crate::AppState;
 use tauri::State;
 
 use super::CommandResultExt;
-
-#[tauri::command]
-pub async fn search_workshop(
-    query: Option<String>,
-    page: u32,
-    per_page: u32,
-    tags: Vec<String>,
-    sort_by: Option<String>,
-    days: Option<u32>,
-    state: State<'_, AppState>,
-) -> Result<Vec<WorkshopItem>, String> {
-    log::info!(
-        "search_workshop called: query={:?}, page={}, per_page={}, tags={:?}, sort_by={:?}, days={:?}",
-        query,
-        page,
-        per_page,
-        tags,
-        sort_by,
-        days
-    );
-
-    let sort_type = parse_sort_type(sort_by.as_deref());
-
-    let params = SearchParams {
-        query,
-        page,
-        per_page,
-        tags,
-        sort_by: sort_type,
-        days,
-    };
-
-    let items = state
-        .workshop_client
-        .search_items(params)
-        .await
-        .map_cmd_err("Failed to search workshop")?;
-
-    let enriched_items = state
-        .workshop_client
-        .enrich_with_creator_names(items)
-        .await
-        .map_cmd_err("Failed to enrich creator names")?;
-
-    log::info!("search_workshop returned {} items", enriched_items.len());
-    for (i, item) in enriched_items.iter().take(3).enumerate() {
-        log::info!(
-            "  Item {}: {} by {} (ID: {})",
-            i + 1,
-            item.title,
-            item.creator,
-            item.publishedfileid
-        );
-    }
-
-    Ok(enriched_items)
-}
 
 #[tauri::command]
 pub async fn get_workshop_details(
@@ -79,62 +22,6 @@ pub async fn get_workshop_details(
         .enrich_with_creator_names(items)
         .await
         .map_cmd_err("Failed to enrich creator names")
-}
-
-#[tauri::command]
-pub async fn get_popular_workshop(
-    count: u32,
-    sort_by: Option<String>,
-    days: Option<u32>,
-    state: State<'_, AppState>,
-) -> Result<Vec<WorkshopItem>, String> {
-    log::info!(
-        "get_popular_workshop called: count={}, sort_by={:?}, days={:?}",
-        count,
-        sort_by,
-        days
-    );
-
-    let sort_type = parse_sort_type(sort_by.as_deref());
-
-    let params = SearchParams {
-        query: None,
-        page: 1,
-        per_page: count,
-        tags: Vec::new(),
-        sort_by: sort_type,
-        days,
-    };
-
-    let items = state
-        .workshop_client
-        .search_items(params)
-        .await
-        .map_cmd_err("Failed to get popular items")?;
-
-    log::info!("get_popular_workshop returned {} items", items.len());
-    for (i, item) in items.iter().take(3).enumerate() {
-        log::info!(
-            "  Item {}: {} (ID: {})",
-            i + 1,
-            item.title,
-            item.publishedfileid
-        );
-    }
-
-    Ok(items)
-}
-
-#[tauri::command]
-pub async fn get_recent_workshop(
-    count: u32,
-    state: State<'_, AppState>,
-) -> Result<Vec<WorkshopItem>, String> {
-    state
-        .workshop_client
-        .get_recent_items(count)
-        .await
-        .map_cmd_err("Failed to get recent items")
 }
 
 #[tauri::command]
@@ -185,11 +72,49 @@ pub async fn unsubscribe_from_workshop(
     Ok(())
 }
 
-/// Parse sort_by string to SortType enum
-fn parse_sort_type(sort_by: Option<&str>) -> SortType {
-    match sort_by {
-        Some("recent") => SortType::RankedByPublicationDate,
-        Some("trending") => SortType::RankedByTrend,
-        _ => SortType::RankedByVote,
-    }
+/// Browse the Workshop with every filter and ordering Steam supports.
+#[tauri::command]
+pub async fn query_workshop(
+    query: crate::steam::query::WorkshopQuery,
+    state: State<'_, AppState>,
+) -> Result<crate::steam::query::WorkshopPage, String> {
+    let mut page = state
+        .workshop_client
+        .query(&query)
+        .await
+        .map_cmd_err("Workshop search failed")?;
+    page.items = state
+        .workshop_client
+        .enrich_with_creator_names(page.items)
+        .await
+        .map_cmd_err("Failed to enrich creator names")?;
+    Ok(page)
+}
+
+/// Wallpaper Engine's curated Discover rows (creators, themes, collections).
+/// Empty when the feed is unreachable; Mural's own rows still show.
+#[tauri::command]
+pub async fn get_workshop_discover(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::steam::query::DiscoverEntry>, String> {
+    let client = &state.workshop_client;
+    Ok(client.explore.get(&client.client).await)
+}
+
+/// Full details (tags, votes, creator names) for specific items, e.g. Discover covers.
+#[tauri::command]
+pub async fn get_workshop_items(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<WorkshopItem>, String> {
+    let items = state
+        .workshop_client
+        .get_details_full(&ids)
+        .await
+        .map_cmd_err("Failed to load Workshop items")?;
+    state
+        .workshop_client
+        .enrich_with_creator_names(items)
+        .await
+        .map_cmd_err("Failed to enrich creator names")
 }

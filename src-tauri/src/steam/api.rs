@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
 const STEAM_API_BASE: &str = "https://api.steampowered.com";
 const KEYRING_SERVICE: &str = "mural";
 const KEYRING_API_KEY: &str = "steam-api-key";
@@ -45,13 +44,19 @@ pub struct WorkshopItem {
     #[serde(default)]
     pub description: Option<String>,
     pub creator: String,
-    #[serde(deserialize_with = "deserialize_number_from_string")]
+    #[serde(default, deserialize_with = "deserialize_number_from_string")]
     pub file_size: u64,
+    #[serde(default)]
     pub preview_url: String,
+    #[serde(default)]
     pub time_created: i64,
+    #[serde(default)]
     pub time_updated: i64,
+    #[serde(default)]
     pub subscriptions: u32,
+    #[serde(default)]
     pub favorited: u32,
+    #[serde(default)]
     pub views: u32,
     #[serde(default)]
     pub tags: Vec<WorkshopTag>,
@@ -65,9 +70,16 @@ where
 {
     use serde::de::{Error, Unexpected};
 
-    let s = String::deserialize(deserializer)?;
-    s.parse::<u64>()
-        .map_err(|_| Error::invalid_value(Unexpected::Str(&s), &"a number string"))
+    // Steam sends this as a string from some endpoints and a number from others.
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .ok_or_else(|| Error::custom("file_size is not an unsigned integer")),
+        serde_json::Value::String(s) => s
+            .parse::<u64>()
+            .map_err(|_| Error::invalid_value(Unexpected::Str(&s), &"a number string")),
+        _ => Ok(0),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,17 +95,6 @@ pub struct VoteData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchParams {
-    pub query: Option<String>,
-    pub page: u32,
-    pub per_page: u32,
-    pub tags: Vec<String>,
-    pub sort_by: SortType,
-    /// For trend queries: time period in days (1-7). Also affects "most subscribed" queries.
-    pub days: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SteamPlayer {
     pub steamid: String,
     pub personaname: String,
@@ -101,29 +102,11 @@ pub struct SteamPlayer {
     pub avatarfull: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum SortType {
-    RankedByVote,
-    RankedByPublicationDate,
-    RankedByTrend,
-}
-
-impl Default for SearchParams {
-    fn default() -> Self {
-        Self {
-            query: None,
-            page: 1,
-            per_page: 50,
-            tags: Vec::new(),
-            sort_by: SortType::RankedByVote,
-            days: None,
-        }
-    }
-}
-
 pub struct WorkshopClient {
-    client: Client,
+    pub(crate) client: Client,
     api_key: Arc<RwLock<Option<String>>>,
+    /// Wallpaper Engine's Discover feed, cached.
+    pub(crate) explore: super::query::ExploreCache,
 }
 
 impl WorkshopClient {
@@ -131,6 +114,7 @@ impl WorkshopClient {
         Self {
             client: Client::new(),
             api_key: Arc::new(RwLock::new(api_key)),
+            explore: Default::default(),
         }
     }
 
@@ -142,166 +126,8 @@ impl WorkshopClient {
     }
 
     /// Get a clone of the current API key
-    async fn get_api_key(&self) -> Option<String> {
+    pub(crate) async fn get_api_key(&self) -> Option<String> {
         self.api_key.read().await.clone()
-    }
-
-    /// Search for workshop items
-    pub async fn search_items(&self, params: SearchParams) -> Result<Vec<WorkshopItem>> {
-        let query_type = match params.sort_by {
-            SortType::RankedByVote => 0,
-            SortType::RankedByPublicationDate => 1,
-            SortType::RankedByTrend => 3,
-        };
-
-        let mut form_params = HashMap::new();
-        form_params.insert("query_type", query_type.to_string());
-        form_params.insert("page", params.page.to_string());
-        form_params.insert("numperpage", params.per_page.to_string());
-        form_params.insert("creator_appid", WALLPAPER_ENGINE_APP_ID.to_string());
-        form_params.insert("appid", WALLPAPER_ENGINE_APP_ID.to_string());
-        form_params.insert("return_vote_data", "1".to_string());
-        form_params.insert("return_tags", "1".to_string());
-        form_params.insert("return_previews", "1".to_string());
-
-        if let Some(ref query) = params.query {
-            form_params.insert("search_text", query.clone());
-        }
-
-        if let Some(key) = self.get_api_key().await {
-            form_params.insert("key", key);
-        }
-
-        // Add days parameter for trend/time-based queries
-        if let Some(days) = params.days {
-            // Clamp to valid range 1-7
-            let days_clamped = days.clamp(1, 7);
-            form_params.insert("days", days_clamped.to_string());
-            form_params.insert("include_recent_votes_only", "true".to_string());
-        }
-
-        // Build tag parameters separately to handle array notation
-        let mut tag_params: Vec<(String, String)> = Vec::new();
-
-        if !params.tags.is_empty() {
-            // Separate "Everyone" tag from other category tags
-            let mut category_tags = Vec::new();
-            let mut exclude_mature = false;
-
-            for tag in &params.tags {
-                if tag == "Everyone" {
-                    exclude_mature = true;
-                } else {
-                    category_tags.push(tag.as_str());
-                }
-            }
-
-            // Add category tags if any using array notation
-            if !category_tags.is_empty() {
-                log::info!(
-                    "Adding requiredtags with array notation: {:?}",
-                    category_tags
-                );
-                for (i, tag) in category_tags.iter().enumerate() {
-                    tag_params.push((format!("requiredtags[{}]", i), tag.to_string()));
-                }
-                form_params.insert("match_all_tags", "false".to_string());
-            }
-
-            // Exclude mature and questionable content if Everyone was selected
-            if exclude_mature {
-                log::info!("Excluding Mature and Questionable content via excludedtags");
-                // Add excluded tags using array notation
-                tag_params.push(("excludedtags[0]".to_string(), "Mature".to_string()));
-                tag_params.push(("excludedtags[1]".to_string(), "Questionable".to_string()));
-            }
-        }
-
-        let url = format!("{}/IPublishedFileService/QueryFiles/v1/", STEAM_API_BASE);
-
-        log::info!(
-            "Steam API request: query_type={}, page={}, numperpage={}, tags={:?}",
-            query_type,
-            params.page,
-            params.per_page,
-            params.tags
-        );
-
-        let response = self
-            .client
-            .get(&url)
-            .query(&form_params)
-            .query(&tag_params)
-            .send()
-            .await
-            .context("Failed to send search request")?;
-
-        let status = response.status();
-        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(anyhow::anyhow!(if self.get_api_key().await.is_none() {
-                "Workshop search needs a Steam Web API key (Settings > Steam API Key)".to_string()
-            } else {
-                format!("Steam rejected the API key (HTTP {status}); check it in Settings")
-            }));
-        }
-        if !status.is_success() {
-            return Err(anyhow::anyhow!(
-                "Steam Workshop search failed: HTTP {status}"
-            ));
-        }
-
-        let json: serde_json::Value = response
-            .json()
-            .await
-            .context("Failed to parse search response")?;
-
-        log::info!(
-            "Steam API response: total={}",
-            json["response"]["total"].as_u64().unwrap_or(0)
-        );
-        log::debug!(
-            "Full API response structure: {}",
-            serde_json::to_string_pretty(&json).unwrap_or_default()
-        );
-
-        // Handle case where Steam API returns 0 results (no publishedfiledetails array)
-        let details_array = match json["response"]["publishedfiledetails"].as_array() {
-            Some(array) => array,
-            None => {
-                let total = json["response"]["total"].as_u64().unwrap_or(0);
-                log::info!(
-                    "No publishedfiledetails in response (total={}), returning empty results",
-                    total
-                );
-                return Ok(Vec::new());
-            }
-        };
-
-        log::info!("Raw array has {} items", details_array.len());
-
-        let mut items = Vec::new();
-        for (i, item) in details_array.iter().enumerate() {
-            match serde_json::from_value::<WorkshopItem>(item.clone()) {
-                Ok(workshop_item) => {
-                    items.push(workshop_item);
-                }
-                Err(e) => {
-                    log::error!("Failed to deserialize item {}: {}", i, e);
-                    log::error!(
-                        "Item JSON: {}",
-                        serde_json::to_string_pretty(item).unwrap_or_default()
-                    );
-                }
-            }
-        }
-
-        log::info!(
-            "Successfully parsed {} out of {} items",
-            items.len(),
-            details_array.len()
-        );
-
-        Ok(items)
     }
 
     /// Get detailed information for specific workshop items
@@ -356,17 +182,6 @@ impl WorkshopClient {
             .context("Failed to read preview image bytes")?;
 
         Ok(bytes.to_vec())
-    }
-
-    /// Get recent workshop items
-    pub async fn get_recent_items(&self, count: u32) -> Result<Vec<WorkshopItem>> {
-        let params = SearchParams {
-            per_page: count,
-            sort_by: SortType::RankedByPublicationDate,
-            ..Default::default()
-        };
-
-        self.search_items(params).await
     }
 
     /// Get Steam user display names for a list of Steam IDs
@@ -494,18 +309,5 @@ impl WorkshopClient {
                 Ok(items)
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    #[ignore = "requires live Steam API (set STEAM_API_KEY to run)"]
-    async fn test_get_recent_items() {
-        let client = WorkshopClient::new(None);
-        let items = client.get_recent_items(10).await;
-        assert!(items.is_ok());
     }
 }

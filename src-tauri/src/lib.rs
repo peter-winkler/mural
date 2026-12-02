@@ -7,7 +7,6 @@ mod steam;
 mod system;
 pub mod wallpaper;
 
-
 use audio::AudioManager;
 use library::LibraryDatabase;
 use serde::{Deserialize, Serialize};
@@ -202,10 +201,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             // Workshop API
-            commands::search_workshop,
             commands::get_workshop_details,
-            commands::get_popular_workshop,
-            commands::get_recent_workshop,
+            commands::query_workshop,
+            commands::get_workshop_discover,
+            commands::get_workshop_items,
             commands::unsubscribe_from_workshop,
             // Downloads
             commands::download_wallpaper,
