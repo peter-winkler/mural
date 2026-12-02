@@ -8,6 +8,7 @@ import {
   downloadWallpaper,
   isWallpaperDownloaded,
   getWallpaperPath,
+  resolvePlayPath,
   getDownloadProgress,
   startWallpaper,
   startPreview,
@@ -344,9 +345,9 @@ export function WorkshopView() {
     if (!wallpaper.workshopId) return;
 
     if (!wallpaper.isDownloaded) {
-      // Subscribe: download only, don't apply
+      // One step: download (which adds it to the Library), then set it.
       const workshopId = wallpaper.workshopId;
-      toast.info(`Subscribing to "${wallpaper.title}"...`);
+      toast.info(`Adding "${wallpaper.title}"...`);
       setDownloadProgress((prev) => new Map(prev).set(workshopId, { progress: -1, message: "Connecting to Steam..." }));
 
       const pollProgress = async () => {
@@ -365,10 +366,11 @@ export function WorkshopView() {
       void pollProgress();
       const progressInterval = setInterval(() => void pollProgress(), 500);
 
+      let downloadedPath: string | null = null;
       try {
-        await downloadWallpaper(workshopId);
+        downloadedPath = await downloadWallpaper(workshopId);
         setDownloadedIds((prev) => new Set(prev).add(workshopId));
-        toast.success(`Subscribed to "${wallpaper.title}"`);
+        toast.success(`Added "${wallpaper.title}" to your Library`);
       } catch (err) {
         console.error("Subscribe failed:", err);
         toast.error(`Subscribe failed: ${err}`);
@@ -380,10 +382,25 @@ export function WorkshopView() {
           return next;
         });
       }
+      if (downloadedPath) await applyWithServiceCheck(wallpaper, downloadedPath);
     } else {
-      // Already downloaded, apply with service check
       try {
-        const path = await getWallpaperPath(wallpaper.workshopId);
+        await applyWithServiceCheck(wallpaper, await getWallpaperPath(wallpaper.workshopId));
+      } catch (err) {
+        console.error("Failed to apply wallpaper:", err);
+        toast.error(`Failed to apply: ${err}`);
+      }
+    }
+  };
+
+  // Apply a downloaded item: its native version when there is one (and the
+  // original wasn't chosen), after the service prompt.
+  const applyWithServiceCheck = async (wallpaper: WallpaperData, originalPath: string) => {
+    {
+      try {
+        const path = wallpaper.workshopId
+          ? await resolvePlayPath(wallpaper.workshopId, originalPath)
+          : originalPath;
 
         // Check if we should show the service install prompt
         const serviceStatus = await getServiceStatus();

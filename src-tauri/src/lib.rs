@@ -326,6 +326,7 @@ pub fn run() {
             commands::list_library,
             commands::toggle_favorite,
             commands::set_preferred_engine,
+            commands::resolve_play_path,
             commands::delete_from_library,
             commands::create_collection,
             commands::list_collections,

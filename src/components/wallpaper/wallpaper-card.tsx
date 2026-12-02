@@ -205,7 +205,7 @@ export function WallpaperCard({
                 disabled={isDownloading}
               >
                 <Play className="size-3.5" />
-                {wallpaper.isDownloaded ? "Apply" : "Subscribe"}
+                {wallpaper.isDownloaded ? "Apply" : "Get & set"}
               </Button>
 
               {onPreview && wallpaper.isDownloaded && (
@@ -268,11 +268,11 @@ export function WallpaperCard({
               </Badge>
             )}
 
-            {/* Downloaded indicator */}
-            {wallpaper.isDownloaded && (
+            {/* In Discover: already in your Library */}
+            {showWorkshopActions && wallpaper.isDownloaded && (
               <div className="absolute right-2 top-2">
                 <Badge variant="success" className="text-[10px]">
-                  Downloaded
+                  In library
                 </Badge>
               </div>
             )}
@@ -334,7 +334,7 @@ export function WallpaperCard({
       <ContextMenuContent className="w-48">
         <ContextMenuItem onClick={handleApply} disabled={isDownloading}>
           <Play className="mr-2 size-4" />
-          Apply Wallpaper
+          {wallpaper.isDownloaded ? "Apply Wallpaper" : "Get & Set as wallpaper"}
         </ContextMenuItem>
 
         {onApplyOriginal && playsNative(wallpaper) && wallpaper.workshopId && (

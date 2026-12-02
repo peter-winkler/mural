@@ -253,7 +253,7 @@ export function WallpaperDetail({
               disabled={isDownloading}
             >
               <Play className="size-4" />
-              {wallpaper.isDownloaded ? "Apply Wallpaper" : "Download & Apply"}
+              {wallpaper.isDownloaded ? "Apply Wallpaper" : "Get & Set as wallpaper"}
             </Button>
 
             {onPreview && wallpaper.isDownloaded && (

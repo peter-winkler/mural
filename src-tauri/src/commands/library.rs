@@ -127,6 +127,33 @@ pub async fn list_library(
     Ok(wallpapers)
 }
 
+/// Which directory plays a Workshop wallpaper: its native version, unless
+/// there is none or the user chose the Wallpaper Engine original.
+pub fn choose_play_path(native: Option<PathBuf>, preferred_engine: Option<&str>, original: String) -> String {
+    match native {
+        Some(dir) if preferred_engine != Some("wallpaper_engine") => dir.to_string_lossy().into_owned(),
+        _ => original,
+    }
+}
+
+#[tauri::command]
+pub async fn resolve_play_path(
+    workshop_id: String,
+    original_path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let preferred = state
+        .db
+        .get_wallpaper_by_workshop_id(&workshop_id)
+        .await
+        .map_cmd_err("Failed to look up wallpaper")?
+        .and_then(|w| w.preferred_engine);
+    let native = crate::wallpaper::we::helpers::conversion_base_dir()
+        .ok()
+        .and_then(|base| crate::wallpaper::we::conversions_by_workshop_id(&base).remove(&workshop_id));
+    Ok(choose_play_path(native, preferred.as_deref(), original_path))
+}
+
 #[tauri::command]
 pub async fn set_preferred_engine(
     id: i64,
@@ -311,4 +338,17 @@ pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32,
 
     log::info!("Successfully refreshed {} previews", updated);
     Ok(updated)
+}
+
+#[cfg(test)]
+mod play_path_tests {
+    use super::*;
+
+    #[test]
+    fn native_plays_unless_the_original_was_chosen() {
+        let native = || Some(PathBuf::from("/c/cybering"));
+        assert_eq!(choose_play_path(native(), None, "/w/1".into()), "/c/cybering");
+        assert_eq!(choose_play_path(native(), Some("wallpaper_engine"), "/w/1".into()), "/w/1");
+        assert_eq!(choose_play_path(None, None, "/w/1".into()), "/w/1");
+    }
 }

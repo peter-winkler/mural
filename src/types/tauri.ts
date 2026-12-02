@@ -68,6 +68,12 @@ export interface ManifestSource {
   converter: string;
 }
 
+/** The directory to play for a Workshop item: its native version unless the
+ *  user chose the original. */
+export async function resolvePlayPath(workshopId: string, originalPath: string): Promise<string> {
+  return apiCall('resolve_play_path', { workshopId, originalPath });
+}
+
 /** Remember which engine plays a library wallpaper (null = native). */
 export async function setPreferredEngine(
   id: number,
