@@ -39,6 +39,7 @@ const INFORMATIONAL: &[&str] = &[
     "Unknown WE varyings found",
     "visibility controlled by property",
     "visibility is controlled by property",
+    "group with nothing to draw",
     "particles (lifetime",
     "directional velocity",
     "sprite sheet",
@@ -139,6 +140,15 @@ mod tests {
             Some(FidelityLevel::Minor)
         );
         assert_eq!(classify("Something new the converter says"), Some(FidelityLevel::Minor));
+        assert_eq!(
+            classify("Object 'Light': light source not modelled (it lights only 3D-lit materials), left out"),
+            Some(FidelityLevel::Minor)
+        );
+        assert_eq!(classify("Object 'Rain Effects': group with nothing to draw"), None);
+        assert_eq!(
+            classify("Object 'Light shafts - linear': unrecognized object type, skipped"),
+            Some(FidelityLevel::Major)
+        );
         assert_eq!(
             classify("Object 'bg' (12): image not extractable, skipped with its effects"),
             Some(FidelityLevel::Major)

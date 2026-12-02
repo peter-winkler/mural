@@ -772,10 +772,18 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                 }
             }
             WeObjectType::Unknown => {
-                warnings.push(format!(
-                    "Object '{}': unrecognized object type, skipped",
-                    obj_name
-                ));
+                // Say what was left out: fidelity rates a dropped drawable
+                // object major, a light minor, and an empty group not at all.
+                let has_effects = obj.effects.as_ref().is_some_and(|e| !e.is_empty());
+                if obj.light.is_some() {
+                    warnings.push(format!(
+                        "Object '{obj_name}': light source not modelled (it lights only 3D-lit materials), left out"
+                    ));
+                } else if obj.shape.is_none() && obj.model.is_none() && !has_effects {
+                    warnings.push(format!("Object '{obj_name}': group with nothing to draw"));
+                } else {
+                    warnings.push(format!("Object '{obj_name}': unrecognized object type, skipped"));
+                }
             }
         }
 
@@ -1841,6 +1849,9 @@ mod tests {
             text: None,
             particle: None,
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
         let visible_effect = || {
@@ -1974,6 +1985,9 @@ mod tests {
             text: Some(text_val),
             particle: None,
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         }
     }
@@ -2131,6 +2145,9 @@ mod tests {
             text: None,
             particle: None,
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
         assert_eq!(classify_we_object(&obj), WeObjectType::Image);
@@ -2158,6 +2175,9 @@ mod tests {
             text: None,
             particle: None,
             sound: Some(serde_json::json!({})),
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
         assert_eq!(classify_we_object(&obj), WeObjectType::Sound);
@@ -2185,6 +2205,9 @@ mod tests {
             text: None,
             particle: Some(serde_json::json!({})),
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
         assert_eq!(classify_we_object(&obj), WeObjectType::Particle);

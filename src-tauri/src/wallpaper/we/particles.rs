@@ -1414,6 +1414,9 @@ mod tests {
             text: None,
             particle: Some(serde_json::json!("particles/sparks.json")),
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
 
@@ -1465,6 +1468,9 @@ mod tests {
             text: None,
             particle: Some(serde_json::json!({"count": 30, "lifetime": {"min": 3.0, "max": 6.0}})),
             sound: None,
+            light: None,
+            shape: None,
+            model: None,
             instanceoverride: serde_json::Value::Null,
         };
 

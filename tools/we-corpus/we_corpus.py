@@ -23,6 +23,7 @@ build (--wallpiper-dir, or wallpiperd/wallpiperctl on PATH).
 
 from __future__ import annotations
 
+from collections import Counter
 import argparse
 import hashlib
 import html
@@ -407,6 +408,51 @@ def cmd_convert(a) -> None:
     (out / "convert.json").write_text(json.dumps(conv, indent=1))
     ok = sum(r["ok"] for r in conv.values())
     print(f"converted {ok}/{len(conv)}; wrote {out / 'convert.json'}")
+
+
+def cmd_defaults(a) -> None:
+    """Check Mural's automatic engine choice against the corpus verdicts.
+
+    A converted scene plays natively unless its conversion was rated major
+    (mural.json source.fidelity); then the Wallpaper Engine original plays.
+    Crosses that default with each item's latest Mural-vs-WE verdict from the
+    given results.json files (later files win) and lists the two costly
+    cases: a native default that diverges, and a fallback that was not needed.
+    """
+    out = Path(a.out)
+    conv = json.loads((out / "convert.json").read_text())
+    verdict = {}
+    for f in a.results:
+        for wid, v in json.loads(Path(f).read_text(), strict=False).items():
+            if isinstance(v, dict) and v.get("mural_verdict"):
+                verdict[wid] = (v["mural_verdict"], v.get("mural_vs_wp_best"))
+    rows = []
+    for wid, rec in sorted(conv.items()):
+        if not rec.get("ok"):
+            fid, level = None, "failed"
+        else:
+            try:
+                fid = json.loads((Path(rec["path"]) / "mural.json").read_text())["source"].get("fidelity")
+            except (OSError, KeyError, ValueError):
+                fid = None
+            level = (fid or {}).get("level", "unrated")
+        default = "native" if level in ("faithful", "minor", "unrated") else "original"
+        v, score = verdict.get(wid, ("no-result", None))
+        rows.append({"id": wid, "fidelity": level, "default": default, "verdict": v, "score": score,
+                     "problems": (fid or {}).get("problems", [])[:3]})
+    tally = Counter((r["default"], r["verdict"]) for r in rows)
+    for (d, v), n in sorted(tally.items()):
+        print(f"{n:4}  default {d:8}  {v}")
+    risky = [r for r in rows if r["default"] == "native" and r["verdict"] == "mural-diverges"]
+    lost = [r for r in rows if r["default"] == "original" and r["verdict"] == "mural-match"]
+    print(f"\nnative default but diverges ({len(risky)}):")
+    for r in risky:
+        print(f"  {r['id']}  {r['fidelity']:8} ncc {r['score']}")
+    print(f"\nfalls back although it matches ({len(lost)}):")
+    for r in lost:
+        print(f"  {r['id']}  {r['problems'][:1]}")
+    (out / "defaults.json").write_text(json.dumps(rows, indent=1))
+    print(f"\nwrote {out / 'defaults.json'}")
 
 
 def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float,
@@ -800,11 +846,14 @@ def main() -> None:
     r.add_argument("--skip-wallpiper", action="store_true")
     cv = sub.add_parser("convert")
     cv.add_argument("--we-convert", help="path to the we_convert binary (default: PATH)")
+    df = sub.add_parser("defaults", help="check the automatic engine choice against corpus verdicts")
+    df.add_argument("results", nargs="+", help="results.json files with verdicts (later ones win)")
     rp = sub.add_parser("report")
     rp.add_argument("--inline", action="store_true", help="embed images in index.html")
     a = ap.parse_args()
     globals()["WORKSHOP"] = Path(a.workshop)
-    {"select": cmd_select, "convert": cmd_convert, "run": cmd_run, "report": cmd_report}[a.cmd](a)
+    {"select": cmd_select, "convert": cmd_convert, "run": cmd_run, "report": cmd_report,
+     "defaults": cmd_defaults}[a.cmd](a)
 
 
 if __name__ == "__main__":

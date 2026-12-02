@@ -240,6 +240,15 @@ pub struct WeObject {
     pub text: Option<serde_json::Value>,
     pub particle: Option<serde_json::Value>,
     pub sound: Option<serde_json::Value>,
+    /// A light source (lights only 3D-lit materials; not modelled).
+    #[serde(default)]
+    pub light: Option<serde_json::Value>,
+    /// A procedural shape (e.g. the quad behind light shafts; not modelled).
+    #[serde(default)]
+    pub shape: Option<serde_json::Value>,
+    /// A 3D model (not modelled).
+    #[serde(default)]
+    pub model: Option<serde_json::Value>,
     /// Per-instance overrides for particle systems: multipliers for count/size/speed/alpha/lifetime
     /// and optional colorn (RGB 0-1) color override.
     #[serde(default)]
