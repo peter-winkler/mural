@@ -54,6 +54,12 @@ export interface WallpaperData {
   nativePath?: string;
 }
 
+const ORIGIN_LABEL: Record<NonNullable<WallpaperData["origin"]>, string> = {
+  steam: "Steam Workshop",
+  mine: "Made by me",
+  store: "Mural Store",
+};
+
 export interface Collection {
   id: number;
   name: string;
@@ -288,6 +294,18 @@ export function WallpaperCard({
                 </div>
               )}
             </div>
+
+            {/* Library cards: where it came from, and how it plays */}
+            {wallpaper.origin && (
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-foreground-muted">{ORIGIN_LABEL[wallpaper.origin]}</span>
+                {wallpaper.nativePath ? (
+                  <span className="shrink-0 text-success" title="Plays in Mural's own renderer">◆ Native</span>
+                ) : (
+                  <span className="shrink-0 text-warning" title="Plays through linux-wallpaperengine">◇ Wallpaper Engine</span>
+                )}
+              </div>
+            )}
 
             {/* Workshop stats */}
             {wallpaper.subscriptions !== undefined && (

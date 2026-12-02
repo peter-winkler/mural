@@ -70,11 +70,16 @@ function creatorWallpaperToWallpaperData(w: CreatorWallpaper): WallpaperData {
   };
 }
 
+export type OriginFilter = "all" | "steam" | "mine" | "store";
+export type EngineFilter = "any" | "native" | "we";
+
 interface MergeOptions {
   query: string;
   favoritesOnly: boolean;
   collection: number | null;
   sortBy: LibrarySortBy;
+  origin?: OriginFilter;
+  engine?: EngineFilter;
 }
 
 /**
@@ -88,17 +93,58 @@ export function mergeLibrary(
   created: CreatorWallpaper[],
   opts: MergeOptions,
 ): WallpaperData[] {
-  const steam = rows.map(libraryWallpaperToWallpaperData);
+  const keep = (w: WallpaperData) =>
+    (!opts.origin || opts.origin === "all" || w.origin === opts.origin) &&
+    (!opts.engine || opts.engine === "any" || (opts.engine === "native") === !!w.nativePath);
+  const steam = rows.map(libraryWallpaperToWallpaperData).filter(keep);
   if (opts.favoritesOnly || opts.collection) return steam;
   const q = opts.query.trim().toLowerCase();
   const own = created
     .filter((w) => !w.manifest.source?.workshop_id)
     .map(creatorWallpaperToWallpaperData)
-    .filter((w) => !q || w.title.toLowerCase().includes(q));
+    .filter((w) => !q || w.title.toLowerCase().includes(q))
+    .filter(keep);
   if (opts.sortBy === "title") {
     return [...own, ...steam].sort((x, y) => x.title.localeCompare(y.title));
   }
   return [...own, ...steam];
+}
+
+const ORIGIN_CHIPS: [OriginFilter, string][] = [
+  ["all", "All"],
+  ["steam", "From Steam"],
+  ["mine", "Made by me"],
+  ["store", "From Store"],
+];
+const ENGINE_CHIPS: [EngineFilter, string][] = [
+  ["any", "Any engine"],
+  ["native", "◆ Native"],
+  ["we", "◇ Needs Wallpaper Engine"],
+];
+
+function FilterChips<T extends string>({ chips, value, onChange }: {
+  chips: [T, string][];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {chips.map(([id, label]) => (
+        <button
+          key={id}
+          onClick={() => onChange(id)}
+          className={
+            "rounded-full border px-3 py-1 text-xs transition-colors " +
+            (value === id
+              ? "border-accent bg-accent text-accent-foreground"
+              : "border-border text-foreground-muted hover:text-foreground")
+          }
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 interface LibraryViewProps {
@@ -117,6 +163,8 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState<LibrarySortBy>("recently_added");
+  const [originFilter, setOriginFilter] = useState<OriginFilter>("all");
+  const [engineFilter, setEngineFilter] = useState<EngineFilter>("any");
 
   // Data state
   const [wallpapers, setWallpapers] = useState<Wallpaper[]>([]);
@@ -345,12 +393,19 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
   // Reset pagination when wallpapers list changes (filter/sort change)
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [wallpapers, creatorWallpapers]);
+  }, [wallpapers, creatorWallpapers, originFilter, engineFilter]);
 
   const allWallpaperData: WallpaperData[] = mergeLibrary(
     wallpapers,
     creatorWallpapers,
-    { query: searchQuery, favoritesOnly: showFavoritesOnly, collection: selectedCollection, sortBy },
+    {
+      query: searchQuery,
+      favoritesOnly: showFavoritesOnly,
+      collection: selectedCollection,
+      sortBy,
+      origin: originFilter,
+      engine: engineFilter,
+    },
   );
   const wallpaperData = allWallpaperData.slice(0, visibleCount);
   const hasMore = visibleCount < allWallpaperData.length;
@@ -666,6 +721,11 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
           stats={stats}
           onCreateCollection={handleCreateCollection}
         />
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <FilterChips chips={ORIGIN_CHIPS} value={originFilter} onChange={setOriginFilter} />
+          <FilterChips chips={ENGINE_CHIPS} value={engineFilter} onChange={setEngineFilter} />
+        </div>
 
         <CollectionTabs
           collections={collections}
