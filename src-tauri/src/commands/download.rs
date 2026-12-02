@@ -68,6 +68,22 @@ fn parse_project_json(wallpaper_path: &Path) -> Option<WallpaperInfo> {
     })
 }
 
+/// Reports DepotDownloader's percentage as the item's progress message.
+fn progress_reporter(state: &AppState, workshop_id: &str) -> Box<dyn Fn(f32) + Send + Sync> {
+    let progress = state.download_progress.clone();
+    let id = workshop_id.to_string();
+    Box::new(move |pct| {
+        let (progress, id) = (progress.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Some(p) = progress.write().await.get_mut(&id) {
+                if p.status == DownloadStatus::Downloading {
+                    p.message = Some(format!("Downloading… {pct:.0}%"));
+                }
+            }
+        });
+    })
+}
+
 #[tauri::command]
 pub async fn download_wallpaper(
     workshop_id: String,
@@ -75,13 +91,8 @@ pub async fn download_wallpaper(
 ) -> Result<String, String> {
     log::info!("download_wallpaper called: workshop_id={}", workshop_id);
 
-    // Check if we have stored credentials
-    if !state.steam_session.has_stored_credentials().await {
-        log::error!("No Steam credentials configured");
-        return Err(
-            "No Steam credentials configured. Please configure your Steam credentials in Settings."
-                .to_string(),
-        );
+    if state.steam_session.account().await.is_none() {
+        return Err("Sign in to Steam in Settings to download wallpapers".to_string());
     }
 
     // Set initial progress state
@@ -106,7 +117,7 @@ pub async fn download_wallpaper(
 
     let result = state
         .steam_session
-        .download_workshop_item(&workshop_id)
+        .download_workshop_item(&workshop_id, Some(progress_reporter(&state, &workshop_id)))
         .await;
 
     match result {
@@ -138,7 +149,7 @@ pub async fn download_wallpaper(
                             )
                             .await;
 
-                        match state.steam_session.download_workshop_item(dep_id).await {
+                        match state.steam_session.download_workshop_item(dep_id, None).await {
                             Ok(dep_path) => {
                                 log::info!("Dependency downloaded: {:?}", dep_path);
                             }

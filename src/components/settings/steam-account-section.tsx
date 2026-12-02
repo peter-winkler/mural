@@ -1,0 +1,311 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Eye, EyeOff, Loader2, LogOut, RefreshCw, Smartphone, User, Users } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { SettingsSection } from "./settings-section";
+import {
+  getSteamStatus,
+  steamSignInCancel,
+  steamSignInCode,
+  steamSignInPassword,
+  steamSignInQr,
+  steamSignOut,
+  type SteamStatus,
+} from "@/types/tauri";
+
+/** A QR code drawn from its module rows, with the usual 4-module quiet zone. */
+function QrCode({ rows }: { rows: boolean[][] }) {
+  const n = rows.length;
+  const size = n + 8;
+  let d = "";
+  rows.forEach((row, y) =>
+    row.forEach((dark, x) => {
+      if (dark) d += `M${x + 4} ${y + 4}h1v1h-1z`;
+    }),
+  );
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} className="size-44 rounded-md bg-white" shapeRendering="crispEdges" role="img" aria-label="Sign-in QR code">
+      <path d={d} fill="#000" />
+    </svg>
+  );
+}
+
+/**
+ * Mural's own Steam account: sign in like the Steam client (password on the
+ * left, QR code on the right), approve in the Steam app or enter a code.
+ */
+export function SteamAccountSection({ isActive }: { isActive: boolean }) {
+  const [status, setStatus] = useState<SteamStatus | null>(null);
+  const [account, setAccount] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [code, setCode] = useState("");
+  /** Password sign-in in progress (the QR side then shows its progress). */
+  const [viaPassword, setViaPassword] = useState(false);
+  const qrStarted = useRef(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await getSteamStatus());
+    } catch (e) {
+      console.error("Failed to read Steam status:", e);
+    }
+  }, []);
+
+  const signedIn = !!status?.account && !status.expired;
+  const signIn = status?.sign_in ?? { state: "idle" as const };
+  const busy = signIn.state !== "idle" && signIn.state !== "failed";
+
+  useEffect(() => {
+    if (!isActive) return;
+    refresh();
+    const t = setInterval(refresh, busy || !signedIn ? 1000 : 5000);
+    return () => clearInterval(t);
+  }, [isActive, busy, signedIn, refresh]);
+
+  // Show a QR code while Settings is open and nobody is signed in; stop
+  // waiting for a scan on leaving.
+  useEffect(() => {
+    if (!status?.available) return;
+    if (isActive && !signedIn && signIn.state === "idle" && !qrStarted.current) {
+      qrStarted.current = true;
+      setViaPassword(false);
+      steamSignInQr().then(refresh).catch((e) => toast.error(`${e}`));
+    }
+    if (!isActive && qrStarted.current && !viaPassword) {
+      qrStarted.current = false;
+      steamSignInCancel().catch(() => {});
+    }
+  }, [isActive, signedIn, signIn.state, status?.available, viaPassword, refresh]);
+
+  // Signed in: forget what was typed.
+  useEffect(() => {
+    if (signedIn && signIn.state === "idle") {
+      setPassword("");
+      setCode("");
+      setViaPassword(false);
+      qrStarted.current = false;
+    }
+  }, [signedIn, signIn.state]);
+
+  const startPassword = async (useCode: boolean) => {
+    setViaPassword(true);
+    qrStarted.current = true;
+    try {
+      await steamSignInPassword(account, password, useCode);
+      await refresh();
+    } catch (e) {
+      toast.error(`${e}`);
+      setViaPassword(false);
+    }
+  };
+
+  const sendCode = async () => {
+    try {
+      await steamSignInCode(code);
+      setCode("");
+      await refresh();
+    } catch (e) {
+      toast.error(`${e}`);
+    }
+  };
+
+  const newQr = async () => {
+    setViaPassword(false);
+    qrStarted.current = true;
+    await steamSignInQr().catch((e) => toast.error(`${e}`));
+    await refresh();
+  };
+
+  const signOut = async (thenSignIn: boolean) => {
+    await steamSignOut().catch((e) => toast.error(`${e}`));
+    qrStarted.current = false;
+    setAccount(thenSignIn ? "" : status?.account ?? "");
+    await refresh();
+  };
+
+  let body: React.ReactNode;
+  if (!status) {
+    body = <Loader2 className="size-5 animate-spin text-foreground-muted" />;
+  } else if (!status.available) {
+    body = (
+      <div className="flex items-start gap-2 rounded-lg border border-border bg-surface p-4 text-sm">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-error" />
+        <p>DepotDownloader is missing from this installation, so Mural can't sign in to Steam. Reinstall Mural.</p>
+      </div>
+    );
+  } else if (signedIn) {
+    body = (
+      <div className="space-y-3 rounded-lg border border-border bg-surface p-4" data-testid="steam-signed-in">
+        <div className="flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-full bg-accent/15 text-accent">
+            <User className="size-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">Signed in as {status.account}</p>
+            {status.owns_wallpaper_engine === false ? (
+              <p className="flex items-center gap-1 text-xs text-warning">
+                <AlertCircle className="size-3" /> This account doesn't own Wallpaper Engine; Workshop downloads may fail.
+              </p>
+            ) : (
+              <p className="flex items-center gap-1 text-xs text-foreground-muted">
+                <CheckCircle2 className="size-3 text-success" /> Owns Wallpaper Engine · separate from your desktop Steam
+              </p>
+            )}
+          </div>
+          <Button variant="outline" size="sm" className="gap-2" onClick={() => signOut(true)}>
+            <Users className="size-4" /> Switch account
+          </Button>
+          <Button variant="outline" size="sm" className="gap-2 text-error hover:text-error" onClick={() => signOut(false)}>
+            <LogOut className="size-4" /> Sign out
+          </Button>
+        </div>
+        <p className="truncate text-xs text-foreground-muted" title={status.library_dir}>
+          Downloads go to {status.library_dir}
+        </p>
+      </div>
+    );
+  } else {
+    const failed = signIn.state === "failed" ? signIn.message : null;
+    let right: React.ReactNode;
+    if (signIn.state === "qr" && !viaPassword) {
+      right = (
+        <>
+          <QrCode rows={signIn.rows} />
+          <p className="text-center text-xs text-foreground-muted">Scan with the Steam app on your phone</p>
+        </>
+      );
+    } else if (signIn.state === "approve") {
+      right = (
+        <div className="space-y-3 text-center" data-testid="steam-approve">
+          <Smartphone className="mx-auto size-10 text-accent" />
+          <p className="text-sm font-medium">Approve the sign-in in the Steam app</p>
+          <p className="text-xs text-foreground-muted">Waiting for your phone…</p>
+          <button type="button" className="text-xs text-accent hover:underline" onClick={() => startPassword(true)}>
+            Enter a code instead
+          </button>
+        </div>
+      );
+    } else if (signIn.state === "code") {
+      right = (
+        <form
+          className="w-full space-y-2"
+          data-testid="steam-code"
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendCode();
+          }}
+        >
+          <p className="text-sm font-medium">
+            {signIn.email ? `Enter the code sent to ${signIn.email}` : "Enter the code from the Steam app"}
+          </p>
+          {signIn.previous_wrong && <p className="text-xs text-error">That code wasn't right. Try the current one.</p>}
+          <Input
+            autoFocus
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="XXXXX"
+            maxLength={5}
+            className="text-center font-mono tracking-[0.4em]"
+          />
+          <Button type="submit" className="w-full" disabled={code.trim().length < 5}>
+            Submit code
+          </Button>
+        </form>
+      );
+    } else if (signIn.state === "failed" || (signIn.state === "idle" && qrStarted.current === false)) {
+      right = (
+        <Button variant="outline" className="gap-2" onClick={newQr}>
+          <RefreshCw className="size-4" /> Show a QR code
+        </Button>
+      );
+    } else {
+      right = (
+        <div className="flex flex-col items-center gap-2 text-xs text-foreground-muted">
+          <Loader2 className="size-6 animate-spin" />
+          {viaPassword ? "Signing in…" : "Contacting Steam…"}
+        </div>
+      );
+    }
+    body = (
+      <div className="space-y-3">
+        {status.expired && status.account && (
+          <div className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+            <AlertCircle className="size-4 text-warning" />
+            The session for {status.account} expired. Sign in again.
+          </div>
+        )}
+        <div className="grid grid-cols-[1fr_auto_220px] gap-6 rounded-lg border border-border bg-surface p-5">
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              startPassword(false);
+            }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-accent">Sign in with account name</p>
+            <Input
+              placeholder="Account name"
+              autoComplete="username"
+              value={account}
+              onChange={(e) => setAccount(e.target.value)}
+              disabled={busy && viaPassword}
+            />
+            <div className="relative">
+              <Input
+                type={showPassword ? "text" : "password"}
+                placeholder="Password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={busy && viaPassword}
+                className="pr-10"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              </button>
+            </div>
+            {failed && <p className="text-xs text-error" data-testid="steam-error">{failed}</p>}
+            <div className="flex gap-2">
+              <Button type="submit" disabled={!account.trim() || !password || (busy && viaPassword)} className="gap-2">
+                {busy && viaPassword && <Loader2 className="size-4 animate-spin" />}
+                Sign in
+              </Button>
+              {busy && viaPassword && (
+                <Button type="button" variant="outline" onClick={() => newQr()}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-foreground-muted">
+              Your password goes to Steam only and is not saved; Mural keeps a session you can sign out of.
+            </p>
+          </form>
+          <div className="w-px bg-border" />
+          <div className="flex flex-col items-center justify-center gap-2">
+            <p className="self-start text-xs font-semibold uppercase tracking-wide text-accent">
+              {viaPassword && busy ? "Steam Guard" : "Or sign in with QR"}
+            </p>
+            {right}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <SettingsSection
+      title="Steam Account"
+      description="Mural's own sign-in for Workshop downloads, separate from your desktop Steam"
+      icon={User}
+    >
+      {body}
+    </SettingsSection>
+  );
+}

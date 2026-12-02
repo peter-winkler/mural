@@ -1,17 +1,14 @@
 import { useState, useEffect } from "react";
 import { cn } from "@/lib/utils";
-import { CheckCircle, XCircle, Minus, Square, X, Loader2, User } from "lucide-react";
+import { Minus, Square, X, Loader2, User, AlertTriangle } from "lucide-react";
 import type { View } from "./sidebar";
-import type { AuthStatus } from "@/types/tauri";
+import type { SteamStatus } from "@/types/tauri";
 import { isTilingWm } from "@/types/tauri";
 
 interface HeaderProps {
   activeView: View;
-  steamConnected: boolean;
-  steamCmdInstalled: boolean;
-  authStatus: AuthStatus;
-  authUsername?: string | null;
-  hasStoredCredentials?: boolean;
+  steam: SteamStatus | null;
+  onOpenSettings: () => void;
 }
 
 const viewTitles: Record<View, string> = {
@@ -40,11 +37,8 @@ const windowControls = {
 
 export function Header({
   activeView,
-  steamConnected,
-  steamCmdInstalled,
-  authStatus,
-  authUsername,
-  hasStoredCredentials,
+  steam,
+  onOpenSettings,
 }: HeaderProps) {
   const [showWindowControls, setShowWindowControls] = useState(true);
 
@@ -68,16 +62,7 @@ export function Header({
       </div>
 
       <div className="flex items-center gap-3">
-        {/* Status Indicators */}
-        <StatusBadge
-          label="Steam"
-          connected={steamConnected}
-        />
-        <StatusBadge
-          label="SteamCMD"
-          connected={steamCmdInstalled}
-        />
-        <AuthBadge status={authStatus} username={authUsername} hasStoredCredentials={hasStoredCredentials} />
+        <SteamBadge steam={steam} onClick={onOpenSettings} />
 
         {/* Window Controls - hidden on tiling WMs */}
         {showWindowControls && (
@@ -110,107 +95,28 @@ export function Header({
   );
 }
 
-interface StatusBadgeProps {
-  label: string;
-  connected: boolean;
-}
-
-function StatusBadge({ label, connected }: StatusBadgeProps) {
+/** One badge for Mural's Steam account; opens Settings. */
+function SteamBadge({ steam, onClick }: { steam: SteamStatus | null; onClick: () => void }) {
+  const signingIn = steam && ["connecting", "approve", "code"].includes(steam.sign_in.state);
+  const config = !steam
+    ? { icon: <Loader2 className="size-3 animate-spin" />, label: "Steam", className: "bg-foreground-muted/10 text-foreground-muted", tooltip: "Checking Steam…" }
+    : signingIn
+      ? { icon: <Loader2 className="size-3 animate-spin" />, label: "Steam · signing in", className: "bg-warning/10 text-warning", tooltip: "Finish signing in in Settings" }
+      : steam.account && steam.expired
+        ? { icon: <AlertTriangle className="size-3" />, label: "Steam · sign in again", className: "bg-warning/10 text-warning", tooltip: `The session for ${steam.account} expired` }
+        : steam.account
+          ? { icon: <User className="size-3" />, label: `Steam · ${steam.account}`, className: "bg-success/10 text-success", tooltip: `Signed in as ${steam.account}` }
+          : { icon: <User className="size-3" />, label: "Steam · sign in", className: "bg-foreground-muted/10 text-foreground-muted", tooltip: "Sign in to Steam to download wallpapers" };
   return (
-    <div
-      className={cn(
-        "flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium",
-        connected
-          ? "bg-success/10 text-success"
-          : "bg-error/10 text-error"
-      )}
-    >
-      {connected ? (
-        <CheckCircle className="size-3" />
-      ) : (
-        <XCircle className="size-3" />
-      )}
-      <span>{label}</span>
-    </div>
-  );
-}
-
-interface AuthBadgeProps {
-  status: AuthStatus;
-  username?: string | null;
-  hasStoredCredentials?: boolean;
-}
-
-function AuthBadge({ status, username, hasStoredCredentials }: AuthBadgeProps) {
-  const getStatusConfig = () => {
-    switch (status) {
-      case 'authenticated':
-        return {
-          icon: <User className="size-3" />,
-          label: username || 'Logged In',
-          className: 'bg-success/10 text-success',
-          tooltip: username ? `Logged in as ${username}` : 'Authenticated with Steam',
-        };
-      case 'connecting':
-        return {
-          icon: <Loader2 className="size-3 animate-spin" />,
-          label: 'Connecting...',
-          className: 'bg-warning/10 text-warning',
-          tooltip: 'Trying cached credentials...',
-        };
-      case 'waiting_for_2fa':
-        return {
-          icon: <Loader2 className="size-3 animate-spin" />,
-          label: 'Awaiting 2FA',
-          className: 'bg-warning/10 text-warning',
-          tooltip: 'Approve login on Steam Mobile app',
-        };
-      case 'failed':
-        return {
-          icon: <XCircle className="size-3" />,
-          label: 'Auth Failed',
-          className: 'bg-error/10 text-error',
-          tooltip: 'Authentication failed - check Settings',
-        };
-      case 'anonymous':
-        return {
-          icon: <User className="size-3" />,
-          label: 'Anonymous',
-          className: 'bg-foreground-muted/10 text-foreground-muted',
-          tooltip: 'Anonymous mode - downloads require login',
-        };
-      case 'not_connected':
-      default:
-        // Show "Ready" if credentials are stored but not yet authenticated
-        if (hasStoredCredentials && username) {
-          return {
-            icon: <User className="size-3" />,
-            label: username,
-            className: 'bg-success/10 text-success',
-            tooltip: `Credentials ready for ${username} - will authenticate on first download`,
-          };
-        }
-        return {
-          icon: <XCircle className="size-3" />,
-          label: 'Not Logged In',
-          className: 'bg-foreground-muted/10 text-foreground-muted',
-          tooltip: 'Configure Steam credentials in Settings',
-        };
-    }
-  };
-
-  const config = getStatusConfig();
-
-  return (
-    <div
-      className={cn(
-        "flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-help",
-        config.className
-      )}
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn("flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium hover:opacity-80", config.className)}
       title={config.tooltip}
+      aria-label={config.tooltip}
     >
       {config.icon}
-      <span className="max-w-[100px] truncate">{config.label}</span>
-    </div>
+      <span className="max-w-[160px] truncate">{config.label}</span>
+    </button>
   );
 }

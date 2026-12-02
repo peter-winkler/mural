@@ -5,8 +5,6 @@ import { toast } from "sonner";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useGtkTheme } from "@/hooks/useGtkTheme";
 import {
-  checkSteamInstallation,
-  checkSteamcmdInstallation,
   isWallpaperRunning,
   getCurrentWallpaper,
   describeWallpaper,
@@ -16,13 +14,13 @@ import {
   stopWallpaper,
   startWallpaper,
   getWorkshopDetails,
-  getSteamAuthStatus,
+  getSteamStatus,
   getLibraryWallpaperByWorkshopId,
   toggleFavorite,
   listLibrary,
   getWallpaperPath,
   initPreviewServerPort,
-  type AuthStatus,
+  type SteamStatus,
 } from "./types/tauri";
 
 // Views
@@ -40,14 +38,10 @@ function App() {
   const [studioOpenPath, setStudioOpenPath] = useState<string | null>(null);
 
   // System status
-  const [steamInstalled, setSteamInstalled] = useState(false);
-  const [steamcmdInstalled, setSteamcmdInstalled] = useState(false);
   const [statusChecked, setStatusChecked] = useState(false);
 
   // Auth status
-  const [authStatus, setAuthStatus] = useState<AuthStatus>('not_connected');
-  const [authUsername, setAuthUsername] = useState<string | null>(null);
-  const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
+  const [steam, setSteam] = useState<SteamStatus | null>(null);
 
   // Sidebar state
   const { isCollapsed, toggle: toggleSidebar } = useSidebar();
@@ -84,44 +78,19 @@ function App() {
     initPreviewServerPort().catch(() => {});
   }, []);
 
+  // Steam account for the header badge; Settings may sign in or out.
   useEffect(() => {
-    const checkStatus = async () => {
+    const poll = async () => {
       try {
-        const [steam, steamcmd, authInfo] = await Promise.all([
-          checkSteamInstallation(),
-          checkSteamcmdInstallation(),
-          getSteamAuthStatus(),
-        ]);
-        setSteamInstalled(steam);
-        setSteamcmdInstalled(steamcmd);
-        setAuthStatus(authInfo.status);
-        setAuthUsername(authInfo.username ?? null);
-        setHasStoredCredentials(authInfo.has_stored_credentials);
+        setSteam(await getSteamStatus());
       } catch (error) {
-        console.error("Failed to check installation status:", error);
+        console.error("Failed to read Steam status:", error);
       } finally {
         setStatusChecked(true);
       }
     };
-
-    checkStatus();
-  }, []);
-
-  // Poll auth status periodically (in case user authenticates in Settings)
-  useEffect(() => {
-    const pollAuthStatus = async () => {
-      try {
-        const authInfo = await getSteamAuthStatus();
-        setAuthStatus(authInfo.status);
-        setAuthUsername(authInfo.username ?? null);
-        setHasStoredCredentials(authInfo.has_stored_credentials);
-      } catch (error) {
-        console.error("Failed to poll auth status:", error);
-      }
-    };
-
-    // Poll every 5 seconds
-    const interval = setInterval(pollAuthStatus, 5000);
+    poll();
+    const interval = setInterval(poll, 5000);
     return () => clearInterval(interval);
   }, []);
 
@@ -391,11 +360,7 @@ function App() {
         onViewChange={setCurrentView}
         sidebarCollapsed={isCollapsed}
         onToggleSidebar={toggleSidebar}
-        steamConnected={steamInstalled}
-        steamCmdInstalled={steamcmdInstalled}
-        authStatus={authStatus}
-        authUsername={authUsername}
-        hasStoredCredentials={hasStoredCredentials}
+        steam={steam}
         currentWallpaper={currentWallpaper}
         isPlaying={isPlaying}
         isFavorite={libraryWallpaperId !== null ? isFavorite : undefined}
@@ -405,19 +370,6 @@ function App() {
         onRandom={handleRandom}
         onToggleFavorite={libraryWallpaperId !== null ? handleToggleFavorite : undefined}
       >
-        {/* Warning Banner */}
-        {!steamcmdInstalled && (
-          <div className="mx-4 mt-4 flex items-center gap-4 rounded-lg border border-warning bg-warning/10 p-4">
-            <span className="text-2xl">⚠️</span>
-            <div>
-              <p className="font-medium text-warning">SteamCMD not found</p>
-              <p className="text-sm text-foreground-muted">
-                SteamCMD is required to download wallpapers. Please install it and restart the application.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Main Content - all views stay mounted to preserve state */}
         <div style={{ display: currentView === "discover" ? "contents" : "none" }}>
           <div className="flex h-full flex-col">

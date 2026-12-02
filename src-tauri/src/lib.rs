@@ -107,9 +107,6 @@ fn run_http_bridge_only() {
             .expect("Failed to initialize database");
 
         let steam_session = SteamSession::new();
-        if let Err(e) = steam_session.initialize().await {
-            log::warn!("Steam session initialization failed: {}", e);
-        }
 
         (db, steam_session)
     });
@@ -183,12 +180,6 @@ pub fn run() {
                     .map_err(|e| format!("Failed to initialize database: {}", e))?;
 
                 let steam_session = SteamSession::new();
-                if let Err(e) = steam_session.initialize().await {
-                    log::warn!(
-                        "Steam session initialization failed: {} - user can authenticate later via Settings",
-                        e
-                    );
-                }
 
                 Ok::<_, String>((db, steam_session))
             })?;
@@ -280,13 +271,12 @@ pub fn run() {
             commands::list_downloaded_wallpapers,
             commands::get_wallpaper_path,
             // Steam Credentials & Auth
-            commands::store_steam_credentials,
-            commands::has_steam_credentials,
-            commands::delete_steam_credentials,
-            commands::authenticate_steam,
-            commands::get_steam_auth_status,
-            commands::retry_steam_auth,
-            commands::disconnect_steam,
+            commands::get_steam_status,
+            commands::steam_sign_in_qr,
+            commands::steam_sign_in_password,
+            commands::steam_sign_in_code,
+            commands::steam_sign_in_cancel,
+            commands::steam_sign_out,
             // Wallpaper Manager
             commands::start_wallpaper,
             commands::stop_wallpaper,
@@ -345,8 +335,6 @@ pub fn run() {
             commands::stop_service,
             commands::get_service_status,
             // Steam Auth
-            commands::check_steam_installation,
-            commands::check_steamcmd_installation,
             // Theme & Desktop
             commands::get_theme_colors,
             commands::is_tiling_wm,

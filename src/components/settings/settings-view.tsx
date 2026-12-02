@@ -15,7 +15,6 @@ import {
   Gauge,
   Volume2,
   Mouse,
-  KeyRound,
   Key,
   Server,
   Save,
@@ -46,6 +45,7 @@ import {
   listAudioDevices,
   getAudioState,
 } from "@/types/audio";
+import { SteamAccountSection } from "./steam-account-section";
 import { toast } from "sonner";
 import {
   getWallpaperConfig,
@@ -56,9 +56,6 @@ import {
   disableService,
   startService,
   stopService,
-  storeSteamCredentials,
-  hasSteamCredentials,
-  deleteSteamCredentials,
   isUsingService,
   hasSteamApiKey,
   getSteamApiKeyMasked,
@@ -124,13 +121,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Steam credentials state
-  const [steamUsername, setSteamUsername] = useState("");
-  const [steamPassword, setSteamPassword] = useState("");
-  const [hasCredentials, setHasCredentials] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [savingCredentials, setSavingCredentials] = useState(false);
-
   // Steam API key state
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
@@ -173,7 +163,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
       await Promise.all([
         loadConfig(),
         loadServiceStatus(),
-        loadCredentialStatus(),
         loadServiceMode(),
         loadApiKeyStatus(),
         loadMonitors(),
@@ -229,15 +218,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
       setUsingServiceMode(usingService);
     } catch (error) {
       console.error("Failed to load service mode:", error);
-    }
-  };
-
-  const loadCredentialStatus = async () => {
-    try {
-      const status = await hasSteamCredentials();
-      setHasCredentials(status);
-    } catch (error) {
-      console.error("Failed to load credential status:", error);
     }
   };
 
@@ -332,39 +312,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
     } catch (error) {
       console.error("Failed to start/stop service:", error);
       toast.error(`Failed to ${serviceStatus.running ? "stop" : "start"} service: ${error}`);
-    }
-  };
-
-  // Credential handlers
-  const handleSaveCredentials = async () => {
-    if (!steamUsername.trim() || !steamPassword.trim()) {
-      toast.error("Please enter both username and password");
-      return;
-    }
-
-    setSavingCredentials(true);
-    try {
-      await storeSteamCredentials(steamUsername, steamPassword);
-      await loadCredentialStatus();
-      toast.success("Steam credentials saved securely");
-      setSteamPassword("");
-      setSteamUsername("");
-    } catch (error) {
-      console.error("Failed to save credentials:", error);
-      toast.error(`Failed to save credentials: ${error}`);
-    } finally {
-      setSavingCredentials(false);
-    }
-  };
-
-  const handleDeleteCredentials = async () => {
-    try {
-      await deleteSteamCredentials();
-      await loadCredentialStatus();
-      toast.success("Steam credentials deleted");
-    } catch (error) {
-      console.error("Failed to delete credentials:", error);
-      toast.error(`Failed to delete credentials: ${error}`);
     }
   };
 
@@ -810,6 +757,8 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
           </SettingsItem>
         </SettingsSection>
 
+        <SteamAccountSection isActive={isActive} />
+
         {/* Steam API Key Section */}
         <SettingsSection
           title="Steam API Key"
@@ -908,100 +857,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
             </div>
             <p className="ml-6">
               Your API key is stored securely in your system keyring.
-            </p>
-          </div>
-        </SettingsSection>
-
-        {/* Steam Credentials Section */}
-        <SettingsSection
-          title="Steam Credentials"
-          description="Required to download wallpapers from the Workshop"
-          icon={KeyRound}
-        >
-          {/* Status */}
-          <div className="flex items-center gap-2 rounded-lg border border-border bg-surface p-4">
-            {hasCredentials ? (
-              <>
-                <CheckCircle2 className="size-5 text-success" />
-                <span className="text-sm">Credentials stored securely</span>
-              </>
-            ) : (
-              <>
-                <XCircle className="size-5 text-error" />
-                <span className="text-sm">No credentials saved</span>
-              </>
-            )}
-          </div>
-
-          {/* Credential inputs */}
-          <div className="space-y-3 rounded-lg border border-border bg-surface p-4">
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Steam Username</label>
-              <Input
-                type="text"
-                placeholder="Enter your Steam username"
-                value={steamUsername}
-                onChange={(e) => setSteamUsername(e.target.value)}
-                disabled={savingCredentials}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Steam Password</label>
-              <div className="relative">
-                <Input
-                  type={showPassword ? "text" : "password"}
-                  placeholder="Enter your Steam password"
-                  value={steamPassword}
-                  onChange={(e) => setSteamPassword(e.target.value)}
-                  disabled={savingCredentials}
-                  className="pr-10"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-foreground"
-                >
-                  {showPassword ? (
-                    <EyeOff className="size-4" />
-                  ) : (
-                    <Eye className="size-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <Button
-                onClick={handleSaveCredentials}
-                disabled={savingCredentials || !steamUsername.trim() || !steamPassword.trim()}
-                className="gap-2"
-              >
-                {savingCredentials ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  <Save className="size-4" />
-                )}
-                Save Credentials
-              </Button>
-              {hasCredentials && (
-                <Button
-                  variant="outline"
-                  onClick={handleDeleteCredentials}
-                  className="gap-2 text-error hover:text-error"
-                >
-                  <Trash2 className="size-4" />
-                  Delete
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-start gap-2 text-xs text-foreground-muted">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
-            <p>
-              Your password is never stored in plain text. It's encrypted by your
-              system keyring (GNOME Keyring/KWallet).
             </p>
           </div>
         </SettingsSection>

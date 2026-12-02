@@ -1,120 +1,61 @@
-//! Steam authentication and credential management commands.
+//! Steam sign-in commands. See `steam::session` for how the account is kept.
 
-use crate::steam::{AuthStatusInfo, SteamAuth};
+use crate::steam::{SteamStatus, SteamSession};
 use crate::AppState;
+use steamcmd_rs::SignInMethod;
 use tauri::State;
 
 use super::CommandResultExt;
 
+fn session<'a>(state: &'a State<'_, AppState>) -> &'a SteamSession {
+    &state.steam_session
+}
+
+/// The account, its sign-in progress (QR rows, approve, code) and where
+/// downloads go. Poll while signing in.
 #[tauri::command]
-pub async fn store_steam_credentials(
-    username: String,
+pub async fn get_steam_status(state: State<'_, AppState>) -> Result<SteamStatus, String> {
+    Ok(session(&state).status().await)
+}
+
+/// Start a QR sign-in; the code appears in `get_steam_status`.
+#[tauri::command]
+pub async fn steam_sign_in_qr(state: State<'_, AppState>) -> Result<(), String> {
+    session(&state).start_sign_in(SignInMethod::Qr).await.map_cmd_err("Could not start Steam sign-in")
+}
+
+/// Sign in with a password, then approve in the Steam app, or with
+/// `use_code`, type a Steam Guard code. The password is not kept.
+#[tauri::command]
+pub async fn steam_sign_in_password(
+    account: String,
     password: String,
+    use_code: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    log::info!("store_steam_credentials called for username: {}", username);
-
-    state
-        .steam_session
-        .store_credentials(&username, &password)
+    let account = account.trim().to_string();
+    if account.is_empty() || password.is_empty() {
+        return Err("Enter your account name and password".into());
+    }
+    session(&state)
+        .start_sign_in(SignInMethod::Password { account, password, use_code })
         .await
-        .map_cmd_err("Failed to store Steam credentials")?;
+        .map_cmd_err("Could not start Steam sign-in")
+}
 
-    log::info!("Steam credentials stored successfully");
+#[tauri::command]
+pub async fn steam_sign_in_code(code: String, state: State<'_, AppState>) -> Result<(), String> {
+    session(&state).send_code(&code).await.map_cmd_err("Could not send the code")
+}
+
+#[tauri::command]
+pub async fn steam_sign_in_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    session(&state).cancel_sign_in().await;
     Ok(())
 }
 
+/// Forget the saved session.
 #[tauri::command]
-pub async fn has_steam_credentials(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.steam_session.has_stored_credentials().await)
-}
-
-#[tauri::command]
-pub async fn delete_steam_credentials(state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("delete_steam_credentials called");
-
-    state
-        .steam_session
-        .delete_credentials()
-        .await
-        .map_cmd_err("Failed to delete Steam credentials")?;
-
-    log::info!("Steam credentials deleted successfully");
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn authenticate_steam(
-    username: String,
-    password: String,
-    store_credentials: bool,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    log::info!("authenticate_steam called for username: {}", username);
-
-    state
-        .steam_session
-        .authenticate(&username, &password, store_credentials)
-        .await
-        .map_cmd_err("Authentication failed")?;
-
-    log::info!("Steam authentication successful");
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn get_steam_auth_status(state: State<'_, AppState>) -> Result<AuthStatusInfo, String> {
-    let status = state.steam_session.get_status().await;
-    let username = state.steam_session.get_username().await;
-    let error = state.steam_session.get_error().await;
-    let using_cached_auth = state.steam_session.is_using_cached_auth().await;
-    let has_stored_credentials = state.steam_session.has_stored_credentials().await;
-
-    Ok(AuthStatusInfo {
-        status,
-        username,
-        error,
-        using_cached_auth,
-        has_stored_credentials,
-    })
-}
-
-#[tauri::command]
-pub async fn retry_steam_auth(state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("retry_steam_auth called");
-
-    state
-        .steam_session
-        .retry_authentication()
-        .await
-        .map_cmd_err("Retry authentication failed")?;
-
-    log::info!("Retry authentication successful");
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn disconnect_steam(state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("disconnect_steam called");
-
-    state
-        .steam_session
-        .disconnect()
-        .await
-        .map_cmd_err("Disconnect failed")?;
-
-    log::info!("Steam session disconnected");
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn check_steam_installation() -> Result<bool, String> {
-    let auth = SteamAuth::new();
-    Ok(auth.is_steam_installed())
-}
-
-#[tauri::command]
-pub async fn check_steamcmd_installation() -> Result<bool, String> {
-    let auth = SteamAuth::new();
-    Ok(auth.is_steamcmd_available())
+pub async fn steam_sign_out(state: State<'_, AppState>) -> Result<(), String> {
+    session(&state).sign_out().await.map_cmd_err("Could not sign out")
 }

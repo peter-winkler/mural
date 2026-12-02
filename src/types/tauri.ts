@@ -504,71 +504,55 @@ export async function getWallpiperStatus(): Promise<WallpiperStatus> {
 }
 
 // ============================================================================
-// Steam Auth Commands
+// Steam account (DepotDownloader sign-in)
 // ============================================================================
 
-export async function checkSteamInstallation(): Promise<boolean> {
-  return apiCall('check_steam_installation');
+export type SteamSignInState =
+  | { state: 'idle' }
+  | { state: 'connecting' }
+  /** Scan with the Steam app; rows of modules, true is dark. */
+  | { state: 'qr'; rows: boolean[][] }
+  /** Approve the sign-in in the Steam app. */
+  | { state: 'approve' }
+  | { state: 'code'; email?: string | null; previous_wrong: boolean }
+  | { state: 'failed'; message: string };
+
+export interface SteamStatus {
+  /** DepotDownloader was found. */
+  available: boolean;
+  /** Account with a saved session, or the last one when it expired. */
+  account?: string | null;
+  /** The saved session was rejected; sign in again. */
+  expired: boolean;
+  owns_wallpaper_engine?: boolean | null;
+  sign_in: SteamSignInState;
+  /** Where Mural keeps its Workshop downloads. */
+  library_dir: string;
 }
 
-export async function checkSteamcmdInstallation(): Promise<boolean> {
-  return apiCall('check_steamcmd_installation');
+export async function getSteamStatus(): Promise<SteamStatus> {
+  return apiCall('get_steam_status');
 }
 
-// ============================================================================
-// Steam Credentials & Auth Commands
-// ============================================================================
-
-export type AuthStatus = 'not_connected' | 'connecting' | 'waiting_for_2fa' | 'authenticated' | 'failed' | 'anonymous';
-
-export interface AuthStatusInfo {
-  status: AuthStatus;
-  username?: string | null;
-  error?: string | null;
-  /** Whether we're using cached authentication (no 2FA required for future logins) */
-  using_cached_auth: boolean;
-  /** Whether credentials are stored in the system keyring */
-  has_stored_credentials: boolean;
+export async function steamSignInQr(): Promise<void> {
+  return apiCall('steam_sign_in_qr');
 }
 
-export async function storeSteamCredentials(username: string, password: string): Promise<void> {
-  return apiCall('store_steam_credentials', { username, password });
+/** Password sign-in; approve in the Steam app, or with useCode type a Steam Guard code. The password is not kept. */
+export async function steamSignInPassword(account: string, password: string, useCode: boolean): Promise<void> {
+  return apiCall('steam_sign_in_password', { account, password, useCode });
 }
 
-export async function hasSteamCredentials(): Promise<boolean> {
-  return apiCall('has_steam_credentials');
+export async function steamSignInCode(code: string): Promise<void> {
+  return apiCall('steam_sign_in_code', { code });
 }
 
-export async function deleteSteamCredentials(): Promise<void> {
-  return apiCall('delete_steam_credentials');
+export async function steamSignInCancel(): Promise<void> {
+  return apiCall('steam_sign_in_cancel');
 }
 
-export async function authenticateSteam(
-  username: string,
-  password: string,
-  storeCredentials: boolean
-): Promise<void> {
-  return apiCall('authenticate_steam', { username, password, storeCredentials });
-}
-
-export async function getSteamAuthStatus(): Promise<AuthStatusInfo> {
-  return apiCall('get_steam_auth_status');
-}
-
-/**
- * Retry authentication with stored credentials.
- * Use this after approving Steam Guard on your mobile device.
- */
-export async function retrySteamAuth(): Promise<void> {
-  return apiCall('retry_steam_auth');
-}
-
-/**
- * Disconnect the current Steam session.
- * This clears authentication state and allows re-authentication with different credentials.
- */
-export async function disconnectSteam(): Promise<void> {
-  return apiCall('disconnect_steam');
+export async function steamSignOut(): Promise<void> {
+  return apiCall('steam_sign_out');
 }
 
 // ============================================================================

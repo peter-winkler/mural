@@ -3,7 +3,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sidebar, type View } from "./sidebar";
 import { Header } from "./header";
 import { NowPlayingBar } from "./now-playing-bar";
-import type { AuthStatus } from "@/types/tauri";
+import type { SteamStatus } from "@/types/tauri";
 
 interface WallpaperInfo {
   id: string;
@@ -20,11 +20,7 @@ interface AppShellProps {
   onViewChange: (view: View) => void;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  steamConnected: boolean;
-  steamCmdInstalled: boolean;
-  authStatus: AuthStatus;
-  authUsername?: string | null;
-  hasStoredCredentials?: boolean;
+  steam: SteamStatus | null;
   currentWallpaper: WallpaperInfo | null;
   isPlaying: boolean;
   isFavorite?: boolean;
@@ -41,11 +37,7 @@ export function AppShell({
   onViewChange,
   sidebarCollapsed,
   onToggleSidebar,
-  steamConnected,
-  steamCmdInstalled,
-  authStatus,
-  authUsername,
-  hasStoredCredentials,
+  steam,
   currentWallpaper,
   isPlaying,
   isFavorite,
@@ -71,11 +63,8 @@ export function AppShell({
           {/* Header */}
           <Header
             activeView={activeView}
-            steamConnected={steamConnected}
-            steamCmdInstalled={steamCmdInstalled}
-            authStatus={authStatus}
-            authUsername={authUsername}
-            hasStoredCredentials={hasStoredCredentials}
+            steam={steam}
+            onOpenSettings={() => onViewChange("settings")}
           />
 
           {/* Content */}
