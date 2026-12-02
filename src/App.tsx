@@ -33,7 +33,7 @@ import { DevLogsView } from "@/components/dev-logs";
 
 function App() {
   // View state
-  const [currentView, setCurrentView] = useState<View>("workshop");
+  const [currentView, setCurrentView] = useState<View>("library");
 
   // System status
   const [steamInstalled, setSteamInstalled] = useState(false);
@@ -319,18 +319,16 @@ function App() {
         toggleSidebar();
       }
 
-      // Ctrl/Cmd + 1/2/3 - View navigation
-      if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+      // Ctrl/Cmd + 1-4 - View navigation, in sidebar order
+      const shortcutViews: Record<string, View> = {
+        "1": "library",
+        "2": "discover",
+        "3": "studio",
+        "4": "settings",
+      };
+      if ((e.ctrlKey || e.metaKey) && shortcutViews[e.key]) {
         e.preventDefault();
-        setCurrentView("workshop");
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === "2") {
-        e.preventDefault();
-        setCurrentView("library");
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === "3") {
-        e.preventDefault();
-        setCurrentView("settings");
+        setCurrentView(shortcutViews[e.key]);
       }
 
       // Space - Play/Pause
@@ -404,7 +402,7 @@ function App() {
         )}
 
         {/* Main Content - all views stay mounted to preserve state */}
-        <div style={{ display: currentView === "workshop" ? "contents" : "none" }}>
+        <div style={{ display: currentView === "discover" ? "contents" : "none" }}>
           <div className="h-full overflow-y-auto">
             <WorkshopView />
           </div>
@@ -414,10 +412,10 @@ function App() {
             <LibraryView isActive={currentView === "library"} />
           </div>
         </div>
-        <div style={{ display: currentView === "creator" ? "contents" : "none" }}>
+        <div style={{ display: currentView === "studio" ? "contents" : "none" }}>
           <div className="h-full overflow-hidden">
             <CreatorView
-              isActive={currentView === "creator"}
+              isActive={currentView === "studio"}
               onPlayWallpaper={async (path) => {
                 try {
                   await startWallpaper(path);
@@ -430,7 +428,10 @@ function App() {
         </div>
         <div style={{ display: currentView === "settings" ? "contents" : "none" }}>
           <div className="h-full overflow-y-auto">
-            <SettingsView isActive={currentView === "settings"} />
+            <SettingsView
+              isActive={currentView === "settings"}
+              onOpenDevLogs={() => setCurrentView("dev-logs")}
+            />
           </div>
         </div>
         <div style={{ display: currentView === "dev-logs" ? "contents" : "none" }}>

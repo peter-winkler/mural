@@ -15,11 +15,11 @@ interface HeaderProps {
 }
 
 const viewTitles: Record<View, string> = {
-  workshop: "Workshop",
   library: "Library",
-  creator: "Creator",
+  discover: "Discover",
+  studio: "Studio",
   settings: "Settings",
-  "dev-logs": "Dev Logs",
+  "dev-logs": "Settings › Developer logs",
 };
 
 // Window control functions for Tauri

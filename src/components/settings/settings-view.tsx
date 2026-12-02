@@ -30,6 +30,7 @@ import {
   Monitor,
   Layers,
   Mic,
+  Terminal,
 } from "lucide-react";
 import {
   Select,
@@ -82,9 +83,11 @@ const FPS_MARKS = [15, 30, 60, 90, 120, 144, 165, 240];
 
 interface SettingsViewProps {
   isActive: boolean;
+  /** Opens the developer logs page (formerly a sidebar item). */
+  onOpenDevLogs?: () => void;
 }
 
-export function SettingsView({ isActive }: SettingsViewProps) {
+export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
   // Config state
   const [config, setConfig] = useState<WallpaperConfig>({
     fps: 30,
@@ -1088,6 +1091,19 @@ export function SettingsView({ isActive }: SettingsViewProps) {
 
         {/* wallpiper renderer prerequisites (diagnostics only) */}
         <WallpiperSection />
+
+        {onOpenDevLogs && (
+          <SettingsSection
+            title="Diagnostics"
+            description="Backend and runtime logs, for troubleshooting"
+            icon={Terminal}
+          >
+            <Button variant="outline" onClick={onOpenDevLogs}>
+              <Terminal className="mr-2 size-4" />
+              Open developer logs
+            </Button>
+          </SettingsSection>
+        )}
       </div>
     </div>
   );

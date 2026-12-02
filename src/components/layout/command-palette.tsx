@@ -10,7 +10,8 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import {
-  Store,
+  Compass,
+  Palette,
   Library,
   Settings,
   Play,
@@ -71,20 +72,25 @@ export function CommandPalette({
 
         {/* Navigation */}
         <CommandGroup heading="Navigation">
-          <CommandItem onSelect={() => runCommand(() => onNavigate("workshop"))}>
-            <Store className="mr-2 size-4" />
-            <span>Browse Workshop</span>
-            <CommandShortcut>⌘1</CommandShortcut>
-          </CommandItem>
           <CommandItem onSelect={() => runCommand(() => onNavigate("library"))}>
             <Library className="mr-2 size-4" />
-            <span>My Library</span>
+            <span>Library</span>
+            <CommandShortcut>⌘1</CommandShortcut>
+          </CommandItem>
+          <CommandItem onSelect={() => runCommand(() => onNavigate("discover"))}>
+            <Compass className="mr-2 size-4" />
+            <span>Discover wallpapers</span>
             <CommandShortcut>⌘2</CommandShortcut>
+          </CommandItem>
+          <CommandItem onSelect={() => runCommand(() => onNavigate("studio"))}>
+            <Palette className="mr-2 size-4" />
+            <span>Studio</span>
+            <CommandShortcut>⌘3</CommandShortcut>
           </CommandItem>
           <CommandItem onSelect={() => runCommand(() => onNavigate("settings"))}>
             <Settings className="mr-2 size-4" />
             <span>Settings</span>
-            <CommandShortcut>⌘3</CommandShortcut>
+            <CommandShortcut>⌘4</CommandShortcut>
           </CommandItem>
         </CommandGroup>
 

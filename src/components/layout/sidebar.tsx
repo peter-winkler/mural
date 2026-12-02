@@ -6,16 +6,18 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  Compass,
   Package,
   Library,
   Settings,
   ChevronLeft,
   ChevronRight,
-  Terminal,
   Palette,
 } from "lucide-react";
 
-export type View = "workshop" | "library" | "creator" | "settings" | "dev-logs";
+/** Library: what you have. Discover: where you find more. Studio: what you
+ * make. Dev logs are a Settings sub-page, not a sidebar destination. */
+export type View = "library" | "discover" | "studio" | "settings" | "dev-logs";
 
 interface SidebarProps {
   activeView: View;
@@ -31,12 +33,16 @@ interface NavItem {
 }
 
 const navItems: NavItem[] = [
-  { id: "workshop", label: "Workshop", icon: <Package className="size-5" /> },
   { id: "library", label: "Library", icon: <Library className="size-5" /> },
-  { id: "creator", label: "Creator", icon: <Palette className="size-5" /> },
+  { id: "discover", label: "Discover", icon: <Compass className="size-5" /> },
+  { id: "studio", label: "Studio", icon: <Palette className="size-5" /> },
   { id: "settings", label: "Settings", icon: <Settings className="size-5" /> },
-  { id: "dev-logs", label: "Dev Logs", icon: <Terminal className="size-5" /> },
 ];
+
+/** The sidebar item that owns a view (dev logs live under Settings). */
+export function navOwner(view: View): View {
+  return view === "dev-logs" ? "settings" : view;
+}
 
 export function Sidebar({
   activeView,
@@ -72,7 +78,7 @@ export function Sidebar({
           <NavButton
             key={item.id}
             item={item}
-            isActive={activeView === item.id}
+            isActive={navOwner(activeView) === item.id}
             isCollapsed={isCollapsed}
             onClick={() => onViewChange(item.id)}
           />
