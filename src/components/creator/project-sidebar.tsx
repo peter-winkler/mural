@@ -19,6 +19,7 @@ interface ProjectSidebarProps {
   onSelect: (w: CreatorWallpaper) => void;
   onDelete: (w: CreatorWallpaper) => void;
   onPlay: (w: CreatorWallpaper) => void;
+  onPublish?: (w: CreatorWallpaper) => void;
   onLayerSelect: (id: string) => void;
   onLayerVisibility: (id: string, visible: boolean) => void;
   onLayerMoveUp: (id: string) => void;
@@ -43,6 +44,7 @@ export function ProjectSidebar({
   onSelect,
   onDelete,
   onPlay,
+  onPublish,
   onLayerSelect,
   onLayerVisibility,
   onLayerMoveUp,
@@ -133,6 +135,7 @@ export function ProjectSidebar({
               onSelect={() => onSelect(w)}
               onDelete={() => onDelete(w)}
               onPlay={() => onPlay(w)}
+              onPublish={onPublish ? () => onPublish(w) : undefined}
             />
           ))
         )}

@@ -5,7 +5,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MoreVertical, Trash2, Play } from "lucide-react";
+import { MoreVertical, Trash2, Play, Upload } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { type CreatorWallpaper } from "@/types/tauri";
 import { wallpaperTypeIcon } from "./utils";
@@ -16,6 +16,7 @@ interface WallpaperListItemProps {
   onSelect: () => void;
   onDelete: () => void;
   onPlay: () => void;
+  onPublish?: () => void;
 }
 
 export function WallpaperListItem({
@@ -24,6 +25,7 @@ export function WallpaperListItem({
   onSelect,
   onDelete,
   onPlay,
+  onPublish,
 }: WallpaperListItemProps) {
   return (
     <div
@@ -57,6 +59,12 @@ export function WallpaperListItem({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {onPublish && (
+              <DropdownMenuItem onClick={onPublish}>
+                <Upload className="mr-2 size-4" />
+                Publish to Mural Store
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               className="text-destructive focus:text-destructive"
               onClick={onDelete}

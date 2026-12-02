@@ -6,6 +6,7 @@ import {
   type TextConfig,
   type LayerTransform,
   listCreatorWallpapers,
+  publishToStore,
   deleteCreatorWallpaper,
   addSceneLayer,
   removeSceneLayer,
@@ -163,6 +164,28 @@ export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: stri
       toast.success(`Deleted "${wallpaper.manifest.title}"`);
     } catch (err) {
       toast.error(`Failed to delete: ${err}`);
+    }
+  };
+
+  // Publish a project to the Mural Store under its author name and this
+  // install's author id (made once, kept in localStorage).
+  const handlePublish = async (wallpaper: CreatorWallpaper) => {
+    const author = wallpaper.manifest.author.trim();
+    if (!author) {
+      toast.error("Set an author in the project's details before publishing");
+      return;
+    }
+    let authorId = localStorage.getItem("mural.store.authorId");
+    if (!authorId) {
+      authorId = crypto.randomUUID();
+      localStorage.setItem("mural.store.authorId", authorId);
+    }
+    toast.info(`Publishing "${wallpaper.manifest.title}"...`);
+    try {
+      const id = await publishToStore(wallpaper.path, author, authorId);
+      toast.success(`Published "${wallpaper.manifest.title}" to the Mural Store (${id})`);
+    } catch (err) {
+      toast.error(`Publish failed: ${err}`);
     }
   };
 
@@ -404,7 +427,7 @@ export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: stri
     // Helpers
     clampLeft, clampRight, updateManifest,
     // Handlers
-    selectWallpaper, handleCreated, handleDelete, handlePlay,
+    selectWallpaper, handleCreated, handleDelete, handlePlay, handlePublish,
     handleAddLayer, handleDeleteLayer, handleLayerRename, handleLayerVisibility,
     handleLayerMove, handleVisualTransformChange, handleVisualTransformCommit,
     handleToggleGroupCollapse, handleToggleGroupVisibility,

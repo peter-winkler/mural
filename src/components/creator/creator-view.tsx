@@ -24,7 +24,7 @@ export function CreatorView({ isActive, onPlayWallpaper }: CreatorViewProps) {
     previewAspect, setPreviewAspect, leftWidth, setLeftWidth, rightWidth, setRightWidth,
     isScene, selectedLayer,
     clampLeft, clampRight, updateManifest,
-    selectWallpaper, handleCreated, handleDelete, handlePlay,
+    selectWallpaper, handleCreated, handleDelete, handlePlay, handlePublish,
     handleAddLayer, handleDeleteLayer, handleLayerRename, handleLayerVisibility,
     handleLayerMove, handleVisualTransformChange, handleVisualTransformCommit,
     handleToggleGroupCollapse, handleToggleGroupVisibility,
@@ -54,6 +54,7 @@ export function CreatorView({ isActive, onPlayWallpaper }: CreatorViewProps) {
         onSelect={selectWallpaper}
         onDelete={handleDelete}
         onPlay={handlePlay}
+        onPublish={handlePublish}
         onLayerSelect={setSelectedLayerId}
         onLayerVisibility={handleLayerVisibility}
         onLayerMoveUp={(id) => handleLayerMove(id, "up")}
