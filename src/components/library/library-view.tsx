@@ -28,6 +28,7 @@ import {
   convertWorkshopWallpaper,
   refreshLibraryPreviews,
   setPreferredEngine,
+  remixWallpaper,
   type Wallpaper,
   type Collection,
   type LibraryStats,
@@ -153,6 +154,8 @@ function FilterChips<T extends string>({ chips, value, onChange }: {
 
 interface LibraryViewProps {
   isActive?: boolean;
+  /** Switch to Studio (after a remix). */
+  onOpenStudio?: () => void;
 }
 
 /**
@@ -161,7 +164,7 @@ interface LibraryViewProps {
  * wallpaper is not a card of its own; it is its Steam card's native version
  * (`native_path`), which Apply plays.
  */
-export function LibraryView({ isActive = true }: LibraryViewProps) {
+export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps) {
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -675,6 +678,19 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
     }
   };
 
+  // Copy a converted wallpaper into a Studio project of its own, and open Studio
+  const handleRemix = async (wallpaper: WallpaperData) => {
+    if (!wallpaper.nativePath) return;
+    try {
+      const project = await remixWallpaper(wallpaper.nativePath);
+      toast.success(`Remixed into Studio as "${project.manifest.title}"`);
+      setDetailOpen(false);
+      onOpenStudio?.();
+    } catch (err) {
+      toast.error(`Remix failed: ${err}`);
+    }
+  };
+
   // Delete a wallpaper made in Studio
   const handleDeleteCreated = async (wallpaper: WallpaperData) => {
     if (!wallpaper.id.startsWith(CREATED_PREFIX)) return;
@@ -827,6 +843,7 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
         onOpenInWorkshop={handleOpenInWorkshop}
         onSetEngine={handleSetEngine}
         onConvert={handleConvertToMural}
+        onRemix={handleRemix}
       />
 
       {/* Service Install Dialog */}

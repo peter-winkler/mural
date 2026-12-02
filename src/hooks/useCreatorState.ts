@@ -77,7 +77,9 @@ export function useCreatorState(isActive: boolean, onPlayWallpaper?: (path: stri
   const loadWallpapers = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listCreatorWallpapers();
+      // Studio is for your own projects: conversions of Workshop wallpapers
+      // live on their Library cards (Remix makes an editable copy).
+      const list = (await listCreatorWallpapers()).filter((w) => !w.manifest.source);
       setWallpapers(list);
       setSelected((prev) =>
         prev ? (list.find((w) => w.path === prev.path) ?? null) : null

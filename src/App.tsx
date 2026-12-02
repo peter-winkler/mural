@@ -451,7 +451,10 @@ function App() {
         </div>
         <div style={{ display: currentView === "library" ? "contents" : "none" }}>
           <div className="h-full overflow-y-auto">
-            <LibraryView isActive={currentView === "library"} />
+            <LibraryView
+              isActive={currentView === "library"}
+              onOpenStudio={() => setCurrentView("studio")}
+            />
           </div>
         </div>
         <div style={{ display: currentView === "studio" ? "contents" : "none" }}>

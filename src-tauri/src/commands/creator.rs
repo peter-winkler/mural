@@ -317,6 +317,57 @@ pub async fn save_creator_manifest(
 }
 
 /// Delete a creator wallpaper directory entirely.
+/// Copy `src` (a converted wallpaper or a project) into a new project of
+/// its own under `creator`: titled "<title> (remix)", with no Workshop link,
+/// so Studio lists it and a reconversion never replaces it.
+pub fn remix_into(src: &std::path::Path, creator: &std::path::Path) -> anyhow::Result<PathBuf> {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let dest = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_dir(&entry.path(), &dest)?;
+            } else {
+                std::fs::copy(entry.path(), dest)?;
+            }
+        }
+        Ok(())
+    }
+    let mut manifest = MuralManifest::load(src)?;
+    manifest.title = format!("{} (remix)", manifest.title);
+    manifest.source = None;
+    let base = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "wallpaper".into());
+    let mut dest = creator.join(format!("{base}-remix"));
+    let mut n = 2u32;
+    while dest.exists() {
+        dest = creator.join(format!("{base}-remix-{n}"));
+        n += 1;
+    }
+    if let Err(e) = copy_dir(src, &dest) {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err(e.into());
+    }
+    crate::wallpaper::we::helpers::write_manifest(&dest, &manifest)?;
+    Ok(dest)
+}
+
+/// Remix a Library wallpaper's native version as a new Studio project.
+#[tauri::command]
+pub async fn remix_wallpaper(wallpaper_path: String) -> Result<CreatorWallpaper, String> {
+    let creator = creator_dir().map_cmd_err("Failed to locate creator directory")?;
+    let src = PathBuf::from(&wallpaper_path);
+    if !src.starts_with(&creator) {
+        return Err("Only a wallpaper in Mural's own folder can be remixed".to_string());
+    }
+    let dest = tokio::task::spawn_blocking(move || remix_into(&src, &creator))
+        .await
+        .map_cmd_err("Remix task panicked")?
+        .map_err(|e| format!("Remix failed: {e:#}"))?;
+    let manifest = MuralManifest::load(&dest).map_cmd_err("Failed to read the remix")?;
+    Ok(CreatorWallpaper { path: dest.to_string_lossy().into_owned(), manifest })
+}
+
 #[tauri::command]
 pub async fn delete_creator_wallpaper(wallpaper_path: String) -> Result<(), String> {
     // Safety: only allow deletion from within the creator directory.
@@ -869,5 +920,37 @@ mod tests {
         assert!(matches!(parse_layer_type("color"), Ok(LayerType::Color)));
         assert!(matches!(parse_layer_type("text"), Ok(LayerType::Text)));
         assert!(parse_layer_type("unknown").is_err());
+    }
+}
+
+#[cfg(test)]
+mod remix_tests {
+    use super::*;
+
+    #[test]
+    fn remix_copies_into_an_unlinked_project_with_its_own_name() {
+        let creator = std::env::temp_dir().join(format!("mural-remix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&creator);
+        let src = creator.join("cybering");
+        std::fs::create_dir_all(src.join("assets")).unwrap();
+        std::fs::write(src.join("assets/a.png"), b"png").unwrap();
+        std::fs::write(
+            src.join("mural.json"),
+            r#"{"version":"1","type":"web","title":"Cybering","entry":"index.html",
+               "source":{"kind":"steam_workshop","workshop_id":"2326102392","original_path":"/w","converted_at":"t","converter":"0"}}"#,
+        )
+        .unwrap();
+
+        let a = remix_into(&src, &creator).unwrap();
+        let b = remix_into(&src, &creator).unwrap();
+        assert_eq!(a.file_name().unwrap(), "cybering-remix");
+        assert_eq!(b.file_name().unwrap(), "cybering-remix-2");
+        let m = MuralManifest::load(&a).unwrap();
+        assert_eq!(m.title, "Cybering (remix)");
+        assert!(m.source.is_none());
+        assert_eq!(std::fs::read(a.join("assets/a.png")).unwrap(), b"png");
+        // The original keeps its link.
+        assert!(MuralManifest::load(&src).unwrap().source.is_some());
+        let _ = std::fs::remove_dir_all(&creator);
     }
 }

@@ -844,6 +844,11 @@ export async function createWallpaper(title: string, wallpaperType: WallpaperTyp
   return apiCall('create_wallpaper', { title, wallpaperType });
 }
 
+/** Copy a converted wallpaper into a new Studio project of its own. */
+export async function remixWallpaper(wallpaperPath: string): Promise<CreatorWallpaper> {
+  return apiCall('remix_wallpaper', { wallpaperPath });
+}
+
 export async function listCreatorWallpapers(): Promise<CreatorWallpaper[]> {
   return apiCall('list_creator_wallpapers');
 }

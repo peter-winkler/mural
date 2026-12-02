@@ -23,8 +23,9 @@ import {
 } from "lucide-react";
 import { playsNative, fallbackReason, type WallpaperData, type Collection } from "./wallpaper-card";
 
-function EngineSection({ wallpaper, onSetEngine, onConvert }: {
+function EngineSection({ wallpaper, onSetEngine, onConvert, onRemix }: {
   wallpaper: WallpaperData;
+  onRemix?: (wallpaper: WallpaperData) => void;
   onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
   onConvert?: (wallpaper: WallpaperData) => void;
 }) {
@@ -67,6 +68,11 @@ function EngineSection({ wallpaper, onSetEngine, onConvert }: {
               Mural remembers the choice for this wallpaper.
             </p>
           )}
+          {onRemix && (
+            <Button size="sm" variant="outline" onClick={() => onRemix(wallpaper)}>
+              Remix in Studio
+            </Button>
+          )}
         </>
       ) : (
         <>
@@ -102,6 +108,8 @@ interface WallpaperDetailProps {
   onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
   /** Convert a Workshop wallpaper so it can play natively. */
   onConvert?: (wallpaper: WallpaperData) => void;
+  /** Copy the native version into a new Studio project. */
+  onRemix?: (wallpaper: WallpaperData) => void;
 }
 
 export function WallpaperDetail({
@@ -114,6 +122,7 @@ export function WallpaperDetail({
   onOpenInWorkshop,
   onSetEngine,
   onConvert,
+  onRemix,
 }: WallpaperDetailProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
 
@@ -255,7 +264,7 @@ export function WallpaperDetail({
 
           {/* Engine: how a library wallpaper plays */}
           {wallpaper.origin && (
-            <EngineSection wallpaper={wallpaper} onSetEngine={onSetEngine} onConvert={onConvert} />
+            <EngineSection wallpaper={wallpaper} onSetEngine={onSetEngine} onConvert={onConvert} onRemix={onRemix} />
           )}
 
           {/* Actions */}
