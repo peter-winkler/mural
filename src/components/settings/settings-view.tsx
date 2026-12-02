@@ -16,7 +16,7 @@ import {
   Volume2,
   Mouse,
   Key,
-  Server,
+  Power,
   Save,
   Trash2,
   Eye,
@@ -50,20 +50,14 @@ import { toast } from "sonner";
 import {
   getWallpaperConfig,
   updateWallpaperConfig,
-  getServiceStatus,
-  installService,
-  enableService,
-  disableService,
-  startService,
-  stopService,
-  isUsingService,
+  getStartAtLogin,
+  setStartAtLogin,
   hasSteamApiKey,
   getSteamApiKeyMasked,
   setSteamApiKey,
   clearSteamApiKey,
   getAvailableMonitors,
   type WallpaperConfig,
-  type ServiceStatus,
   type MonitorInfo,
 } from "@/types/tauri";
 
@@ -103,19 +97,14 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
     no_automute: false,
     audio_processing_enabled: true,
     // Behavior
-    no_fullscreen_pause: false,
   });
 
   // Monitor state
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
 
-  // Service state
-  const [serviceStatus, setServiceStatus] = useState<ServiceStatus>({
-    installed: false,
-    enabled: false,
-    running: false,
-  });
-  const [usingServiceMode, setUsingServiceMode] = useState(false);
+  // Start at login (the systemd user unit)
+  const [startAtLogin, setStartAtLoginState] = useState(false);
+  const [startAtLoginBusy, setStartAtLoginBusy] = useState(false);
 
   // UI state
   const [loading, setLoading] = useState(true);
@@ -162,8 +151,7 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
     try {
       await Promise.all([
         loadConfig(),
-        loadServiceStatus(),
-        loadServiceMode(),
+        getStartAtLogin().then(setStartAtLoginState).catch((e) => console.error("Failed to read start at login:", e)),
         loadApiKeyStatus(),
         loadMonitors(),
         loadAudioState(),
@@ -203,23 +191,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
     }
   };
 
-  const loadServiceStatus = async () => {
-    try {
-      const status = await getServiceStatus();
-      setServiceStatus(status);
-    } catch (error) {
-      console.error("Failed to load service status:", error);
-    }
-  };
-
-  const loadServiceMode = async () => {
-    try {
-      const usingService = await isUsingService();
-      setUsingServiceMode(usingService);
-    } catch (error) {
-      console.error("Failed to load service mode:", error);
-    }
-  };
 
   const loadApiKeyStatus = async () => {
     try {
@@ -271,47 +242,15 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
     });
   };
 
-  // Service handlers
-  const handleInstallService = async () => {
+  const handleStartAtLogin = async (enabled: boolean) => {
+    setStartAtLoginBusy(true);
     try {
-      await installService();
-      await loadServiceStatus();
-      toast.success("Service installed! Enable it to auto-start your wallpaper on login.");
+      await setStartAtLogin(enabled);
+      setStartAtLoginState(await getStartAtLogin());
     } catch (error) {
-      console.error("Failed to install service:", error);
-      toast.error(`Failed to install service: ${error}`);
-    }
-  };
-
-  const handleToggleService = async () => {
-    try {
-      if (serviceStatus.enabled) {
-        await disableService();
-        toast.success("Auto-start disabled");
-      } else {
-        await enableService();
-        toast.success("Auto-start enabled");
-      }
-      await loadServiceStatus();
-    } catch (error) {
-      console.error("Failed to toggle service:", error);
-      toast.error(`Failed to toggle service: ${error}`);
-    }
-  };
-
-  const handleStartStopService = async () => {
-    try {
-      if (serviceStatus.running) {
-        await stopService();
-        toast.success("Service stopped");
-      } else {
-        await startService();
-        toast.success("Service started");
-      }
-      await loadServiceStatus();
-    } catch (error) {
-      console.error("Failed to start/stop service:", error);
-      toast.error(`Failed to ${serviceStatus.running ? "stop" : "start"} service: ${error}`);
+      toast.error(`${error}`);
+    } finally {
+      setStartAtLoginBusy(false);
     }
   };
 
@@ -459,17 +398,6 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
                 checked={config.auto_pause_on_fullscreen}
                 onCheckedChange={(checked) =>
                   setConfig({ ...config, auto_pause_on_fullscreen: checked })
-                }
-              />
-            </SettingsGroupItem>
-            <SettingsGroupItem
-              label="Ignore fullscreen detection"
-              description="Keep wallpaper running even when fullscreen apps are detected"
-            >
-              <Switch
-                checked={config.no_fullscreen_pause}
-                onCheckedChange={(checked) =>
-                  setConfig({ ...config, no_fullscreen_pause: checked })
                 }
               />
             </SettingsGroupItem>
@@ -861,87 +789,23 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
           </div>
         </SettingsSection>
 
-        {/* System Service Section */}
         <SettingsSection
-          title="System Service"
-          description="Auto-start wallpaper on login"
-          icon={Server}
+          title="Startup"
+          description="Start Mural's wallpaper when you log in"
+          icon={Power}
         >
-          {/* Current Mode Indicator */}
-          <div className="rounded-lg border border-border bg-surface p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-foreground-muted">Wallpaper managed by:</span>
-                <span className={cn(
-                  "text-sm font-medium px-2 py-0.5 rounded",
-                  usingServiceMode
-                    ? "bg-accent/20 text-accent"
-                    : "bg-surface-elevated text-foreground-secondary"
-                )}>
-                  {usingServiceMode ? "systemd service" : "direct process"}
-                </span>
-              </div>
-              {serviceStatus.installed && !usingServiceMode && serviceStatus.running && (
-                <span className="text-xs text-foreground-muted">
-                  Service available but not currently in use
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Service Status */}
-          <div className="rounded-lg border border-border bg-surface p-4">
-            <div className="grid grid-cols-3 gap-4 text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-foreground-muted">Installed:</span>
-                {serviceStatus.installed ? (
-                  <CheckCircle2 className="size-4 text-success" />
-                ) : (
-                  <XCircle className="size-4 text-error" />
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-foreground-muted">Enabled:</span>
-                {serviceStatus.enabled ? (
-                  <CheckCircle2 className="size-4 text-success" />
-                ) : (
-                  <XCircle className="size-4 text-error" />
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-foreground-muted">Running:</span>
-                {serviceStatus.running ? (
-                  <CheckCircle2 className="size-4 text-success" />
-                ) : (
-                  <XCircle className="size-4 text-error" />
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Service Actions */}
-          <div className="flex gap-2">
-            {!serviceStatus.installed ? (
-              <Button onClick={handleInstallService}>Install Service</Button>
-            ) : (
-              <>
-                <Button variant="outline" onClick={handleToggleService}>
-                  {serviceStatus.enabled ? "Disable Auto-Start" : "Enable Auto-Start"}
-                </Button>
-                <Button
-                  variant={serviceStatus.running ? "destructive" : "default"}
-                  onClick={handleStartStopService}
-                >
-                  {serviceStatus.running ? "Stop Service" : "Start Service"}
-                </Button>
-              </>
-            )}
-          </div>
-
-          <p className="text-xs text-foreground-muted">
-            The wallpaper service keeps your selected wallpaper running. Enable
-            auto-start to launch it automatically when you log in.
-          </p>
+          <SettingsGroup>
+            <SettingsGroupItem
+              label="Start wallpaper at login"
+              description="Restores your last wallpaper after login"
+            >
+              <Switch
+                checked={startAtLogin}
+                disabled={startAtLoginBusy}
+                onCheckedChange={handleStartAtLogin}
+              />
+            </SettingsGroupItem>
+          </SettingsGroup>
         </SettingsSection>
 
         {/* wallpiper renderer prerequisites (diagnostics only) */}

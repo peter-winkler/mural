@@ -109,13 +109,8 @@ steamcmd-rs = { path = "../crates/steamcmd-rs" }
 # Environment variables
 dotenvy = "0.15"
 
-# HTTP bridge server (dev mode only)
-axum = { version = "0.7", optional = true }
-tower = { version = "0.5", optional = true }
-tower-http = { version = "0.6", features = ["cors"], optional = true }
 glsl = "7.0.0"
 
 [features]
 default = []
-http-bridge = ["axum", "tower", "tower-http"]
 

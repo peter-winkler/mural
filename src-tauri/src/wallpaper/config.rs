@@ -29,8 +29,6 @@ pub struct WallpaperConfig {
     pub scaling: ScalingMode,
     #[serde(default)]
     pub clamping: ClampingMode,
-    #[serde(default)]
-    pub no_fullscreen_pause: bool,
     // Audio reactivity capture persistence
     #[serde(default)]
     pub capture_audio: bool,
@@ -93,7 +91,6 @@ impl Default for WallpaperConfig {
             audio_processing_enabled: true,
             scaling: ScalingMode::Default,
             clamping: ClampingMode::Default,
-            no_fullscreen_pause: false,
             capture_audio: false,
             capture_device: None,
         }
@@ -137,7 +134,17 @@ impl WallpaperConfig {
 
         let content = fs::read_to_string(&config_path).context("Failed to read config file")?;
 
-        let config: Self = serde_json::from_str(&content).context("Failed to parse config file")?;
+        let mut config: Self =
+            serde_json::from_str(&content).context("Failed to parse config file")?;
+        // Older settings had a separate "Ignore fullscreen detection" switch,
+        // the inverse of auto-pause; fold it in.
+        if serde_json::from_str::<serde_json::Value>(&content)
+            .ok()
+            .and_then(|v| v["no_fullscreen_pause"].as_bool())
+            == Some(true)
+        {
+            config.auto_pause_on_fullscreen = false;
+        }
 
         Ok(config)
     }
@@ -376,7 +383,7 @@ impl WallpaperConfig {
         }
 
         // Fullscreen pause
-        if self.no_fullscreen_pause {
+        if !self.auto_pause_on_fullscreen {
             args.push("--no-fullscreen-pause".to_string());
         }
 

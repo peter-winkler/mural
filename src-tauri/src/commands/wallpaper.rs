@@ -206,11 +206,6 @@ pub async fn clear_wallpaper_warnings(state: State<'_, AppState>) -> Result<(), 
     Ok(())
 }
 
-#[tauri::command]
-pub async fn is_using_service(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.wallpaper_manager.is_using_service())
-}
-
 // Native Mural wallpaper commands
 
 /// Parse and return the mural.json manifest from a wallpaper directory.

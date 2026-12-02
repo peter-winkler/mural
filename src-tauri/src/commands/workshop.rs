@@ -185,18 +185,6 @@ pub async fn unsubscribe_from_workshop(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn download_preview_image(
-    url: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<u8>, String> {
-    state
-        .workshop_client
-        .download_preview_image(&url)
-        .await
-        .map_cmd_err("Failed to download preview")
-}
-
 /// Parse sort_by string to SortType enum
 fn parse_sort_type(sort_by: Option<&str>) -> SortType {
     match sort_by {

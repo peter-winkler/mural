@@ -1,46 +1,31 @@
-//! System service, theme, and API key commands.
+//! Start-at-login, theme, and API key commands.
 
 use crate::steam::api::{delete_api_key, get_api_key_from_keyring, has_api_key, store_api_key};
-use crate::system::{get_gtk_theme_colors, GtkThemeColors, ServiceStatus, SystemService};
+use crate::system::{get_gtk_theme_colors, GtkThemeColors, SystemService};
 use crate::AppState;
 use tauri::State;
 
 use super::CommandResultExt;
 
+/// Whether the wallpaper starts at login (the systemd user unit is enabled).
 #[tauri::command]
-pub async fn install_service(state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("install_service called");
-    let lwe_path = state.wallpaper_manager.get_linux_wallpaperengine_path();
-    SystemService::install_service(&lwe_path).map_cmd_err("Failed to install service")
+pub async fn get_start_at_login() -> Result<bool, String> {
+    let status = SystemService::get_service_status();
+    Ok(status.installed && status.enabled)
 }
 
+/// Turn starting at login on (installing the unit if needed) or off.
 #[tauri::command]
-pub async fn enable_service() -> Result<(), String> {
-    log::info!("enable_service called");
-    SystemService::enable_service().map_cmd_err("Failed to enable service")
-}
-
-#[tauri::command]
-pub async fn disable_service() -> Result<(), String> {
-    log::info!("disable_service called");
-    SystemService::disable_service().map_cmd_err("Failed to disable service")
-}
-
-#[tauri::command]
-pub async fn start_service() -> Result<(), String> {
-    log::info!("start_service called");
-    SystemService::start_service().map_cmd_err("Failed to start service")
-}
-
-#[tauri::command]
-pub async fn stop_service() -> Result<(), String> {
-    log::info!("stop_service called");
-    SystemService::stop_service().map_cmd_err("Failed to stop service")
-}
-
-#[tauri::command]
-pub async fn get_service_status() -> Result<ServiceStatus, String> {
-    Ok(SystemService::get_service_status())
+pub async fn set_start_at_login(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    if enabled {
+        if !SystemService::get_service_status().installed {
+            let lwe_path = state.wallpaper_manager.get_linux_wallpaperengine_path();
+            SystemService::install_service(&lwe_path).map_cmd_err("Failed to set up start at login")?;
+        }
+        SystemService::enable_service().map_cmd_err("Failed to turn on start at login")
+    } else {
+        SystemService::disable_service().map_cmd_err("Failed to turn off start at login")
+    }
 }
 
 #[tauri::command]

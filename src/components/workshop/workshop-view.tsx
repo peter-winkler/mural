@@ -6,7 +6,6 @@ import {
   type WallpaperActionHandlers,
   type WallpaperData,
 } from "@/components/wallpaper";
-import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle } from "lucide-react";
 import {
   searchWorkshop,
@@ -19,7 +18,6 @@ import {
   startPreview,
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
-  getServiceStatus,
   type WorkshopItem,
   type SortType,
   type TimePeriod,
@@ -120,8 +118,6 @@ export function WorkshopView() {
   const [detailOpen, setDetailOpen] = useState(false);
 
   // Service install dialog state
-  const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
-  const pendingApplyRef = useRef<{ wallpaper: WallpaperData; path: string } | null>(null);
 
   // Track loaded IDs to prevent duplicates
   const loadedIdsRef = useRef(new Set<string>());
@@ -338,15 +334,6 @@ export function WorkshopView() {
     }
   };
 
-  // Handle service dialog completion
-  const handleServiceDialogComplete = () => {
-    if (pendingApplyRef.current) {
-      const { wallpaper, path } = pendingApplyRef.current;
-      pendingApplyRef.current = null;
-      doApplyWallpaper(wallpaper, path);
-    }
-  };
-
   // Handle subscribe (download) or apply
   // Download a Workshop item, which adds it to the Library; its path, or null.
   const addToLibrary = async (wallpaper: WallpaperData): Promise<string | null> => {
@@ -395,10 +382,10 @@ export function WorkshopView() {
     if (!wallpaper.isDownloaded) {
       // One step: add it to the Library, then set it.
       const downloadedPath = await addToLibrary(wallpaper);
-      if (downloadedPath) await applyWithServiceCheck(wallpaper, downloadedPath);
+      if (downloadedPath) await applyResolved(wallpaper, downloadedPath);
     } else {
       try {
-        await applyWithServiceCheck(wallpaper, await getWallpaperPath(wallpaper.workshopId));
+        await applyResolved(wallpaper, await getWallpaperPath(wallpaper.workshopId));
       } catch (err) {
         console.error("Failed to apply wallpaper:", err);
         toast.error(`Failed to apply: ${err}`);
@@ -407,24 +394,14 @@ export function WorkshopView() {
   };
 
   // Apply a downloaded item: its native version when there is one (and the
-  // original wasn't chosen), after the service prompt.
-  const applyWithServiceCheck = async (wallpaper: WallpaperData, originalPath: string) => {
+  // original wasn't chosen).
+  const applyResolved = async (wallpaper: WallpaperData, originalPath: string) => {
     {
       try {
         const path = wallpaper.workshopId
           ? await resolvePlayPath(wallpaper.workshopId, originalPath)
           : originalPath;
 
-        // Check if we should show the service install prompt
-        const serviceStatus = await getServiceStatus();
-        if (!serviceStatus.installed && !isServicePromptDismissed()) {
-          // Store pending apply and show dialog
-          pendingApplyRef.current = { wallpaper, path };
-          setServiceDialogOpen(true);
-          return;
-        }
-
-        // Apply directly if service is installed or prompt was dismissed
         await doApplyWallpaper(wallpaper, path);
       } catch (err) {
         console.error("Failed to apply wallpaper:", err);
@@ -603,12 +580,6 @@ export function WorkshopView() {
         actions={actionHandlers}
       />
 
-      {/* Service Install Dialog */}
-      <ServiceInstallDialog
-        open={serviceDialogOpen}
-        onOpenChange={setServiceDialogOpen}
-        onComplete={handleServiceDialogComplete}
-      />
     </div>
   );
 }

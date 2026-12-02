@@ -7,8 +7,6 @@ mod steam;
 mod system;
 pub mod wallpaper;
 
-#[cfg(feature = "http-bridge")]
-mod http_bridge;
 
 use audio::AudioManager;
 use library::LibraryDatabase;
@@ -86,58 +84,9 @@ fn init_logging() {
     logging::BufferedLogger::init();
 }
 
-// Run HTTP bridge server without Tauri window (for browser debugging)
-#[cfg(all(debug_assertions, feature = "http-bridge"))]
-fn run_http_bridge_only() {
-    log::info!("Starting HTTP Bridge server (no Tauri window)");
-
-    let api_key = get_api_key_from_keyring().or_else(|| std::env::var("STEAM_API_KEY").ok());
-    if api_key.is_none() {
-        log::warn!("Steam API key not set. Search functionality will be limited.");
-    }
-    let workshop_client = WorkshopClient::new(api_key);
-
-    let wallpaper_manager =
-        Arc::new(WallpaperManager::new().expect("Failed to create wallpaper manager"));
-
-    let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-    let (db, steam_session) = rt.block_on(async {
-        let db = LibraryDatabase::new()
-            .await
-            .expect("Failed to initialize database");
-
-        let steam_session = SteamSession::new();
-
-        (db, steam_session)
-    });
-
-    let state = Arc::new(AppState {
-        workshop_client: Arc::new(workshop_client),
-        steam_session: Arc::new(steam_session),
-        wallpaper_manager,
-        db: Arc::new(db),
-        download_progress: Arc::new(RwLock::new(HashMap::new())),
-        audio_manager: Arc::new(AudioManager::new()),
-    });
-
-    rt.block_on(async {
-        if let Err(e) = http_bridge::start_server(state).await {
-            log::error!("HTTP bridge server failed: {}", e);
-        }
-    });
-}
-
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
-
-    // When http-bridge feature is enabled, run ONLY the HTTP server without Tauri window
-    #[cfg(all(debug_assertions, feature = "http-bridge"))]
-    {
-        run_http_bridge_only();
-        return;
-    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -236,22 +185,6 @@ pub fn run() {
                 });
             }
 
-            // Start HTTP bridge server in development mode
-            #[cfg(all(debug_assertions, feature = "http-bridge"))]
-            {
-                let bridge_state = Arc::new(state.clone());
-                std::thread::spawn(move || {
-                    let rt =
-                        tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-                    rt.block_on(async {
-                        if let Err(e) = http_bridge::start_server(bridge_state).await {
-                            log::error!("HTTP bridge server failed: {}", e);
-                        }
-                    });
-                });
-                log::info!("HTTP bridge server starting on http://127.0.0.1:3030");
-            }
-
             log::info!("Application initialized successfully");
 
             Ok(())
@@ -263,7 +196,6 @@ pub fn run() {
             commands::get_popular_workshop,
             commands::get_recent_workshop,
             commands::unsubscribe_from_workshop,
-            commands::download_preview_image,
             // Downloads
             commands::download_wallpaper,
             commands::get_download_progress,
@@ -301,8 +233,6 @@ pub fn run() {
             // Warnings
             commands::get_wallpaper_warnings,
             commands::clear_wallpaper_warnings,
-            // Service mode check
-            commands::is_using_service,
             // Native Mural wallpapers
             commands::get_wallpaper_kind,
             commands::get_native_wallpaper_manifest,
@@ -330,13 +260,9 @@ pub fn run() {
             commands::add_path_to_collection,
             commands::get_path_marks,
             commands::get_library_stats,
-            // System Service
-            commands::install_service,
-            commands::enable_service,
-            commands::disable_service,
-            commands::start_service,
-            commands::stop_service,
-            commands::get_service_status,
+            // Start at login
+            commands::get_start_at_login,
+            commands::set_start_at_login,
             // Steam Auth
             // Theme & Desktop
             commands::get_theme_colors,

@@ -14,10 +14,6 @@ dev:
 dev-safe:
     WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run-dev.sh
 
-# Start HTTP bridge only (no GUI, for browser debugging at http://127.0.0.1:3030)
-dev-bridge:
-    cd src-tauri && cargo run --no-default-features --features http-bridge
-
 # ── Build and install ─────────────────────────────────────────────────────────
 
 # Build the native runtime and app without creating a distro bundle.

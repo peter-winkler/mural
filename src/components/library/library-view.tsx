@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { LibraryToolbar } from "./library-toolbar";
 import { CollectionTabs } from "./collection-tabs";
 import {
@@ -10,7 +10,6 @@ import {
   type WallpaperData,
   type Collection as WallpaperCollection,
 } from "@/components/wallpaper";
-import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +29,6 @@ import {
   refreshLibraryAuthorNames,
   unsubscribeFromWorkshop,
   getWallpaperWarnings,
-  getServiceStatus,
   listCreatorWallpapers,
   getPathMarks,
   togglePathFavorite,
@@ -209,8 +207,6 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
   const [detailOpen, setDetailOpen] = useState(false);
 
   // Service install dialog state
-  const [serviceDialogOpen, setServiceDialogOpen] = useState(false);
-  const pendingApplyRef = useRef<{ wallpaper: WallpaperData; path: string } | null>(null);
 
   // Load library data
   const loadLibrary = useCallback(async () => {
@@ -518,29 +514,10 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
         return;
       }
 
-      // Check if we should show the service install prompt
-      const serviceStatus = await getServiceStatus();
-      if (!serviceStatus.installed && !isServicePromptDismissed()) {
-        // Store pending apply and show dialog
-        pendingApplyRef.current = { wallpaper, path };
-        setServiceDialogOpen(true);
-        return;
-      }
-
-      // Apply directly if service is installed or prompt was dismissed
       await doApplyWallpaper(wallpaper, path);
     } catch (err) {
       console.error("Failed to apply wallpaper:", err);
       toast.error(`Failed to apply: ${err}`);
-    }
-  };
-
-  // Handle service dialog completion
-  const handleServiceDialogComplete = () => {
-    if (pendingApplyRef.current) {
-      const { wallpaper, path } = pendingApplyRef.current;
-      pendingApplyRef.current = null;
-      doApplyWallpaper(wallpaper, path);
     }
   };
 
@@ -907,12 +884,6 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
         actions={actionHandlers}
       />
 
-      {/* Service Install Dialog */}
-      <ServiceInstallDialog
-        open={serviceDialogOpen}
-        onOpenChange={setServiceDialogOpen}
-        onComplete={handleServiceDialogComplete}
-      />
     </div>
   );
 }

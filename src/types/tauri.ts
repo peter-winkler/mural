@@ -139,7 +139,6 @@ export interface WallpaperConfig {
   no_automute: boolean;
   audio_processing_enabled: boolean;
   // Behavior
-  no_fullscreen_pause: boolean;
 }
 
 export interface MonitorInfo {
@@ -147,12 +146,6 @@ export interface MonitorInfo {
   width: number;
   height: number;
   primary: boolean;
-}
-
-export interface ServiceStatus {
-  installed: boolean;
-  enabled: boolean;
-  running: boolean;
 }
 
 /** Result of one wallpiper prerequisite probe. */
@@ -194,14 +187,6 @@ export async function searchWorkshop(
 
 export async function getWorkshopDetails(workshopIds: string[]): Promise<WorkshopItem[]> {
   return apiCall('get_workshop_details', { workshopIds });
-}
-
-export async function getPopularWorkshop(count: number, sortBy?: SortType, days?: TimePeriod): Promise<WorkshopItem[]> {
-  return apiCall('get_popular_workshop', { count, sortBy, days });
-}
-
-export async function getRecentWorkshop(count: number): Promise<WorkshopItem[]> {
-  return apiCall('get_recent_workshop', { count });
 }
 
 /**
@@ -313,36 +298,13 @@ export async function startPreview(wallpaperPath: string): Promise<void> {
   return apiCall('start_preview', { wallpaperPath });
 }
 
-export async function stopPreview(): Promise<void> {
-  return apiCall('stop_preview');
-}
-
-export async function isPreviewRunning(): Promise<boolean> {
-  return apiCall('is_preview_running');
-}
-
 // ============================================================================
 // Native Mural Wallpaper (Phase 2 / mural-runtime)
 // ============================================================================
 
-/** Returns true when the current wallpaper is running via mural-runtime (not lwe). */
-export async function isUsingNativeRuntime(): Promise<boolean> {
-  return apiCall('is_using_native_runtime');
-}
-
-/** Push a live property update to the running mural-runtime wallpaper. No-op for lwe wallpapers. */
-export async function setWallpaperProperty(name: string, value: unknown): Promise<void> {
-  return apiCall('set_wallpaper_property', { name, value });
-}
-
 /** Read default property values from a Mural wallpaper's mural.json. */
 export async function getNativeWallpaperProperties(wallpaperPath: string): Promise<Record<string, unknown>> {
   return apiCall('get_native_wallpaper_properties', { wallpaperPath });
-}
-
-/** Reload the WebView in the running mural-runtime wallpaper. No-op for lwe wallpapers. */
-export async function reloadWallpaper(): Promise<void> {
-  return apiCall('reload_wallpaper');
 }
 
 // ============================================================================
@@ -363,21 +325,6 @@ export interface WallpaperWarning {
  */
 export async function getWallpaperWarnings(): Promise<WallpaperWarning[]> {
   return apiCall('get_wallpaper_warnings');
-}
-
-/**
- * Clear all wallpaper warnings.
- */
-export async function clearWallpaperWarnings(): Promise<void> {
-  return apiCall('clear_wallpaper_warnings');
-}
-
-/**
- * Check if wallpaper is currently being managed by systemd service.
- * Returns true if using service mode, false if using direct process spawning.
- */
-export async function isUsingService(): Promise<boolean> {
-  return apiCall('is_using_service');
 }
 
 // ============================================================================
@@ -411,10 +358,6 @@ export async function addToLibrary(wallpaper: NewWallpaper): Promise<number> {
   return apiCall('add_to_library', { wallpaper });
 }
 
-export async function getLibraryWallpaper(id: number): Promise<Wallpaper | null> {
-  return apiCall('get_library_wallpaper', { id });
-}
-
 export async function getLibraryWallpaperByWorkshopId(workshopId: string): Promise<Wallpaper | null> {
   return apiCall('get_library_wallpaper_by_workshop_id', { workshopId });
 }
@@ -437,10 +380,6 @@ export async function createCollection(name: string): Promise<number> {
 
 export async function listCollections(): Promise<Collection[]> {
   return apiCall('list_collections');
-}
-
-export async function deleteCollection(id: number): Promise<void> {
-  return apiCall('delete_collection', { id });
 }
 
 export async function addToCollection(collectionId: number, wallpaperId: number): Promise<void> {
@@ -471,32 +410,8 @@ export async function getLibraryStats(): Promise<LibraryStats> {
 }
 
 // ============================================================================
-// System Service Commands
+// Renderer diagnostics
 // ============================================================================
-
-export async function installService(): Promise<void> {
-  return apiCall('install_service');
-}
-
-export async function enableService(): Promise<void> {
-  return apiCall('enable_service');
-}
-
-export async function disableService(): Promise<void> {
-  return apiCall('disable_service');
-}
-
-export async function startService(): Promise<void> {
-  return apiCall('start_service');
-}
-
-export async function stopService(): Promise<void> {
-  return apiCall('stop_service');
-}
-
-export async function getServiceStatus(): Promise<ServiceStatus> {
-  return apiCall('get_service_status');
-}
 
 /** Check whether the host could run the wallpiper renderer (nothing is started). */
 export async function getWallpiperStatus(): Promise<WallpiperStatus> {
@@ -549,6 +464,16 @@ export async function steamSignInCode(code: string): Promise<void> {
 
 export async function steamSignInCancel(): Promise<void> {
   return apiCall('steam_sign_in_cancel');
+}
+
+/** Whether the wallpaper starts at login. */
+export async function getStartAtLogin(): Promise<boolean> {
+  return apiCall('get_start_at_login');
+}
+
+/** Turn starting the wallpaper at login on or off. */
+export async function setStartAtLogin(enabled: boolean): Promise<void> {
+  return apiCall('set_start_at_login', { enabled });
 }
 
 export async function steamSignOut(): Promise<void> {
@@ -614,13 +539,6 @@ export async function getLogsSince(sinceTimestamp: string): Promise<LogEntry[]> 
  */
 export async function clearLogs(): Promise<void> {
   return apiCall('clear_logs');
-}
-
-/**
- * Get the count of log entries in the buffer.
- */
-export async function getLogCount(): Promise<number> {
-  return apiCall('get_log_count');
 }
 
 // ============================================================================
@@ -880,10 +798,6 @@ export async function listCreatorWallpapers(): Promise<CreatorWallpaper[]> {
   return apiCall('list_creator_wallpapers');
 }
 
-export async function getCreatorWallpaper(wallpaperPath: string): Promise<CreatorWallpaper> {
-  return apiCall('get_creator_wallpaper', { wallpaperPath });
-}
-
 export async function readCreatorFile(wallpaperPath: string, filename: string): Promise<string> {
   return apiCall('read_creator_file', { wallpaperPath, filename });
 }
@@ -898,10 +812,6 @@ export async function saveCreatorManifest(wallpaperPath: string, manifest: Mural
 
 export async function deleteCreatorWallpaper(wallpaperPath: string): Promise<void> {
   return apiCall('delete_creator_wallpaper', { wallpaperPath });
-}
-
-export async function getCreatorWallpaperKind(wallpaperPath: string): Promise<string> {
-  return apiCall('get_creator_wallpaper_kind', { wallpaperPath });
 }
 
 export async function addSceneLayer(
@@ -967,10 +877,6 @@ export interface StoreListParams {
 
 export async function listStoreWallpapers(params: StoreListParams = {}): Promise<StoreWallpaper[]> {
   return apiCall('list_store_wallpapers', { params });
-}
-
-export async function getStoreWallpaper(id: string): Promise<StoreWallpaper> {
-  return apiCall('get_store_wallpaper', { id });
 }
 
 /** Download and install a store wallpaper. Returns the local path. */

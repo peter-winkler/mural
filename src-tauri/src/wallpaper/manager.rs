@@ -164,11 +164,6 @@ impl WallpaperManager {
         })
     }
 
-    /// Check if wallpaper is currently managed by systemd service
-    pub fn is_using_service(&self) -> bool {
-        *self.using_service.lock().unwrap()
-    }
-
     /// Find the linux-wallpaperengine binary
     fn find_linux_wallpaperengine() -> Result<PathBuf> {
         // Check common installation paths
