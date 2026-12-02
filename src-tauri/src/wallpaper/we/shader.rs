@@ -56,6 +56,9 @@ pub struct WeGlslContext {
 }
 
 /// Convert with scene-level context (combo overrides + property defaults).
+// Property ranges copied from Wallpaper Engine (6.2832, ±3.14159) stay as
+// written rather than becoming TAU/PI.
+#[allow(clippy::approx_constant)]
 pub fn convert_we_glsl_ctx(
     src: &str,
     ctx: &WeGlslContext,
