@@ -12,8 +12,12 @@ use gtk_layer_shell::LayerShell;
 /// Configure `window` as a desktop-background surface.
 ///
 /// Attempts Wayland layer-shell first; falls back to X11 type hints.
-pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32, output_xy: Option<(i32, i32)>) {
-    if try_setup_layer_shell(window, monitor_index, output_xy) {
+pub fn setup_as_wallpaper(
+    window: &gtk::Window,
+    monitor_index: u32,
+    output: Option<&crate::outputs::OutputInfo>,
+) {
+    if try_setup_layer_shell(window, monitor_index, output) {
         log::info!("[desktop] Using Wayland layer-shell");
     } else {
         log::info!("[desktop] Falling back to X11 desktop type hints");
@@ -23,10 +27,46 @@ pub fn setup_as_wallpaper(window: &gtk::Window, monitor_index: u32, output_xy: O
 
 // ── Wayland (layer-shell) ─────────────────────────────────────────────────────
 
+/// A GDK monitor as far as output matching needs it.
+#[derive(Debug, Clone, PartialEq)]
+struct SeenMonitor {
+    x: i32,
+    y: i32,
+    make: String,
+    model: String,
+}
+
+/// Which GDK monitor is the requested output: the only one with its make and
+/// model, else the one at its position (reliable outside Flatpak), else
+/// `fallback_index`.
+fn pick_monitor(
+    monitors: &[SeenMonitor],
+    output: Option<&crate::outputs::OutputInfo>,
+    fallback_index: usize,
+) -> Option<usize> {
+    if let Some(o) = output {
+        if !o.model.is_empty() {
+            let same: Vec<usize> = monitors
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.make == o.make && m.model == o.model)
+                .map(|(i, _)| i)
+                .collect();
+            if same.len() == 1 {
+                return Some(same[0]);
+            }
+        }
+        if let Some(i) = monitors.iter().position(|m| m.x == o.x && m.y == o.y) {
+            return Some(i);
+        }
+    }
+    (fallback_index < monitors.len()).then_some(fallback_index)
+}
+
 fn try_setup_layer_shell(
     window: &gtk::Window,
     monitor_index: u32,
-    output_xy: Option<(i32, i32)>,
+    output: Option<&crate::outputs::OutputInfo>,
 ) -> bool {
     use gtk_layer_shell::{Edge, KeyboardMode, Layer};
 
@@ -40,26 +80,34 @@ fn try_setup_layer_shell(
     // Pin the surface to the requested monitor. Without this the compositor
     // places the background layer on whichever output it likes (usually the
     // focused one), so the wallpaper can land on the wrong screen.
+    let output_name = output.map(|o| o.name.as_str());
     let monitor = gtk::gdk::Display::default().and_then(|display| {
-        output_xy
-            .and_then(|(x, y)| {
-                (0..display.n_monitors())
-                    .filter_map(|i| display.monitor(i))
-                    .find(|monitor| {
-                        let geometry = monitor.geometry();
-                        geometry.x() == x && geometry.y() == y
-                    })
+        let monitors: Vec<gtk::gdk::Monitor> =
+            (0..display.n_monitors()).filter_map(|i| display.monitor(i)).collect();
+        let seen: Vec<SeenMonitor> = monitors
+            .iter()
+            .map(|m| {
+                let g = m.geometry();
+                SeenMonitor {
+                    x: g.x(),
+                    y: g.y(),
+                    make: m.manufacturer().map(|s| s.to_string()).unwrap_or_default(),
+                    model: m.model().map(|s| s.to_string()).unwrap_or_default(),
+                }
             })
-            .or_else(|| display.monitor(monitor_index as i32))
+            .collect();
+        pick_monitor(&seen, output, monitor_index as usize).and_then(|i| monitors.get(i).cloned())
     });
     if let Some(monitor) = monitor {
         window.set_monitor(&monitor);
         log::info!(
-            "[desktop] pinned wallpaper to output {:?}, fallback index {monitor_index}",
-            output_xy
+            "[desktop] pinned wallpaper to {:?} ({:?} {:?}), fallback index {monitor_index}",
+            output_name,
+            monitor.manufacturer(),
+            monitor.model()
         );
     } else {
-        log::warn!("[desktop] requested output {:?} and monitor index {monitor_index} unavailable; using compositor default", output_xy);
+        log::warn!("[desktop] requested output {output_name:?} and monitor index {monitor_index} unavailable; using compositor default");
     }
 
     // Stretch across the entire output.
@@ -146,4 +194,43 @@ fn apply_xprop_hints(window_title: &str) {
         .status();
 
     log::info!("[desktop] X11 EWMH hints applied to window {}", window_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outputs::OutputInfo;
+
+    fn mon(x: i32, y: i32, make: &str, model: &str) -> SeenMonitor {
+        SeenMonitor { x, y, make: make.into(), model: model.into() }
+    }
+
+    fn out(x: i32, y: i32, make: &str, model: &str) -> OutputInfo {
+        OutputInfo {
+            name: "DP-1".into(),
+            description: String::new(),
+            x,
+            y,
+            width: 3440,
+            height: 1440,
+            scale: 1,
+            make: make.into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn flatpak_output_matches_by_model_when_positions_are_hidden() {
+        // GDK sees the real layout; the sandbox's socket reported 0,0 for all.
+        let gdk = [mon(0, 0, "Dell Inc.", "DELL P2725HE"), mon(1080, 400, "Microstep", "MPG343CQR")];
+        assert_eq!(pick_monitor(&gdk, Some(&out(0, 0, "Microstep", "MPG343CQR")), 0), Some(1));
+    }
+
+    #[test]
+    fn identical_monitors_fall_back_to_position() {
+        let gdk = [mon(0, 0, "A", "B"), mon(1920, 0, "A", "B")];
+        assert_eq!(pick_monitor(&gdk, Some(&out(1920, 0, "A", "B")), 0), Some(1));
+        assert_eq!(pick_monitor(&gdk, None, 1), Some(1));
+        assert_eq!(pick_monitor(&gdk, None, 5), None);
+    }
 }

@@ -24,6 +24,13 @@ pub struct OutputInfo {
     pub width: i32,
     pub height: i32,
     pub scale: i32,
+    /// wl_output make and model: how GDK names the monitor too. Positions
+    /// cannot identify it under Flatpak, whose restricted Wayland socket
+    /// reports every output at 0,0 while GDK sees the real layout.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub make: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 #[derive(Default)]
@@ -42,9 +49,69 @@ impl State {
     }
 }
 
+/// A helper connection to the compositor that leaves `WAYLAND_SOCKET` alone.
+///
+/// An inherited `WAYLAND_SOCKET` can be used once, and it is reserved for
+/// GTK: under Flatpak it is the one connection without a security context,
+/// the only one on which the compositor offers wlr-layer-shell. Taking it here
+/// for output discovery made the wallpaper an ordinary window. Helpers use the
+/// `WAYLAND_DISPLAY` socket instead.
+pub fn connect() -> Result<Connection> {
+    if !inherited_wayland_socket() {
+        return Connection::connect_to_env().context("failed to connect to Wayland");
+    }
+    let path = display_socket_path().context("WAYLAND_DISPLAY socket path unknown")?;
+    let stream = std::os::unix::net::UnixStream::connect(&path)
+        .with_context(|| format!("failed to connect to {}", path.display()))?;
+    Connection::from_socket(stream).context("failed to connect to Wayland")
+}
+
+static INHERITED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether the runtime was started with an inherited `WAYLAND_SOCKET`.
+/// libwayland unsets the variable once GTK connects, so `main` asks first.
+pub fn inherited_wayland_socket() -> bool {
+    *INHERITED.get_or_init(|| std::env::var_os("WAYLAND_SOCKET").is_some())
+}
+
+/// A connection sharing GDK's own `wl_display`, with its own event queue.
+/// Under Flatpak that is the only connection on which privileged protocols
+/// (wlr-foreign-toplevel for the fullscreen pause) are offered. Main thread,
+/// after GTK init.
+pub fn gdk_connection() -> Option<Connection> {
+    use gtk::glib::translate::ToGlibPtr;
+    extern "C" {
+        fn gdk_wayland_display_get_wl_display(
+            display: *mut gtk::gdk::ffi::GdkDisplay,
+        ) -> *mut std::ffi::c_void;
+    }
+    let display = gtk::gdk::Display::default()?;
+    if !gtk::glib::prelude::ObjectExt::type_(&display).name().contains("Wayland") {
+        return None;
+    }
+    let raw: *mut gtk::gdk::ffi::GdkDisplay = display.to_glib_none().0;
+    // SAFETY: a GdkWaylandDisplay, which lives as long as the process; the
+    // foreign backend never closes it.
+    let wl = unsafe { gdk_wayland_display_get_wl_display(raw) };
+    if wl.is_null() {
+        return None;
+    }
+    let backend = unsafe { wayland_client::backend::Backend::from_foreign_display(wl.cast()) };
+    Some(Connection::from_backend(backend))
+}
+
+fn display_socket_path() -> Option<std::path::PathBuf> {
+    let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+    let display = std::path::PathBuf::from(display);
+    if display.is_absolute() {
+        return Some(display);
+    }
+    Some(std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(display))
+}
+
 /// Enumerate compositor outputs without initializing GTK or creating a window.
 pub fn list() -> Result<Vec<OutputInfo>> {
-    let conn = Connection::connect_to_env().context("failed to connect to Wayland")?;
+    let conn = connect()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     conn.display().get_registry(&qh, ());
@@ -104,6 +171,8 @@ impl Dispatch<WlRegistry, ()> for State {
                     width: 0,
                     height: 0,
                     scale: 1,
+                    make: String::new(),
+                    model: String::new(),
                 },
             );
             state.ensure_xdg(id, &output);
@@ -131,6 +200,10 @@ impl Dispatch<WlOutput, ()> for State {
                 info.height = height;
             }
             wl_output::Event::Scale { factor } => info.scale = factor,
+            wl_output::Event::Geometry { make, model, .. } => {
+                info.make = make;
+                info.model = model;
+            }
             _ => {}
         }
     }
@@ -187,6 +260,8 @@ mod tests {
             width: 1,
             height: 1,
             scale: 1,
+            make: String::new(),
+            model: String::new(),
         }];
         assert_eq!(
             outputs

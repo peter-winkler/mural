@@ -98,20 +98,48 @@ pub fn host_config_dir() -> Option<PathBuf> {
     dirs::config_dir()
 }
 
+/// Host-side Python that opens an ordinary connection to the compositor and
+/// execs its arguments with it as `WAYLAND_SOCKET`. Falls back to a plain exec
+/// when there is no compositor socket to reach.
+const WAYLAND_HANDOFF_PY: &str = "import os,socket,sys\n\
+d=os.environ.get('WAYLAND_DISPLAY','wayland-0')\n\
+p=d if d.startswith('/') else os.path.join(os.environ.get('XDG_RUNTIME_DIR',''),d)\n\
+try:\n s=socket.socket(socket.AF_UNIX);s.connect(p);fd=s.detach();os.set_inheritable(fd,True);os.environ['WAYLAND_SOCKET']=str(fd)\n\
+except OSError as e:\n print('mural: no Wayland handoff:',e,file=sys.stderr)\n\
+os.execvp(sys.argv[1],sys.argv[1:])\n";
+
 /// Command prefix that starts mural-runtime from a *host* context (a systemd
 /// user unit). Native installs exec the binary; Flatpak re-enters the sandbox.
+///
+/// Flatpak gives sandboxed apps a Wayland security-context socket, on which
+/// Hyprland and sway hide wlr-layer-shell, so the wallpaper became an ordinary
+/// window. The runtime alone is handed an ordinary host connection instead
+/// (`WAYLAND_SOCKET`, passed through by `--socket=inherit-wayland-socket`);
+/// the Mural UI keeps the restricted socket.
 pub fn runtime_launch_prefix(runtime_path: &str) -> Vec<String> {
     if is_flatpak() {
         let app_id = std::env::var("FLATPAK_ID").unwrap_or_else(|_| "com.mural.app".into());
-        vec![
-            "flatpak".into(),
-            "run".into(),
-            format!("--command={runtime_path}"),
-            app_id,
-        ]
+        flatpak_runtime_launch_prefix(runtime_path, &app_id)
     } else {
         vec![runtime_path.into()]
     }
+}
+
+fn flatpak_runtime_launch_prefix(runtime_path: &str, app_id: &str) -> Vec<String> {
+    vec![
+        "python3".into(),
+        "-c".into(),
+        WAYLAND_HANDOFF_PY.into(),
+        "flatpak".into(),
+        "run".into(),
+        // The runtime lives in its own Flatpak scope, outside the unit's
+        // cgroup: without this, stopping the unit killed only bwrap and left
+        // the wallpaper running, so every restart added another one.
+        "--die-with-parent".into(),
+        "--socket=inherit-wayland-socket".into(),
+        format!("--command={runtime_path}"),
+        app_id.into(),
+    ]
 }
 
 #[cfg(test)]
@@ -121,6 +149,18 @@ mod tests {
     #[test]
     fn command_can_be_constructed() {
         let _ = command("true");
+    }
+
+    #[test]
+    fn flatpak_runtime_gets_an_inherited_wayland_connection() {
+        let p = flatpak_runtime_launch_prefix("/app/lib/mural/mural-runtime", "com.mural.app");
+        assert_eq!(p[0], "python3");
+        assert!(p[2].contains("WAYLAND_SOCKET"));
+        assert_eq!(
+            &p[3..],
+            ["flatpak", "run", "--die-with-parent", "--socket=inherit-wayland-socket",
+             "--command=/app/lib/mural/mural-runtime", "com.mural.app"]
+        );
     }
 
     #[test]

@@ -21,6 +21,8 @@ use anyhow::{bail, Result};
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
+    // Before anything connects to Wayland: see outputs::inherited_wayland_socket.
+    outputs::inherited_wayland_socket();
     // Use system malloc instead of WebKit's bmalloc. bmalloc's libpas allocator
     // runs a scavenger that, on this WebKitGTK build, spins a thread at 100% CPU
     // in pas_thread_local_cache_for_all → pas_lock_lock_slow → sched_yield (lock
@@ -63,11 +65,11 @@ fn main() -> Result<()> {
         .unwrap_or(0);
 
     let output_name = parse_flag(&args, "--output").map(str::to_owned);
-    let output_xy = match output_name.as_deref() {
+    let output = match output_name.as_deref() {
         Some(name) => {
             let outputs = outputs::list()?;
-            match outputs.iter().find(|output| output.name == name) {
-                Some(output) => Some((output.x, output.y)),
+            match outputs.into_iter().find(|output| output.name == name) {
+                Some(output) => Some(output),
                 None => {
                     log::warn!("Wayland output '{name}' not found; falling back to --monitor {monitor_index}");
                     None
@@ -95,7 +97,7 @@ fn main() -> Result<()> {
         socket_path,
         pid_path,
         monitor_index,
-        output_xy,
+        output,
         preview,
     )
 }

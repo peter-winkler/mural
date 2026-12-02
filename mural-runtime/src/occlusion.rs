@@ -57,7 +57,12 @@ pub fn start(
     target_xy: Option<(i32, i32)>,
     pause_tx: glib::Sender<(PauseReason, bool)>,
 ) -> Option<OcclusionWatch> {
-    let conn = match Connection::connect_to_env() {
+    let shared = if crate::outputs::inherited_wayland_socket() {
+        crate::outputs::gdk_connection()
+    } else {
+        None
+    };
+    let conn = match shared.map(Ok).unwrap_or_else(crate::outputs::connect) {
         Ok(c) => c,
         Err(e) => {
             log::info!("[occlusion] no Wayland connection ({e}); fullscreen pause disabled");

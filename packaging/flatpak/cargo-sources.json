@@ -574,6 +574,19 @@
  {
   "type": "archive",
   "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/dlib/dlib-0.5.3.crate",
+  "sha256": "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a",
+  "dest": "cargo/vendor/dlib-0.5.3"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a\", \"files\": {}}",
+  "dest": "cargo/vendor/dlib-0.5.3",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
   "url": "https://static.crates.io/crates/downcast-rs/downcast-rs-1.2.1.crate",
   "sha256": "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2",
   "dest": "cargo/vendor/downcast-rs-1.2.1"
@@ -1458,6 +1471,19 @@
  {
   "type": "archive",
   "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/libloading/libloading-0.8.9.crate",
+  "sha256": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
+  "dest": "cargo/vendor/libloading-0.8.9"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55\", \"files\": {}}",
+  "dest": "cargo/vendor/libloading-0.8.9",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
   "url": "https://static.crates.io/crates/linux-raw-sys/linux-raw-sys-0.12.1.crate",
   "sha256": "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
   "dest": "cargo/vendor/linux-raw-sys-0.12.1"
@@ -2103,6 +2129,19 @@
   "type": "inline",
   "contents": "{\"package\": \"61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e\", \"files\": {}}",
   "dest": "cargo/vendor/rustls-webpki-0.103.13",
+  "dest-filename": ".cargo-checksum.json"
+ },
+ {
+  "type": "archive",
+  "archive-type": "tar-gzip",
+  "url": "https://static.crates.io/crates/scoped-tls/scoped-tls-1.0.1.crate",
+  "sha256": "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294",
+  "dest": "cargo/vendor/scoped-tls-1.0.1"
+ },
+ {
+  "type": "inline",
+  "contents": "{\"package\": \"e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294\", \"files\": {}}",
+  "dest": "cargo/vendor/scoped-tls-1.0.1",
   "dest-filename": ".cargo-checksum.json"
  },
  {
@@ -6295,19 +6334,6 @@
   "type": "inline",
   "contents": "{\"package\": \"b67380fd3b2fbe7527a606e18729d21c6f3951633d0500574c4dc22d2d638b9f\", \"files\": {}}",
   "dest": "cargo/vendor/libloading-0.7.4",
-  "dest-filename": ".cargo-checksum.json"
- },
- {
-  "type": "archive",
-  "archive-type": "tar-gzip",
-  "url": "https://static.crates.io/crates/libloading/libloading-0.8.9.crate",
-  "sha256": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
-  "dest": "cargo/vendor/libloading-0.8.9"
- },
- {
-  "type": "inline",
-  "contents": "{\"package\": \"d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55\", \"files\": {}}",
-  "dest": "cargo/vendor/libloading-0.8.9",
   "dest-filename": ".cargo-checksum.json"
  },
  {

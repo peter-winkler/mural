@@ -61,8 +61,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/wmww/gtk-layer-shell.git
-        tag: v0.9.2
-        commit: 137d02c8328328b109446601dcd663a0986ea0a2
+        tag: v0.10.1
+        commit: fd88ba666c18ff65ea786bf7b2e270d840030817
 
   - name: mural
     buildsystem: simple

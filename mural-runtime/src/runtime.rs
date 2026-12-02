@@ -301,7 +301,7 @@ pub fn run(
     socket_path: PathBuf,
     pid_path: PathBuf,
     monitor_index: u32,
-    output_xy: Option<(i32, i32)>,
+    output: Option<crate::outputs::OutputInfo>,
     preview: bool,
 ) -> Result<()> {
     let audio_enabled = read_manifest_audio_flag(&wallpaper_dir);
@@ -381,7 +381,7 @@ pub fn run(
         window.set_default_size(1280, 720);
         window.set_title("Mural Preview");
     } else {
-        desktop::setup_as_wallpaper(&window, monitor_index, output_xy);
+        desktop::setup_as_wallpaper(&window, monitor_index, output.as_ref());
     }
 
     // Create and configure the WebView.

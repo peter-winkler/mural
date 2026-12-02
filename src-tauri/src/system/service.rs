@@ -220,7 +220,7 @@ Restart=on-failure
 RestartSec=2
 StartLimitIntervalSec=0
 # Clean shutdown
-ExecStop=/bin/kill -TERM $MAINPID
+ExecStop=-/bin/kill -TERM $MAINPID
 TimeoutStopSec=5
 Environment=DISPLAY=:0
 Environment=XDG_SESSION_TYPE=wayland
