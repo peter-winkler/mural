@@ -20,6 +20,7 @@ interface NowPlayingBarProps {
     title: string;
     author?: string;
     previewUrl?: string;
+    engine?: "native" | "wallpaper_engine";
   } | null;
   isPlaying: boolean;
   isFavorite?: boolean;
@@ -62,11 +63,16 @@ export function NowPlayingBar({
           {wallpaper ? (
             <>
               <p className="text-sm font-medium truncate">{wallpaper.title}</p>
-              {wallpaper.author && (
-                <p className="text-xs text-foreground-muted truncate">
-                  by {wallpaper.author}
-                </p>
-              )}
+              <p className="text-xs text-foreground-muted truncate">
+                {wallpaper.engine === "native" && (
+                  <span className="text-success" title="Mural's own renderer">◆ Native</span>
+                )}
+                {wallpaper.engine === "wallpaper_engine" && (
+                  <span className="text-warning" title="linux-wallpaperengine">◇ Wallpaper Engine</span>
+                )}
+                {wallpaper.engine && wallpaper.author && " · "}
+                {wallpaper.author && `by ${wallpaper.author}`}
+              </p>
             </>
           ) : (
             <p className="text-sm text-foreground-muted">No wallpaper active</p>

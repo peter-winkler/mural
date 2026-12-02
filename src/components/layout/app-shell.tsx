@@ -10,6 +10,8 @@ interface WallpaperInfo {
   title: string;
   author?: string;
   previewUrl?: string;
+  /** Which renderer is drawing it. */
+  engine?: "native" | "wallpaper_engine";
 }
 
 interface AppShellProps {

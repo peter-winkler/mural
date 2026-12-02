@@ -62,7 +62,7 @@ pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
 
 /// The Workshop item id of a Wallpaper Engine directory: its name when that
 /// is the numeric id (Steam's layout), else project.json's `workshopid`.
-pub(crate) fn workshop_id_of(we_dir: &Path) -> Option<String> {
+pub fn workshop_id_of(we_dir: &Path) -> Option<String> {
     let name = we_dir.file_name()?.to_string_lossy();
     if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
         return Some(name.into_owned());

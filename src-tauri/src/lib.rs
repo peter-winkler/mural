@@ -294,6 +294,7 @@ pub fn run() {
             commands::resume_wallpaper,
             commands::is_wallpaper_running,
             commands::get_current_wallpaper,
+            commands::describe_wallpaper,
             commands::detect_running_wallpaper,
             commands::update_wallpaper_config,
             commands::get_wallpaper_config,

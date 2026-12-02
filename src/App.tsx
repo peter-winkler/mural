@@ -9,6 +9,7 @@ import {
   checkSteamcmdInstallation,
   isWallpaperRunning,
   getCurrentWallpaper,
+  describeWallpaper,
   detectRunningWallpaper,
   pauseWallpaper,
   resumeWallpaper,
@@ -142,12 +143,25 @@ function App() {
   }, []);
 
   // Fetch workshop info for a given path
+  // Fetch workshop info for a given path, with the engine drawing it. A
+  // converted wallpaper's directory names the Workshop item it came from.
   const fetchWorkshopInfo = useCallback(async (path: string): Promise<WallpaperInfo | null> => {
-    const workshopId = extractWorkshopId(path);
+    const desc = await describeWallpaper(path).catch(() => null);
+    const engine = desc?.engine;
+    const info = await fetchWorkshopInfoFor(path, desc?.workshop_id ?? null, desc?.title ?? null);
+    return info && { ...info, engine };
+  }, []);
+
+  const fetchWorkshopInfoFor = useCallback(async (
+    path: string,
+    describedId: string | null,
+    manifestTitle: string | null,
+  ): Promise<WallpaperInfo | null> => {
+    const workshopId = describedId ?? extractWorkshopId(path);
     if (!workshopId) {
-      // No workshop ID found, use folder name as fallback
+      // No workshop ID: a Mural wallpaper's own title, else its folder name
       const parts = path.split("/");
-      const name = parts[parts.length - 1] || "Unknown";
+      const name = manifestTitle || parts[parts.length - 1] || "Unknown";
       setLibraryWallpaperId(null);
       setIsFavorite(false);
       return { id: path, title: name };

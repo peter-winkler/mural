@@ -80,6 +80,38 @@ pub async fn get_current_wallpaper(state: State<'_, AppState>) -> Result<Option<
     Ok(state.wallpaper_manager.get_current_wallpaper())
 }
 
+/// How a wallpaper directory plays, for the now-playing bar.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct WallpaperDescription {
+    /// "native" (a Mural wallpaper: mural-runtime or mpv) or
+    /// "wallpaper_engine" (a Workshop original: linux-wallpaperengine).
+    pub engine: &'static str,
+    /// The Mural manifest's title, when it has one.
+    pub title: Option<String>,
+    /// The Workshop item a converted wallpaper came from, or the item itself.
+    pub workshop_id: Option<String>,
+}
+
+pub fn describe_dir(path: &Path) -> WallpaperDescription {
+    match crate::wallpaper::manifest::MuralManifest::load(path) {
+        Ok(manifest) => WallpaperDescription {
+            engine: "native",
+            title: Some(manifest.title).filter(|t| !t.trim().is_empty()),
+            workshop_id: manifest.source.and_then(|s| s.workshop_id),
+        },
+        Err(_) => WallpaperDescription {
+            engine: "wallpaper_engine",
+            title: None,
+            workshop_id: crate::wallpaper::we::workshop_id_of(path),
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn describe_wallpaper(path: String) -> Result<WallpaperDescription, String> {
+    Ok(describe_dir(Path::new(&path)))
+}
+
 #[tauri::command]
 pub async fn detect_running_wallpaper(
     state: State<'_, AppState>,
@@ -258,4 +290,38 @@ pub async fn get_wallpiper_status() -> Result<WallpiperStatus, String> {
     tauri::async_runtime::spawn_blocking(wallpiper::check_prerequisites)
         .await
         .map_err(|e| format!("wallpiper check task failed: {e}"))
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn native_and_workshop_wallpapers_are_told_apart() {
+        let base = std::env::temp_dir().join(format!("mural-describe-{}", std::process::id()));
+        let conv = base.join("cybering");
+        let steam = base.join("2326102392");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::create_dir_all(&steam).unwrap();
+        std::fs::write(
+            conv.join("mural.json"),
+            r#"{"version":"1","type":"web","title":"Cybering","entry":"index.html",
+               "source":{"kind":"steam_workshop","workshop_id":"2326102392",
+               "original_path":"/w","converted_at":"t","converter":"0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            describe_dir(&conv),
+            WallpaperDescription {
+                engine: "native",
+                title: Some("Cybering".into()),
+                workshop_id: Some("2326102392".into())
+            }
+        );
+        assert_eq!(
+            describe_dir(&steam),
+            WallpaperDescription { engine: "wallpaper_engine", title: None, workshop_id: Some("2326102392".into()) }
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

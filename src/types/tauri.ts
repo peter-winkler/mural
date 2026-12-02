@@ -256,6 +256,19 @@ export async function getCurrentWallpaper(): Promise<string | null> {
   return apiCall('get_current_wallpaper');
 }
 
+export type WallpaperEngine = 'native' | 'wallpaper_engine';
+
+export interface WallpaperDescription {
+  engine: WallpaperEngine;
+  title?: string | null;
+  workshop_id?: string | null;
+}
+
+/** How a wallpaper directory plays: Mural's own renderer or linux-wallpaperengine. */
+export async function describeWallpaper(path: string): Promise<WallpaperDescription> {
+  return apiCall('describe_wallpaper', { path });
+}
+
 export async function detectRunningWallpaper(): Promise<string | null> {
   return apiCall('detect_running_wallpaper');
 }
