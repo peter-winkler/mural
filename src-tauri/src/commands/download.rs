@@ -188,6 +188,8 @@ pub async fn download_wallpaper(
                     Ok(id) => log::info!("Added wallpaper to library with id: {}", id),
                     Err(e) => log::warn!("Failed to add wallpaper to library: {}", e),
                 }
+                // A new scene gets its native version without a Convert press.
+                crate::wallpaper::we::auto::convert_in_background(path.clone());
             }
 
             state

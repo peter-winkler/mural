@@ -4,6 +4,7 @@
 //! of sub-modules that handle each step of the conversion pipeline.
 
 pub mod animation;
+pub mod auto;
 pub mod assets;
 pub mod blend;
 pub mod effects;
