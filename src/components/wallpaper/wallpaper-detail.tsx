@@ -21,7 +21,7 @@ import {
   Eye,
   Loader2,
 } from "lucide-react";
-import { playsNative, type WallpaperData, type Collection } from "./wallpaper-card";
+import { playsNative, fallbackReason, type WallpaperData, type Collection } from "./wallpaper-card";
 
 function EngineSection({ wallpaper, onSetEngine, onConvert }: {
   wallpaper: WallpaperData;
@@ -49,10 +49,24 @@ function EngineSection({ wallpaper, onSetEngine, onConvert }: {
               ◇ Wallpaper Engine original
             </button>
           </div>
-          <p className="text-xs text-foreground-muted">
-            Converted for Mural's own renderer. If it looks wrong, play the original;
-            Mural remembers the choice for this wallpaper.
-          </p>
+          {fallbackReason(wallpaper) ? (
+            <div className="space-y-1 text-xs">
+              <p className="text-warning">
+                Playing the original automatically: the conversion left something out.
+                Choose Native to play it anyway.
+              </p>
+              <ul className="list-disc space-y-0.5 pl-4 text-foreground-muted">
+                {fallbackReason(wallpaper)!.slice(0, 3).map((p) => (
+                  <li key={p} className="break-words">{p}</li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="text-xs text-foreground-muted">
+              Converted for Mural's own renderer. If it looks wrong, play the original;
+              Mural remembers the choice for this wallpaper.
+            </p>
+          )}
         </>
       ) : (
         <>

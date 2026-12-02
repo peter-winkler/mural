@@ -48,6 +48,22 @@ const INFORMATIONAL: &[&str] = &[
     "has no 'text' field",
 ];
 
+/// The verdict saved with a conversion, if it has one.
+pub fn of_conversion(dir: &std::path::Path) -> Option<Fidelity> {
+    crate::wallpaper::manifest::MuralManifest::load(dir).ok()?.source?.fidelity
+}
+
+/// Whether a Workshop wallpaper plays its native version. An explicit choice
+/// wins; otherwise a conversion that dropped something (major) falls back to
+/// the Wallpaper Engine original.
+pub fn plays_native(has_native: bool, preferred_engine: Option<&str>, fidelity: Option<FidelityLevel>) -> bool {
+    match preferred_engine {
+        Some("native") => has_native,
+        Some("wallpaper_engine") => false,
+        _ => has_native && fidelity != Some(FidelityLevel::Major),
+    }
+}
+
 pub fn classify(warning: &str) -> Option<FidelityLevel> {
     let w = warning;
     if INFORMATIONAL.iter().any(|p| w.contains(p)) {
@@ -127,6 +143,17 @@ mod tests {
             classify("Object 'bg' (12): image not extractable, skipped with its effects"),
             Some(FidelityLevel::Major)
         );
+    }
+
+    #[test]
+    fn major_falls_back_unless_native_was_chosen() {
+        use FidelityLevel::*;
+        assert!(plays_native(true, None, Some(Minor)));
+        assert!(plays_native(true, None, None)); // older conversion, no verdict
+        assert!(!plays_native(true, None, Some(Major)));
+        assert!(plays_native(true, Some("native"), Some(Major)));
+        assert!(!plays_native(true, Some("wallpaper_engine"), Some(Faithful)));
+        assert!(!plays_native(false, Some("native"), None));
     }
 
     #[test]

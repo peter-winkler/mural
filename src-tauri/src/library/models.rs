@@ -38,10 +38,14 @@ pub struct Wallpaper {
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_path: Option<String>,
-    /// "wallpaper_engine" to play the original although a native version
-    /// exists; `None` plays native.
+    /// `None` is automatic (native unless the conversion was rated major),
+    /// else "native" or "wallpaper_engine".
     #[serde(default)]
     pub preferred_engine: Option<String>,
+    /// The fidelity verdict of the native version, when it has one.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_fidelity: Option<crate::wallpaper::we::fidelity::Fidelity>,
 }
 
 /// Fill in `native_path` from the converted wallpapers on disk.
@@ -49,7 +53,9 @@ pub fn attach_native_paths(wallpapers: &mut [Wallpaper]) {
     let Ok(base) = crate::wallpaper::we::helpers::conversion_base_dir() else { return };
     let conversions = crate::wallpaper::we::conversions_by_workshop_id(&base);
     for w in wallpapers.iter_mut() {
-        w.native_path = conversions.get(&w.workshop_id).map(|p| p.to_string_lossy().into_owned());
+        let native = conversions.get(&w.workshop_id);
+        w.native_path = native.map(|p| p.to_string_lossy().into_owned());
+        w.native_fidelity = native.and_then(|p| crate::wallpaper::we::fidelity::of_conversion(p));
     }
 }
 

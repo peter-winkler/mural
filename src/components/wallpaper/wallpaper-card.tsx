@@ -54,11 +54,25 @@ export interface WallpaperData {
   nativePath?: string;
   /** Play the Wallpaper Engine original although a native version exists. */
   preferOriginal?: boolean;
+  /** Play the native version even though its conversion was rated major. */
+  preferNative?: boolean;
+  /** Fidelity verdict of the native version. */
+  nativeFidelity?: { level: "faithful" | "minor" | "major"; problems?: string[] };
 }
 
-/** Whether Apply plays Mural's own renderer for this wallpaper. */
+/** Whether Apply plays Mural's own renderer for this wallpaper (mirrors
+ *  fidelity::plays_native in the backend). */
 export function playsNative(w: WallpaperData): boolean {
-  return !!w.nativePath && !w.preferOriginal;
+  if (!w.nativePath) return false;
+  if (w.preferNative) return true;
+  if (w.preferOriginal) return false;
+  return w.nativeFidelity?.level !== "major";
+}
+
+/** Why the original plays automatically, when it does: the conversion's problems. */
+export function fallbackReason(w: WallpaperData): string[] | null {
+  if (!w.nativePath || w.preferNative || w.preferOriginal) return null;
+  return w.nativeFidelity?.level === "major" ? (w.nativeFidelity.problems ?? []) : null;
 }
 
 const ORIGIN_LABEL: Record<NonNullable<WallpaperData["origin"]>, string> = {

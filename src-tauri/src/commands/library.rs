@@ -130,8 +130,10 @@ pub async fn list_library(
 /// Which directory plays a Workshop wallpaper: its native version, unless
 /// there is none or the user chose the Wallpaper Engine original.
 pub fn choose_play_path(native: Option<PathBuf>, preferred_engine: Option<&str>, original: String) -> String {
+    use crate::wallpaper::we::fidelity;
+    let level = native.as_deref().and_then(fidelity::of_conversion).map(|f| f.level);
     match native {
-        Some(dir) if preferred_engine != Some("wallpaper_engine") => dir.to_string_lossy().into_owned(),
+        Some(dir) if fidelity::plays_native(true, preferred_engine, level) => dir.to_string_lossy().into_owned(),
         _ => original,
     }
 }

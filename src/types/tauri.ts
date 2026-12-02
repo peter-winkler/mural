@@ -55,8 +55,10 @@ export interface Wallpaper {
   mural_version?: string;
   /** The converted (native) version of this Workshop wallpaper, if any. */
   native_path?: string;
-  /** "wallpaper_engine" to play the original despite a native version. */
+  /** null = automatic (native unless rated major), else "native" / "wallpaper_engine". */
   preferred_engine?: string | null;
+  /** Fidelity verdict of the native version, when it has one. */
+  native_fidelity?: { level: 'faithful' | 'minor' | 'major'; problems?: string[] };
 }
 
 /** Where a converted wallpaper came from (mural.json `source`). */

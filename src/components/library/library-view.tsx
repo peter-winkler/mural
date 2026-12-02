@@ -52,6 +52,8 @@ function libraryWallpaperToWallpaperData(
     origin: wallpaper.source === "mural_store" ? "store" : "steam",
     nativePath: wallpaper.native_path,
     preferOriginal: wallpaper.preferred_engine === "wallpaper_engine",
+    preferNative: wallpaper.preferred_engine === "native",
+    nativeFidelity: wallpaper.native_fidelity,
   };
 }
 
@@ -652,14 +654,16 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
   const handleSetEngine = async (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => {
     const row = wallpapers.find((w) => String(w.id) === wallpaper.id);
     if (!row) return;
-    const preferred = engine === "wallpaper_engine" ? engine : null;
+    const preferred = engine;
     try {
       await setPreferredEngine(row.id, preferred);
       setWallpapers((prev) =>
         prev.map((w) => (w.id === row.id ? { ...w, preferred_engine: preferred } : w)),
       );
       setSelectedWallpaper((w) =>
-        w && w.id === wallpaper.id ? { ...w, preferOriginal: preferred !== null } : w,
+        w && w.id === wallpaper.id
+          ? { ...w, preferOriginal: engine === "wallpaper_engine", preferNative: engine === "native" }
+          : w,
       );
       toast.success(
         engine === "native"

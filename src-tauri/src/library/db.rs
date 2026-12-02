@@ -112,7 +112,7 @@ impl LibraryDatabase {
             .await;
 
         // Which engine plays a Workshop wallpaper that has a native version:
-        // NULL plays native, "wallpaper_engine" the original.
+        // NULL is automatic, else "native" or "wallpaper_engine".
         let _ = sqlx::query("ALTER TABLE wallpapers ADD COLUMN preferred_engine TEXT")
             .execute(&self.pool)
             .await;
@@ -231,8 +231,8 @@ impl LibraryDatabase {
         Ok(wallpapers)
     }
 
-    /// Remember which engine plays this wallpaper: `None` (the default,
-    /// native when there is a native version) or "wallpaper_engine".
+    /// Remember which engine plays this wallpaper: `None` (automatic: native
+    /// unless its conversion dropped something), "native" or "wallpaper_engine".
     pub async fn set_preferred_engine(&self, id: i64, engine: Option<&str>) -> Result<()> {
         if let Some(e) = engine {
             anyhow::ensure!(
@@ -240,10 +240,9 @@ impl LibraryDatabase {
                 "unknown engine '{e}'"
             );
         }
-        // "native" is the default, stored as NULL.
-        let stored = engine.filter(|e| *e != "native");
+        // NULL is automatic: native unless the conversion was rated major.
         sqlx::query("UPDATE wallpapers SET preferred_engine = ? WHERE id = ?")
-            .bind(stored)
+            .bind(engine)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -453,7 +452,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preferred_engine_is_remembered_and_native_is_the_default() {
+    async fn preferred_engine_is_remembered_and_automatic_is_the_default() {
         let db = in_memory_db().await;
         let id = db
             .add_wallpaper(NewWallpaper {
@@ -478,6 +477,8 @@ mod tests {
         db.set_preferred_engine(id, Some("wallpaper_engine")).await.unwrap();
         assert_eq!(engine(&db).await.as_deref(), Some("wallpaper_engine"));
         db.set_preferred_engine(id, Some("native")).await.unwrap();
+        assert_eq!(engine(&db).await.as_deref(), Some("native"));
+        db.set_preferred_engine(id, None).await.unwrap();
         assert_eq!(engine(&db).await, None);
         assert!(db.set_preferred_engine(id, Some("mpv")).await.is_err());
     }
