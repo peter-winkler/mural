@@ -13,12 +13,23 @@ use tokio::net::TcpListener;
 /// Embedded frontend assets (built `dist/` directory).
 static FRONTEND: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
 
-/// Start the server on a random port and return that port.
-/// Spawns a background task; never blocks.
+/// Preferred port. The frontend is served from here, and the web view keys
+/// localStorage by origin, so a port that changed every launch lost every saved
+/// UI setting (sidebar state, pinned Discover rows, genre taste) on restart.
+pub const PREFERRED_PORT: u16 = 47_831;
+
+/// Start the server on [`PREFERRED_PORT`] (a random port if it is taken) and
+/// return the port. Spawns a background task; never blocks.
 pub async fn start() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("preview server: failed to bind");
+    let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).await {
+        Ok(l) => l,
+        Err(e) => {
+            log::warn!("Port {PREFERRED_PORT} is taken ({e}); UI settings will not persist this session");
+            TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("preview server: failed to bind")
+        }
+    };
     let port = listener.local_addr().unwrap().port();
 
     tokio::spawn(async move {
