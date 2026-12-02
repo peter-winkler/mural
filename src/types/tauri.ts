@@ -55,6 +55,8 @@ export interface Wallpaper {
   mural_version?: string;
   /** The converted (native) version of this Workshop wallpaper, if any. */
   native_path?: string;
+  /** "wallpaper_engine" to play the original despite a native version. */
+  preferred_engine?: string | null;
 }
 
 /** Where a converted wallpaper came from (mural.json `source`). */
@@ -64,6 +66,14 @@ export interface ManifestSource {
   original_path: string;
   converted_at: string;
   converter: string;
+}
+
+/** Remember which engine plays a library wallpaper (null = native). */
+export async function setPreferredEngine(
+  id: number,
+  engine: 'native' | 'wallpaper_engine' | null,
+): Promise<void> {
+  return apiCall('set_preferred_engine', { id, engine });
 }
 
 export interface NewWallpaper {

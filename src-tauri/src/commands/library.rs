@@ -128,6 +128,19 @@ pub async fn list_library(
 }
 
 #[tauri::command]
+pub async fn set_preferred_engine(
+    id: i64,
+    engine: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .db
+        .set_preferred_engine(id, engine.as_deref())
+        .await
+        .map_cmd_err("Failed to save engine choice")
+}
+
+#[tauri::command]
 pub async fn toggle_favorite(id: i64, state: State<'_, AppState>) -> Result<bool, String> {
     log::info!("toggle_favorite called: id={}", id);
     state

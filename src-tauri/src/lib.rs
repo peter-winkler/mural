@@ -325,6 +325,7 @@ pub fn run() {
             commands::get_library_wallpaper_by_workshop_id,
             commands::list_library,
             commands::toggle_favorite,
+            commands::set_preferred_engine,
             commands::delete_from_library,
             commands::create_collection,
             commands::list_collections,

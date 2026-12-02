@@ -111,6 +111,12 @@ impl LibraryDatabase {
             .execute(&self.pool)
             .await;
 
+        // Which engine plays a Workshop wallpaper that has a native version:
+        // NULL plays native, "wallpaper_engine" the original.
+        let _ = sqlx::query("ALTER TABLE wallpapers ADD COLUMN preferred_engine TEXT")
+            .execute(&self.pool)
+            .await;
+
         Ok(())
     }
 
@@ -223,6 +229,25 @@ impl LibraryDatabase {
         let wallpapers = query_builder.fetch_all(&self.pool).await?;
 
         Ok(wallpapers)
+    }
+
+    /// Remember which engine plays this wallpaper: `None` (the default,
+    /// native when there is a native version) or "wallpaper_engine".
+    pub async fn set_preferred_engine(&self, id: i64, engine: Option<&str>) -> Result<()> {
+        if let Some(e) = engine {
+            anyhow::ensure!(
+                e == "native" || e == "wallpaper_engine",
+                "unknown engine '{e}'"
+            );
+        }
+        // "native" is the default, stored as NULL.
+        let stored = engine.filter(|e| *e != "native");
+        sqlx::query("UPDATE wallpapers SET preferred_engine = ? WHERE id = ?")
+            .bind(stored)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn toggle_favorite(&self, id: i64) -> Result<bool> {
@@ -425,5 +450,35 @@ mod tests {
 
         let id = db.add_wallpaper(wallpaper).await;
         assert!(id.is_ok());
+    }
+
+    #[tokio::test]
+    async fn preferred_engine_is_remembered_and_native_is_the_default() {
+        let db = in_memory_db().await;
+        let id = db
+            .add_wallpaper(NewWallpaper {
+                workshop_id: "2326102392".into(),
+                title: "Cybering".into(),
+                description: String::new(),
+                author: "Bewie".into(),
+                file_path: "/w".into(),
+                preview_path: None,
+                tags: vec![],
+                source: "steam_workshop".into(),
+                mural_version: None,
+            })
+            .await
+            .unwrap();
+        async fn engine(db: &LibraryDatabase) -> Option<String> {
+            db.list_wallpapers(WallpaperFilter::default()).await.unwrap()[0]
+                .preferred_engine
+                .clone()
+        }
+        assert_eq!(engine(&db).await, None);
+        db.set_preferred_engine(id, Some("wallpaper_engine")).await.unwrap();
+        assert_eq!(engine(&db).await.as_deref(), Some("wallpaper_engine"));
+        db.set_preferred_engine(id, Some("native")).await.unwrap();
+        assert_eq!(engine(&db).await, None);
+        assert!(db.set_preferred_engine(id, Some("mpv")).await.is_err());
     }
 }

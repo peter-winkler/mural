@@ -21,7 +21,58 @@ import {
   Eye,
   Loader2,
 } from "lucide-react";
-import type { WallpaperData, Collection } from "./wallpaper-card";
+import { playsNative, type WallpaperData, type Collection } from "./wallpaper-card";
+
+function EngineSection({ wallpaper, onSetEngine, onConvert }: {
+  wallpaper: WallpaperData;
+  onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
+  onConvert?: (wallpaper: WallpaperData) => void;
+}) {
+  const native = playsNative(wallpaper);
+  const segment = (on: boolean) =>
+    "px-3 py-1.5 text-xs transition-colors " +
+    (on ? "bg-accent text-white" : "text-foreground-muted hover:text-foreground");
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-surface p-3">
+      <p className="text-xs font-medium uppercase tracking-wide text-foreground-muted">Engine</p>
+      {!wallpaper.workshopId ? (
+        <p className="text-sm text-foreground-secondary">
+          <span className="text-success">◆ Native.</span> Made for Mural; nothing to convert.
+        </p>
+      ) : wallpaper.nativePath ? (
+        <>
+          <div className="inline-flex overflow-hidden rounded-md border border-border">
+            <button className={segment(native)} onClick={() => onSetEngine?.(wallpaper, "native")}>
+              ◆ Native
+            </button>
+            <button className={segment(!native)} onClick={() => onSetEngine?.(wallpaper, "wallpaper_engine")}>
+              ◇ Wallpaper Engine original
+            </button>
+          </div>
+          <p className="text-xs text-foreground-muted">
+            Converted for Mural's own renderer. If it looks wrong, play the original;
+            Mural remembers the choice for this wallpaper.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-foreground-secondary">
+            <span className="text-warning">◇ Wallpaper Engine.</span> Plays through linux-wallpaperengine.
+          </p>
+          <p className="text-xs text-foreground-muted">
+            Making it native gives a real desktop layer, the tray icon and pausing under
+            fullscreen apps. The original is kept.
+          </p>
+          {onConvert && (
+            <Button size="sm" variant="outline" onClick={() => onConvert(wallpaper)}>
+              Make native
+            </Button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 interface WallpaperDetailProps {
   wallpaper: WallpaperData | null;
@@ -33,6 +84,10 @@ interface WallpaperDetailProps {
   onToggleFavorite?: (wallpaper: WallpaperData) => void;
   onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
   onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
+  /** Choose which engine plays a converted Workshop wallpaper. */
+  onSetEngine?: (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => void;
+  /** Convert a Workshop wallpaper so it can play natively. */
+  onConvert?: (wallpaper: WallpaperData) => void;
 }
 
 export function WallpaperDetail({
@@ -43,6 +98,8 @@ export function WallpaperDetail({
   onPreview,
   onToggleFavorite,
   onOpenInWorkshop,
+  onSetEngine,
+  onConvert,
 }: WallpaperDetailProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
 
@@ -181,6 +238,11 @@ export function WallpaperDetail({
               </div>
             )}
           </div>
+
+          {/* Engine: how a library wallpaper plays */}
+          {wallpaper.origin && (
+            <EngineSection wallpaper={wallpaper} onSetEngine={onSetEngine} onConvert={onConvert} />
+          )}
 
           {/* Actions */}
           <div className="flex items-center gap-3">

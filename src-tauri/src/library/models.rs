@@ -38,6 +38,10 @@ pub struct Wallpaper {
     #[sqlx(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_path: Option<String>,
+    /// "wallpaper_engine" to play the original although a native version
+    /// exists; `None` plays native.
+    #[serde(default)]
+    pub preferred_engine: Option<String>,
 }
 
 /// Fill in `native_path` from the converted wallpapers on disk.

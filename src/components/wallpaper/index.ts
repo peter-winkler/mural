@@ -1,6 +1,7 @@
 export {
   WallpaperCard,
   WallpaperCardSkeleton,
+  playsNative,
   type WallpaperData,
   type Collection,
 } from "./wallpaper-card";

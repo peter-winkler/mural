@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { LibraryToolbar } from "./library-toolbar";
 import { CollectionTabs } from "./collection-tabs";
-import { WallpaperGrid, WallpaperDetail, type WallpaperData, type Collection as WallpaperCollection } from "@/components/wallpaper";
+import { WallpaperGrid, WallpaperDetail, playsNative, type WallpaperData, type Collection as WallpaperCollection } from "@/components/wallpaper";
 import { ServiceInstallDialog, isServicePromptDismissed } from "@/components/dialogs";
 import { AlertCircle, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import {
   deleteCreatorWallpaper,
   convertWorkshopWallpaper,
   refreshLibraryPreviews,
+  setPreferredEngine,
   type Wallpaper,
   type Collection,
   type LibraryStats,
@@ -50,6 +51,7 @@ function libraryWallpaperToWallpaperData(
     isFavorite: wallpaper.is_favorite,
     origin: wallpaper.source === "mural_store" ? "store" : "steam",
     nativePath: wallpaper.native_path,
+    preferOriginal: wallpaper.preferred_engine === "wallpaper_engine",
   };
 }
 
@@ -95,7 +97,7 @@ export function mergeLibrary(
 ): WallpaperData[] {
   const keep = (w: WallpaperData) =>
     (!opts.origin || opts.origin === "all" || w.origin === opts.origin) &&
-    (!opts.engine || opts.engine === "any" || (opts.engine === "native") === !!w.nativePath);
+    (!opts.engine || opts.engine === "any" || (opts.engine === "native") === playsNative(w));
   const steam = rows.map(libraryWallpaperToWallpaperData).filter(keep);
   if (opts.favoritesOnly || opts.collection) return steam;
   const q = opts.query.trim().toLowerCase();
@@ -408,6 +410,13 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
     },
   );
   const wallpaperData = allWallpaperData.slice(0, visibleCount);
+
+  // Keep the open detail view in step with reloads (a conversion, an engine
+  // choice), so it shows the wallpaper as it is now.
+  useEffect(() => {
+    setSelectedWallpaper((w) => (w && allWallpaperData.find((x) => x.id === w.id)) ?? w);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wallpapers, creatorWallpapers]);
   const hasMore = visibleCount < allWallpaperData.length;
   const handleLoadMore = () => setVisibleCount((n) => n + PAGE_SIZE);
 
@@ -461,7 +470,7 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
    * the Workshop original (or, with `original`, always the original). */
   const resolvePlayPath = async (wallpaper: WallpaperData, original = false): Promise<string | null> => {
     if (wallpaper.id.startsWith(CREATED_PREFIX)) return wallpaper.id.slice(CREATED_PREFIX.length);
-    if (!original && wallpaper.nativePath) return wallpaper.nativePath;
+    if (!original && playsNative(wallpaper)) return wallpaper.nativePath!;
     const libraryWallpaper = wallpapers.find((w) => String(w.id) === wallpaper.id);
     if (!libraryWallpaper) return null;
     let path = libraryWallpaper.file_path;
@@ -639,6 +648,29 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
       });
   };
 
+  // Choose which engine plays a converted Workshop wallpaper (remembered)
+  const handleSetEngine = async (wallpaper: WallpaperData, engine: "native" | "wallpaper_engine") => {
+    const row = wallpapers.find((w) => String(w.id) === wallpaper.id);
+    if (!row) return;
+    const preferred = engine === "wallpaper_engine" ? engine : null;
+    try {
+      await setPreferredEngine(row.id, preferred);
+      setWallpapers((prev) =>
+        prev.map((w) => (w.id === row.id ? { ...w, preferred_engine: preferred } : w)),
+      );
+      setSelectedWallpaper((w) =>
+        w && w.id === wallpaper.id ? { ...w, preferOriginal: preferred !== null } : w,
+      );
+      toast.success(
+        engine === "native"
+          ? `"${wallpaper.title}" plays natively`
+          : `"${wallpaper.title}" plays the Wallpaper Engine original`,
+      );
+    } catch (err) {
+      toast.error(`Failed to save engine choice: ${err}`);
+    }
+  };
+
   // Delete a wallpaper made in Studio
   const handleDeleteCreated = async (wallpaper: WallpaperData) => {
     if (!wallpaper.id.startsWith(CREATED_PREFIX)) return;
@@ -789,6 +821,8 @@ export function LibraryView({ isActive = true }: LibraryViewProps) {
         onToggleFavorite={handleToggleFavorite}
         onAddToCollection={handleAddToCollection}
         onOpenInWorkshop={handleOpenInWorkshop}
+        onSetEngine={handleSetEngine}
+        onConvert={handleConvertToMural}
       />
 
       {/* Service Install Dialog */}

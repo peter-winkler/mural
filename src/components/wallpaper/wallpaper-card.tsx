@@ -52,6 +52,13 @@ export interface WallpaperData {
   origin?: "steam" | "mine" | "store";
   /** Directory of the native (converted or Mural-made) version, if any. */
   nativePath?: string;
+  /** Play the Wallpaper Engine original although a native version exists. */
+  preferOriginal?: boolean;
+}
+
+/** Whether Apply plays Mural's own renderer for this wallpaper. */
+export function playsNative(w: WallpaperData): boolean {
+  return !!w.nativePath && !w.preferOriginal;
 }
 
 const ORIGIN_LABEL: Record<NonNullable<WallpaperData["origin"]>, string> = {
@@ -299,7 +306,7 @@ export function WallpaperCard({
             {wallpaper.origin && (
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-foreground-muted">{ORIGIN_LABEL[wallpaper.origin]}</span>
-                {wallpaper.nativePath ? (
+                {playsNative(wallpaper) ? (
                   <span className="shrink-0 text-success" title="Plays in Mural's own renderer">◆ Native</span>
                 ) : (
                   <span className="shrink-0 text-warning" title="Plays through linux-wallpaperengine">◇ Wallpaper Engine</span>
@@ -330,7 +337,7 @@ export function WallpaperCard({
           Apply Wallpaper
         </ContextMenuItem>
 
-        {onApplyOriginal && wallpaper.nativePath && wallpaper.workshopId && (
+        {onApplyOriginal && playsNative(wallpaper) && wallpaper.workshopId && (
           <ContextMenuItem onClick={() => onApplyOriginal(wallpaper)}>
             <Play className="mr-2 size-4" />
             Apply Wallpaper Engine Original
