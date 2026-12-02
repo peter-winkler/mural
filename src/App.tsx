@@ -26,6 +26,7 @@ import {
 
 // Views
 import { WorkshopView } from "@/components/workshop";
+import { StoreView } from "@/components/workshop/store-view";
 import { LibraryView } from "@/components/library";
 import { CreatorView } from "@/components/creator";
 import { SettingsView } from "@/components/settings";
@@ -34,6 +35,7 @@ import { DevLogsView } from "@/components/dev-logs";
 function App() {
   // View state
   const [currentView, setCurrentView] = useState<View>("library");
+  const [discoverSource, setDiscoverSource] = useState<"steam" | "store">("steam");
 
   // System status
   const [steamInstalled, setSteamInstalled] = useState(false);
@@ -403,8 +405,34 @@ function App() {
 
         {/* Main Content - all views stay mounted to preserve state */}
         <div style={{ display: currentView === "discover" ? "contents" : "none" }}>
-          <div className="h-full overflow-y-auto">
-            <WorkshopView />
+          <div className="flex h-full flex-col">
+            {/* Sources to find wallpapers in. The Mural Store used to be a
+                Library tab; it is a place to browse, so it lives here. */}
+            <div className="flex shrink-0 gap-1 border-b border-border bg-surface px-4 pt-2">
+              {([
+                ["steam", "Steam Workshop"],
+                ["store", "Mural Store"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setDiscoverSource(id)}
+                  className={
+                    "border-b-2 px-4 py-2 text-sm transition-colors " +
+                    (discoverSource === id
+                      ? "border-accent text-accent"
+                      : "border-transparent text-foreground-muted hover:text-foreground")
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto" style={{ display: discoverSource === "steam" ? "block" : "none" }}>
+              <WorkshopView />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto" style={{ display: discoverSource === "store" ? "block" : "none" }}>
+              <StoreView isActive={currentView === "discover" && discoverSource === "store"} />
+            </div>
           </div>
         </div>
         <div style={{ display: currentView === "library" ? "contents" : "none" }}>

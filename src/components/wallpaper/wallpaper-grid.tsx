@@ -21,6 +21,8 @@ interface WallpaperGridProps {
   onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
   onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
   onConvertToMural?: (wallpaper: WallpaperData) => void;
+  onApplyOriginal?: (wallpaper: WallpaperData) => void;
+  onDelete?: (wallpaper: WallpaperData) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
   emptyState?: React.ReactNode;
@@ -41,6 +43,8 @@ export function WallpaperGrid({
   onAddToCollection,
   onOpenInWorkshop,
   onConvertToMural,
+  onApplyOriginal,
+  onDelete,
   onLoadMore,
   hasMore = false,
   emptyState,
@@ -112,6 +116,8 @@ export function WallpaperGrid({
               onAddToCollection={onAddToCollection}
               onOpenInWorkshop={onOpenInWorkshop}
               onConvertToMural={onConvertToMural}
+              onApplyOriginal={onApplyOriginal}
+              onDelete={onDelete}
             />
           </div>
         ))}

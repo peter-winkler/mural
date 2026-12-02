@@ -48,6 +48,10 @@ export interface WallpaperData {
   downloadMessage?: string;
   type?: string;
   resolution?: string;
+  /** Where it came from: a Steam Workshop item, made in Studio, or the Store. */
+  origin?: "steam" | "mine" | "store";
+  /** Directory of the native (converted or Mural-made) version, if any. */
+  nativePath?: string;
 }
 
 export interface Collection {
@@ -68,6 +72,10 @@ interface WallpaperCardProps {
   onAddToCollection?: (wallpaper: WallpaperData, collectionId: number) => void;
   onOpenInWorkshop?: (wallpaper: WallpaperData) => void;
   onConvertToMural?: (wallpaper: WallpaperData) => void;
+  /** Play the Wallpaper Engine original of a converted wallpaper. */
+  onApplyOriginal?: (wallpaper: WallpaperData) => void;
+  /** Delete a wallpaper made in Studio. */
+  onDelete?: (wallpaper: WallpaperData) => void;
 }
 
 export function WallpaperCard({
@@ -83,6 +91,8 @@ export function WallpaperCard({
   onAddToCollection,
   onOpenInWorkshop,
   onConvertToMural,
+  onApplyOriginal,
+  onDelete,
 }: WallpaperCardProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageError, setImageError] = useState(false);
@@ -302,6 +312,13 @@ export function WallpaperCard({
           Apply Wallpaper
         </ContextMenuItem>
 
+        {onApplyOriginal && wallpaper.nativePath && wallpaper.workshopId && (
+          <ContextMenuItem onClick={() => onApplyOriginal(wallpaper)}>
+            <Play className="mr-2 size-4" />
+            Apply Wallpaper Engine Original
+          </ContextMenuItem>
+        )}
+
         <ContextMenuItem onClick={handleViewDetails}>
           <Eye className="mr-2 size-4" />
           View Details
@@ -373,12 +390,25 @@ export function WallpaperCard({
           </>
         )}
 
-        {onConvertToMural && wallpaper.isDownloaded && (
+        {onConvertToMural && wallpaper.isDownloaded && wallpaper.workshopId && (
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={() => onConvertToMural(wallpaper)}>
               <ArrowRightLeft className="mr-2 size-4" />
-              Convert to Mural
+              {wallpaper.nativePath ? "Reconvert to Mural" : "Convert to Mural"}
+            </ContextMenuItem>
+          </>
+        )}
+
+        {onDelete && !wallpaper.workshopId && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              onClick={() => onDelete(wallpaper)}
+              className="text-error focus:text-error"
+            >
+              <Trash2 className="mr-2 size-4" />
+              Delete Wallpaper
             </ContextMenuItem>
           </>
         )}

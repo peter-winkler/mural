@@ -262,15 +262,17 @@ export function StoreView({ isActive }: StoreViewProps) {
             className="pl-9"
           />
         </div>
+        {/* Radix Select rejects an empty item value, so "all" stands in for
+            the empty filter. */}
         <Select
-          value={typeFilter}
-          onValueChange={(v) => setTypeFilter(v as "" | "shader" | "web")}
+          value={typeFilter || "all"}
+          onValueChange={(v) => setTypeFilter(v === "all" ? "" : (v as "shader" | "web"))}
         >
           <SelectTrigger className="w-32">
             <SelectValue placeholder="All types" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="">All types</SelectItem>
+            <SelectItem value="all">All types</SelectItem>
             <SelectItem value="shader">Shader</SelectItem>
             <SelectItem value="web">Web</SelectItem>
           </SelectContent>
