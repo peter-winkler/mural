@@ -590,6 +590,20 @@ vec4 _we_ripple_uv() {
         );
     }
 
+    // WE water ripple: the normal map's y points down the texture (WE's y-down
+    // texcoords), so adding it as is to a y-up texCoord displaces the layer
+    // the wrong way vertically. Measured on 2866924725 (Astroneon): flipping
+    // it takes the full-period average from 0.82 to 0.95 against WE's
+    // (same-renderer ceiling 0.97); flipping x instead stays at 0.84.
+    // Substring, not word: an inlined vertex shader renames the varying to
+    // `_we_v_TexCoordRipple`.
+    if body.contains("v_TexCoordRipple") {
+        let re_disp = Regex::new(r"texCoord\.xy\s*\+=\s*normal\.xy\s*\*").unwrap();
+        result = re_disp
+            .replace_all(&result, "texCoord.xy += vec2(normal.x, -normal.y)*")
+            .into_owned();
+    }
+
     // Gaussian blur direction fix: WE Gaussian blur shaders (e.g. godrays_gaussian) pass the
     // blur direction via v_TexCoord.zw from the vertex shader (texel step size, ~1/resolution).
     // Our remap blindly replaces v_TexCoord.zw → vUv, giving UV-range values as the direction
@@ -3869,6 +3883,26 @@ void main() { float p = vUv.yx * u_speed; gl_FragColor = vec4(p); }"#;
                 panic!("{name} should be a Slider property");
             }
         }
+    }
+
+    #[test]
+    fn ripple_displacement_is_flipped_to_y_up() {
+        let src = "void main() { vec2 texCoord = v_TexCoord.xy; \
+                   vec4 rippleCoords = v_TexCoordRipple; \
+                   vec3 normal = normalize(texture2D(iChannel2, rippleCoords.xy).xyz); \
+                   texCoord.xy += normal.xy * g_Strength * g_Strength; \
+                   gl_FragColor = texture2D(iChannel0, texCoord); }";
+        let (out, _, _) = convert_we_glsl(src);
+        assert!(
+            out.contains("texCoord.xy += vec2(normal.x, -normal.y)*"),
+            "{out}"
+        );
+        assert!(!out.contains("+= normal.xy"), "{out}");
+        // Other displacement shaders are left alone.
+        let other = "void main() { vec2 texCoord = v_TexCoord.xy; vec3 normal = vec3(0.0); \
+                     texCoord.xy += normal.xy * 0.1; gl_FragColor = texture2D(iChannel0, texCoord); }";
+        let (out, _, _) = convert_we_glsl(other);
+        assert!(!out.contains("-normal.y"), "{out}");
     }
 
     #[test]

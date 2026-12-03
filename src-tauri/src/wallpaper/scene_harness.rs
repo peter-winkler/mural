@@ -442,11 +442,17 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                                     fbo_obj.insert(ch.to_string(), serde_json::json!(val));
                                 }
                             }
-                            serde_json::json!({
+                            let mut pass = serde_json::json!({
                                 "srcKey": format!("{}:pass{}", layer.id, i + 1),
                                 "blend":  blend_mode_to_int(&p.blend_mode),
                                 "inputs": fbo_obj,
-                            })
+                            });
+                            // The harness divides an input's reported
+                            // resolution by this (WE's downscaled effect fbos).
+                            if !p.input_scales.is_empty() {
+                                pass["input_scales"] = serde_json::json!(p.input_scales);
+                            }
+                            pass
                         })
                         .collect();
                     entry["passes"] = serde_json::json!(pass_arr);
