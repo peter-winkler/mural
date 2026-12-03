@@ -1,21 +1,44 @@
-//! Steam sign-in commands. See `steam::session` for how the account is kept.
+//! Steam commands: one status, sign-in, the Web API key and Wallpaper
+//! Engine's assets. All of it goes through `mural_steam::Steam`.
 
-use crate::steam::{SteamStatus, SteamSession};
+use crate::steam::{SignInMethod, SteamSession, SteamStatus};
 use crate::AppState;
-use steamcmd_rs::SignInMethod;
 use tauri::State;
 
 use super::CommandResultExt;
 
 fn session<'a>(state: &'a State<'_, AppState>) -> &'a SteamSession {
-    &state.steam_session
+    &state.steam.session
 }
 
-/// The account, its sign-in progress (QR rows, approve, code) and where
-/// downloads go. Poll while signing in.
+/// The account, its sign-in progress (QR rows, approve, code), where
+/// downloads go, and the Web API key (masked). Poll while signing in.
 #[tauri::command]
 pub async fn get_steam_status(state: State<'_, AppState>) -> Result<SteamStatus, String> {
-    Ok(session(&state).status().await)
+    Ok(state.steam.status().await)
+}
+
+/// Save the Steam Web API key to the keyring and use it.
+#[tauri::command]
+pub async fn set_steam_api_key(api_key: String, state: State<'_, AppState>) -> Result<(), String> {
+    if api_key.trim().is_empty() {
+        return Err("The key is empty".into());
+    }
+    state
+        .steam
+        .set_api_key(Some(api_key))
+        .await
+        .map_cmd_err("Could not save the API key")
+}
+
+/// Forget the Steam Web API key.
+#[tauri::command]
+pub async fn clear_steam_api_key(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .steam
+        .set_api_key(None)
+        .await
+        .map_cmd_err("Could not remove the API key")
 }
 
 /// Start a QR sign-in; the code appears in `get_steam_status`.

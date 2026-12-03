@@ -1,6 +1,3 @@
-pub mod api;
-pub mod query;
-pub mod session;
+//! Steam, through the `mural-steam` crate: the app's only point of contact.
 
-pub use api::{WorkshopClient, WorkshopItem};
-pub use session::{wallpaper_engine_assets, SteamSession, SteamStatus, WallpaperEngineAssets};
+pub use mural_steam::*;

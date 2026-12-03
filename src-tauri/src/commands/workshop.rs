@@ -12,13 +12,15 @@ pub async fn get_workshop_details(
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkshopItem>, String> {
     let items = state
-        .workshop_client
+        .steam
+        .workshop
         .get_item_details(&workshop_ids)
         .await
         .map_cmd_err("Failed to get workshop details")?;
 
     state
-        .workshop_client
+        .steam
+        .workshop
         .enrich_with_creator_names(items)
         .await
         .map_cmd_err("Failed to enrich creator names")
@@ -29,24 +31,26 @@ pub async fn unsubscribe_from_workshop(
     workshop_id: String,
     delete_files: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<crate::steam::Unsubscribed, String> {
     log::info!(
         "unsubscribe_from_workshop called: workshop_id={}, delete_files={:?}",
         workshop_id,
         delete_files
     );
 
-    // Unsubscribe via Steam API
-    state
-        .workshop_client
-        .unsubscribe_from_workshop(&workshop_id)
+    // Steam applies a key's unsubscribe to the key's owner; `Steam` only asks
+    // when that is the signed-in account, and says when it didn't.
+    let unsubscribed = state
+        .steam
+        .unsubscribe(&workshop_id)
         .await
         .map_cmd_err("Failed to unsubscribe")?;
 
     // Delete local files if requested (default: true)
     if delete_files.unwrap_or(true) {
         let deleted = state
-            .steam_session
+            .steam
+            .session
             .delete_workshop_item(&workshop_id)
             .await
             .map_cmd_err("Failed to delete local files")?;
@@ -66,10 +70,11 @@ pub async fn unsubscribe_from_workshop(
     }
 
     log::info!(
-        "Successfully unsubscribed from workshop item: {}",
-        workshop_id
+        "Removed workshop item {} (Steam subscription: {:?})",
+        workshop_id,
+        unsubscribed
     );
-    Ok(())
+    Ok(unsubscribed)
 }
 
 /// Browse the Workshop with every filter and ordering Steam supports.
@@ -79,12 +84,14 @@ pub async fn query_workshop(
     state: State<'_, AppState>,
 ) -> Result<crate::steam::query::WorkshopPage, String> {
     let mut page = state
-        .workshop_client
+        .steam
+        .workshop
         .query(&query)
         .await
         .map_cmd_err("Workshop search failed")?;
     page.items = state
-        .workshop_client
+        .steam
+        .workshop
         .enrich_with_creator_names(page.items)
         .await
         .map_cmd_err("Failed to enrich creator names")?;
@@ -97,8 +104,8 @@ pub async fn query_workshop(
 pub async fn get_workshop_discover(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::steam::query::DiscoverEntry>, String> {
-    let client = &state.workshop_client;
-    Ok(client.explore.get(&client.client).await)
+    let client = &state.steam.workshop;
+    Ok(client.discover_feed().await)
 }
 
 /// Full details (tags, votes, creator names) for specific items, e.g. Discover covers.
@@ -108,12 +115,14 @@ pub async fn get_workshop_items(
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkshopItem>, String> {
     let items = state
-        .workshop_client
+        .steam
+        .workshop
         .get_details_full(&ids)
         .await
         .map_cmd_err("Failed to load Workshop items")?;
     state
-        .workshop_client
+        .steam
+        .workshop
         .enrich_with_creator_names(items)
         .await
         .map_cmd_err("Failed to enrich creator names")

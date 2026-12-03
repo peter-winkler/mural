@@ -1,6 +1,5 @@
-//! Start-at-login, theme, and API key commands.
+//! Start-at-login and theme commands.
 
-use crate::steam::api::{delete_api_key, get_api_key_from_keyring, has_api_key, store_api_key};
 use crate::system::{get_gtk_theme_colors, GtkThemeColors, SystemService};
 use crate::AppState;
 use tauri::State;
@@ -71,54 +70,4 @@ pub async fn is_tiling_wm() -> bool {
     }
 
     false
-}
-
-// ============================================================================
-// Steam API Key Management
-// ============================================================================
-
-/// Check if a Steam API key is configured
-#[tauri::command]
-pub async fn has_steam_api_key() -> bool {
-    has_api_key()
-}
-
-/// Get the Steam API key (returns masked version for display, or None if not set)
-#[tauri::command]
-pub async fn get_steam_api_key_masked() -> Option<String> {
-    get_api_key_from_keyring().map(|key| {
-        if key.len() > 8 {
-            format!("{}...{}", &key[..4], &key[key.len() - 4..])
-        } else {
-            "*".repeat(key.len())
-        }
-    })
-}
-
-/// Set the Steam API key (stores in system keyring)
-#[tauri::command]
-pub async fn set_steam_api_key(api_key: String, state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("set_steam_api_key called");
-
-    // Store in keyring
-    store_api_key(&api_key).map_err(|e| format!("Failed to store API key: {}", e))?;
-
-    // Update the workshop client with the new key
-    state.workshop_client.set_api_key(Some(api_key)).await;
-
-    Ok(())
-}
-
-/// Clear the Steam API key
-#[tauri::command]
-pub async fn clear_steam_api_key(state: State<'_, AppState>) -> Result<(), String> {
-    log::info!("clear_steam_api_key called");
-
-    // Delete from keyring
-    delete_api_key().map_err(|e| format!("Failed to delete API key: {}", e))?;
-
-    // Clear from workshop client
-    state.workshop_client.set_api_key(None).await;
-
-    Ok(())
 }

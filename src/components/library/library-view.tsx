@@ -654,8 +654,12 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
       unsubscribeFromWorkshop(workshopId),
       deleteFromLibrary(libraryId),
     ])
-      .then(() => {
-        toast.success(`Unsubscribed and removed "${title}"`);
+      .then(([unsubscribed]) => {
+        toast.success(
+          unsubscribed === "done"
+            ? `Unsubscribed and removed "${title}"`
+            : `Removed "${title}" from your library`,
+        );
         // Refresh stats in background
         loadStats();
       })

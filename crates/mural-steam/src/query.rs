@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use super::api::{WorkshopClient, WorkshopItem};
+use crate::api::{WorkshopClient, WorkshopItem};
 
 const APP_ID: u32 = 431960;
-const API: &str = "https://api.steampowered.com";
+const API: &str = crate::api::STEAM_API_BASE;
 /// Wallpaper Engine's own curated Discover feed (public, no auth).
 const EXPLORE_URL: &str = "https://www.wallpaperengineapi.com/api/explore/v1";
 const EXPLORE_TTL: Duration = Duration::from_secs(6 * 3600);
@@ -724,7 +724,7 @@ mod live {
     #[tokio::test]
     #[ignore]
     async fn live_queries() {
-        let c = WorkshopClient::new(crate::steam::api::get_api_key_from_keyring());
+        let c = WorkshopClient::new(crate::key::load().map(|(k, _)| k));
         let any = WorkshopQuery {
             all_tags: vec!["Scene".into()],
             any_of: vec![vec!["Anime".into(), "Nature".into()]],

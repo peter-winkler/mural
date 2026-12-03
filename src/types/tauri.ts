@@ -239,7 +239,11 @@ export async function getWorkshopDetails(workshopIds: string[]): Promise<Worksho
  * @param workshopId - The workshop item ID
  * @param deleteFiles - Whether to delete local files (default: true)
  */
-export async function unsubscribeFromWorkshop(workshopId: string, deleteFiles: boolean = true): Promise<void> {
+/** What Remove did about the Steam subscription. A Web API key unsubscribes
+ *  its owner, so Steam is only asked when that is the signed-in account. */
+export type Unsubscribed = 'done' | 'no_key' | 'key_is_another_account';
+
+export async function unsubscribeFromWorkshop(workshopId: string, deleteFiles: boolean = true): Promise<Unsubscribed> {
   return apiCall('unsubscribe_from_workshop', { workshopId, deleteFiles });
 }
 
@@ -486,6 +490,11 @@ export interface SteamStatus {
   sign_in: SteamSignInState;
   /** Where Mural keeps its Workshop downloads. */
   library_dir: string;
+  /** The Web API key, masked to its last four characters, when one is set. */
+  api_key?: string | null;
+  api_key_source?: 'keyring' | 'environment' | null;
+  /** Whether the key belongs to the signed-in account (null: not checked yet). */
+  api_key_is_account?: boolean | null;
 }
 
 export async function getSteamStatus(): Promise<SteamStatus> {
@@ -623,21 +632,6 @@ export async function isTilingWm(): Promise<boolean> {
 // ============================================================================
 // Steam API Key Management Commands
 // ============================================================================
-
-/**
- * Check if a Steam API key is configured (stored in system keyring).
- */
-export async function hasSteamApiKey(): Promise<boolean> {
-  return apiCall('has_steam_api_key');
-}
-
-/**
- * Get the Steam API key in masked format for display (e.g., "4B0A...7FD").
- * Returns null if no key is stored.
- */
-export async function getSteamApiKeyMasked(): Promise<string | null> {
-  return apiCall('get_steam_api_key_masked');
-}
 
 /**
  * Store the Steam API key in the system keyring.

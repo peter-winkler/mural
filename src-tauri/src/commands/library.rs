@@ -35,13 +35,15 @@ pub async fn refresh_library_author_names(state: State<'_, AppState>) -> Result<
     );
 
     let details = state
-        .workshop_client
+        .steam
+        .workshop
         .get_item_details(&workshop_ids)
         .await
         .map_cmd_err("Failed to get workshop details")?;
 
     let enriched_details = state
-        .workshop_client
+        .steam
+        .workshop
         .enrich_with_creator_names(details)
         .await
         .map_cmd_err("Failed to enrich creator names")?;
@@ -275,7 +277,7 @@ pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32,
     let mut updated: u32 = 0;
 
     for chunk in cdn_ids.chunks(50) {
-        let details = match state.workshop_client.get_item_details(chunk).await {
+        let details = match state.steam.workshop.get_item_details(chunk).await {
             Ok(d) => d,
             Err(e) => {
                 log::warn!("Failed to fetch workshop details for chunk: {}", e);
@@ -289,7 +291,8 @@ pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32,
             }
 
             let bytes = match state
-                .workshop_client
+                .steam
+                .workshop
                 .download_preview_image(&item.preview_url)
                 .await
             {

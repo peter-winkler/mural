@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Download, Eye, EyeOff, Loader2, LogOut, Package, RefreshCw, Smartphone, Trash2, User, Users } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, ExternalLink, Eye, EyeOff, Key, Loader2, LogOut, Package, RefreshCw, Save, Smartphone, Trash2, User, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "./settings-section";
+import { cn } from "@/lib/utils";
 import {
+  clearSteamApiKey,
   getSteamStatus,
+  setSteamApiKey,
   getWallpaperEngineAssets,
   installWallpaperEngineAssets,
   removeWallpaperEngineAssets,
@@ -115,6 +118,157 @@ function WallpaperEngineAssetsCard({ isActive, signedIn }: { isActive: boolean; 
         </Button>
       )}
     </div>
+  );
+}
+
+/**
+ * The Steam Web API key row. Workshop search and details need one; it acts
+ * for the account that owns it, which is why Remove only unsubscribes on
+ * Steam when that is the signed-in account.
+ */
+function WebApiKeyCard({ status, onChange }: { status: SteamStatus; onChange: () => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [show, setShow] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const key = status.api_key;
+  const fromEnv = status.api_key_source === "environment";
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await setSteamApiKey(value.trim());
+      setValue("");
+      setEditing(false);
+      await onChange();
+      toast.success("Steam Web API key saved");
+    } catch (e) {
+      toast.error(`${e}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    try {
+      await clearSteamApiKey();
+      await onChange();
+      toast.success("Steam Web API key removed");
+    } catch (e) {
+      toast.error(`${e}`);
+    }
+  };
+
+  let line: React.ReactNode;
+  if (!key) {
+    line = <span className="text-warning">Not set. Browse and most of Discover need one.</span>;
+  } else if (status.api_key_is_account === false) {
+    line = (
+      <span className="text-warning">
+        Belongs to another Steam account, so Remove won't unsubscribe on Steam.
+      </span>
+    );
+  } else if (status.api_key_is_account === true) {
+    line = <>Belongs to {status.account} · Remove also unsubscribes on Steam</>;
+  } else {
+    line = <>Stored in your system keyring</>;
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border bg-surface p-4" data-testid="steam-api-key">
+      <div className="flex items-center gap-3">
+        <div className="flex size-10 items-center justify-center rounded-lg bg-accent/10 text-accent">
+          <Key className="size-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-sm font-medium">
+            Web API key
+            {key && (
+              <code className="rounded bg-surface-elevated px-2 py-0.5 text-xs font-normal text-foreground-muted">{key}</code>
+            )}
+            {fromEnv && <span className="text-xs font-normal text-foreground-muted">from STEAM_API_KEY</span>}
+          </p>
+          <p className="text-xs text-foreground-muted">{line}</p>
+        </div>
+        {!editing && (
+          <Button variant="outline" size="sm" className="gap-2" onClick={() => setEditing(true)}>
+            <Key className="size-4" /> {key ? "Change" : "Add key"}
+          </Button>
+        )}
+        {key && !fromEnv && !editing && (
+          <Button variant="outline" size="sm" className="gap-2 text-error hover:text-error" onClick={remove}>
+            <Trash2 className="size-4" /> Remove
+          </Button>
+        )}
+      </div>
+      {editing && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Input
+                autoFocus
+                type={show ? "text" : "password"}
+                placeholder="Paste your Steam Web API key"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                disabled={saving}
+                className="pr-10"
+              />
+              <button
+                type="button"
+                onClick={() => setShow(!show)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                aria-label={show ? "Hide key" : "Show key"}
+              >
+                {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              </button>
+            </div>
+            <Button type="submit" className="gap-2" disabled={saving || !value.trim()}>
+              {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Save
+            </Button>
+            <Button type="button" variant="outline" onClick={() => { setEditing(false); setValue(""); }}>
+              Cancel
+            </Button>
+          </div>
+          <p className="text-xs text-foreground-muted">
+            Get one free from the{" "}
+            <a
+              href="https://steamcommunity.com/dev/apikey"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-accent hover:underline"
+            >
+              Steam Web API Key page <ExternalLink className="size-3" />
+            </a>
+            , signed in as the account Mural uses, so Remove can unsubscribe there. It is kept in your system keyring.
+          </p>
+        </form>
+      )}
+    </div>
+  );
+}
+
+/** What works with the current sign-in and key, in one line. */
+function StatusChip({ status, signedIn }: { status: SteamStatus; signedIn: boolean }) {
+  const missing = [!signedIn && "Sign in to download", !status.api_key && "Browse needs a Web API key"].filter(Boolean);
+  const ok = missing.length === 0;
+  return (
+    <span
+      data-testid="steam-chip"
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs",
+        ok ? "bg-success/15 text-success" : "bg-warning/15 text-warning",
+      )}
+    >
+      {ok ? <CheckCircle2 className="size-3" /> : <AlertCircle className="size-3" />}
+      {ok ? "Downloads · Browse · Discover" : missing.join(" · ")}
+    </span>
   );
 }
 
@@ -389,11 +543,13 @@ export function SteamAccountSection({ isActive }: { isActive: boolean }) {
   return (
     <div id="steam-account" className="scroll-mt-4">
       <SettingsSection
-        title="Steam Account"
-        description="Mural's own sign-in for Workshop downloads, separate from your desktop Steam"
+        title="Steam"
+        description="Everything Mural asks of Steam: its own sign-in for downloads, separate from your desktop Steam, and a Web API key for Workshop search"
         icon={User}
       >
+        {status && <StatusChip status={status} signedIn={signedIn} />}
         {body}
+        {status && <WebApiKeyCard status={status} onChange={refresh} />}
         {status?.available && <WallpaperEngineAssetsCard isActive={isActive} signedIn={signedIn} />}
       </SettingsSection>
     </div>

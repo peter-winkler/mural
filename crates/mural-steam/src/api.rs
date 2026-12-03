@@ -1,41 +1,14 @@
+//! Steam's Web API for the Workshop: item details, creator names, and
+//! unsubscribing. Searching lives in [`crate::query`].
+
 use anyhow::{Context, Result};
-use keyring::Entry;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const STEAM_API_BASE: &str = "https://api.steampowered.com";
-const KEYRING_SERVICE: &str = "mural";
-const KEYRING_API_KEY: &str = "steam-api-key";
-
-/// Store the Steam API key in the system keyring
-pub fn store_api_key(api_key: &str) -> Result<()> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY)?;
-    entry.set_password(api_key)?;
-    log::info!("Steam API key stored in keyring");
-    Ok(())
-}
-
-/// Retrieve the Steam API key from the system keyring
-pub fn get_api_key_from_keyring() -> Option<String> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY).ok()?;
-    entry.get_password().ok()
-}
-
-/// Delete the Steam API key from the system keyring
-pub fn delete_api_key() -> Result<()> {
-    let entry = Entry::new(KEYRING_SERVICE, KEYRING_API_KEY)?;
-    entry.delete_password()?;
-    log::info!("Steam API key deleted from keyring");
-    Ok(())
-}
-
-/// Check if a Steam API key is stored
-pub fn has_api_key() -> bool {
-    get_api_key_from_keyring().is_some()
-}
+pub(crate) const STEAM_API_BASE: &str = "https://api.steampowered.com";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkshopItem {
@@ -106,7 +79,7 @@ pub struct WorkshopClient {
     pub(crate) client: Client,
     api_key: Arc<RwLock<Option<String>>>,
     /// Wallpaper Engine's Discover feed, cached.
-    pub(crate) explore: super::query::ExploreCache,
+    pub(crate) explore: crate::query::ExploreCache,
 }
 
 impl WorkshopClient {
@@ -128,6 +101,20 @@ impl WorkshopClient {
     /// Get a clone of the current API key
     pub(crate) async fn get_api_key(&self) -> Option<String> {
         self.api_key.read().await.clone()
+    }
+
+    /// Wallpaper Engine's Discover feed (cached for hours; the last good
+    /// copy when the feed is down).
+    pub async fn discover_feed(&self) -> Vec<crate::query::DiscoverEntry> {
+        self.explore.get(&self.client).await
+    }
+
+    /// Whether the key belongs to `steam_id`: only the owner may read an
+    /// account's subscription list (Steam answers others with eresult 15).
+    /// `None` when there is no key or Steam didn't say.
+    pub async fn key_owned_by(&self, steam_id: u64) -> Option<bool> {
+        let key = self.get_api_key().await?;
+        key_owned_by(&self.client, &key, steam_id).await
     }
 
     /// Get detailed information for specific workshop items
@@ -309,5 +296,34 @@ impl WorkshopClient {
                 Ok(items)
             }
         }
+    }
+}
+
+/// See [`WorkshopClient::key_owned_by`].
+pub(crate) async fn key_owned_by(client: &Client, key: &str, steam_id: u64) -> Option<bool> {
+    let response = client
+        .get(format!(
+            "{STEAM_API_BASE}/IPublishedFileService/GetUserFiles/v1/"
+        ))
+        .query(&[
+            ("key", key),
+            ("steamid", &steam_id.to_string()),
+            ("appid", "431960"),
+            ("type", "mysubscriptions"),
+            ("numperpage", "1"),
+            ("ids_only", "true"),
+        ])
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .ok()?;
+    match response
+        .headers()
+        .get("x-eresult")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("1") => Some(true),
+        Some("15") => Some(false),
+        _ => None,
     }
 }

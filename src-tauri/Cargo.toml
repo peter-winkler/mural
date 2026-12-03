@@ -104,7 +104,7 @@ walkdir = "2"
 urlencoding = "2"
 
 # SteamCMD integration
-steamcmd-rs = { path = "../crates/steamcmd-rs" }
+mural-steam = { path = "../crates/mural-steam" }
 
 # Environment variables
 dotenvy = "0.15"

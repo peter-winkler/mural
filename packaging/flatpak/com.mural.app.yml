@@ -119,7 +119,7 @@ modules:
           - mural-runtime/target
           - src-tauri/target
           - crates/mural-audio/target
-          - crates/steamcmd-rs/target
+          - crates/mural-steam/target
           - store-worker/node_modules
           - packaging/flatpak/build
           - packaging/flatpak/repo

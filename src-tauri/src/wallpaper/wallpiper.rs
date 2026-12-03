@@ -529,6 +529,10 @@ fn check_portal(ctx: &ProbeContext, install_dir: Option<&Path>) -> WallpiperChec
 // ---------------------------------------------------------------------------
 
 /// Steam root candidates in wallpiper's order (steam_paths.c wp_steam_root).
+///
+/// Deliberately not `mural_steam::steam_root`: this diagnoses what the
+/// wallpiper daemon (a separate C program) will find, so it mirrors that
+/// program's search, overrides included, rather than Mural's own.
 fn steam_root_candidates(ctx: &ProbeContext) -> Vec<PathBuf> {
     let Some(home) = &ctx.home else {
         return Vec::new();

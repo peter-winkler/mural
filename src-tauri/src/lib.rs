@@ -21,8 +21,7 @@ pub static PREVIEW_SERVER_PORT: once_cell::sync::OnceCell<u16> = once_cell::sync
 fn get_preview_server_port() -> u16 {
     PREVIEW_SERVER_PORT.get().copied().unwrap_or(0)
 }
-use steam::api::get_api_key_from_keyring;
-use steam::{SteamSession, WorkshopClient};
+use steam::Steam;
 use tauri::Manager;
 use tokio::sync::RwLock;
 use wallpaper::WallpaperManager;
@@ -49,8 +48,8 @@ pub enum DownloadStatus {
 /// Application state shared across all command handlers.
 #[derive(Clone)]
 pub struct AppState {
-    pub workshop_client: Arc<WorkshopClient>,
-    pub steam_session: Arc<SteamSession>,
+    /// Mural's one point of contact with Steam.
+    pub steam: Arc<Steam>,
     pub wallpaper_manager: Arc<WallpaperManager>,
     pub db: Arc<LibraryDatabase>,
     pub download_progress: Arc<RwLock<HashMap<String, DownloadProgress>>>,
@@ -103,19 +102,6 @@ pub fn run() {
             // app. Closing the window quits; the wallpaper is detached and
             // keeps running.
 
-            // Read Steam API key from keyring first, then fall back to environment variable
-            let api_key = get_api_key_from_keyring()
-                .or_else(|| std::env::var("STEAM_API_KEY").ok());
-            if api_key.is_some() {
-                log::info!("Steam API key loaded from keyring or environment");
-            } else {
-                log::warn!(
-                    "Steam API key not configured. Search functionality will be limited to popular wallpapers. \
-                     Configure via Settings > Steam API Key."
-                );
-            }
-            let workshop_client = WorkshopClient::new(api_key);
-
             let wallpaper_manager = Arc::new(
                 WallpaperManager::new()
                     .map_err(|e| format!("Failed to create wallpaper manager: {}", e))?,
@@ -132,20 +118,17 @@ pub fn run() {
                 });
             }
 
-            // Initialize database and Steam session
-            let (db, steam_session) = tauri::async_runtime::block_on(async {
+            // Initialize database and Steam
+            let (db, steam) = tauri::async_runtime::block_on(async {
                 let db = LibraryDatabase::new()
                     .await
                     .map_err(|e| format!("Failed to initialize database: {}", e))?;
 
-                let steam_session = SteamSession::new();
-
-                Ok::<_, String>((db, steam_session))
+                Ok::<_, String>((db, Steam::new()))
             })?;
 
             let state = AppState {
-                workshop_client: Arc::new(workshop_client),
-                steam_session: Arc::new(steam_session),
+                steam: Arc::new(steam),
                 wallpaper_manager,
                 db: Arc::new(db),
                 download_progress: Arc::new(RwLock::new(HashMap::new())),
@@ -278,8 +261,6 @@ pub fn run() {
             commands::get_theme_colors,
             commands::is_tiling_wm,
             // Steam API Key Management
-            commands::has_steam_api_key,
-            commands::get_steam_api_key_masked,
             commands::set_steam_api_key,
             commands::clear_steam_api_key,
             // Dev Logs

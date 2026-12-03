@@ -37,9 +37,15 @@ pub enum SignInEvent {
     ApproveInApp,
     /// A Steam Guard code is needed: from the authenticator app, or from the
     /// e-mail sent to `email`.
-    CodeRequired { email: Option<String>, previous_wrong: bool },
+    CodeRequired {
+        email: Option<String>,
+        previous_wrong: bool,
+    },
     /// Signed in; the session is saved.
-    SignedIn { account: String, owns_wallpaper_engine: bool },
+    SignedIn {
+        account: String,
+        owns_wallpaper_engine: bool,
+    },
     /// Sign-in ended without a session.
     Failed(String),
 }
@@ -49,7 +55,11 @@ pub enum SignInEvent {
 pub enum SignInMethod {
     Qr,
     /// `use_code` asks for a Steam Guard code instead of approval in the app.
-    Password { account: String, password: String, use_code: bool },
+    Password {
+        account: String,
+        password: String,
+        use_code: bool,
+    },
 }
 
 /// Turns DepotDownloader's console output into [`SignInEvent`]s.
@@ -64,7 +74,8 @@ pub struct OutputParser {
     asked_password: bool,
 }
 
-const CODE_PROMPT: &str = "STEAM GUARD! Please enter your 2-factor auth code from your authenticator app: ";
+const CODE_PROMPT: &str =
+    "STEAM GUARD! Please enter your 2-factor auth code from your authenticator app: ";
 const EMAIL_PROMPT: &str = "STEAM GUARD! Please enter the auth code sent to the email at ";
 
 impl OutputParser {
@@ -87,12 +98,15 @@ impl OutputParser {
                 let rest = &self.pending[i + EMAIL_PROMPT.len()..];
                 if let Some(end) = rest.find(": ") {
                     let email = rest[..end].to_string();
-                    self.pending.replace_range(i..i + EMAIL_PROMPT.len() + end + 2, "\n");
+                    self.pending
+                        .replace_range(i..i + EMAIL_PROMPT.len() + end + 2, "\n");
                     events.push(self.code_required(Some(email)));
                     continue;
                 }
             }
-            let Some(nl) = self.pending.find('\n') else { break };
+            let Some(nl) = self.pending.find('\n') else {
+                break;
+            };
             let line: String = self.pending.drain(..=nl).collect();
             self.line(line.trim_end_matches(['\n', '\r']), &mut events);
         }
@@ -101,7 +115,10 @@ impl OutputParser {
 
     fn code_required(&mut self, email: Option<String>) -> SignInEvent {
         let previous_wrong = std::mem::take(&mut self.previous_wrong);
-        SignInEvent::CodeRequired { email, previous_wrong }
+        SignInEvent::CodeRequired {
+            email,
+            previous_wrong,
+        }
     }
 
     fn line(&mut self, line: &str, events: &mut Vec<SignInEvent>) {
@@ -126,7 +143,9 @@ impl OutputParser {
             events.push(SignInEvent::ApproveInApp);
         } else if line.contains("previous 2-factor auth code you have provided is incorrect") {
             self.previous_wrong = true;
-        } else if let Some(rest) = line.strip_prefix("Success! Next time you can login with -username ") {
+        } else if let Some(rest) =
+            line.strip_prefix("Success! Next time you can login with -username ")
+        {
             self.account = rest.split_whitespace().next().map(str::to_string);
         } else if line.contains("is not available from this account") {
             self.owns = Some(false);
@@ -134,13 +153,23 @@ impl OutputParser {
             || line.starts_with(&format!("Processing depot {OWNERSHIP_DEPOT}"))
         {
             self.owns.get_or_insert(true);
-        } else if line.starts_with("Enter account password") || line.contains("Access token was rejected") {
+        } else if line.starts_with("Enter account password")
+            || line.contains("Access token was rejected")
+        {
             // No saved session, or Steam revoked it (DepotDownloader then
             // deletes the token itself).
             self.asked_password = true;
-        } else if ["Failed", "Unable", "Error", "error", "InvalidPassword", "RateLimit", "AccessDenied"]
-            .iter()
-            .any(|w| line.contains(w))
+        } else if [
+            "Failed",
+            "Unable",
+            "Error",
+            "error",
+            "InvalidPassword",
+            "RateLimit",
+            "AccessDenied",
+        ]
+        .iter()
+        .any(|w| line.contains(w))
         {
             self.last_error = Some(line.trim().to_string());
         }
@@ -152,8 +181,14 @@ impl OutputParser {
         let account = self.account.clone().or_else(|| account.map(str::to_string));
         match (account, self.owns) {
             // Not owning Wallpaper Engine fails the run, but the sign-in held.
-            (Some(account), Some(false)) => SignInEvent::SignedIn { account, owns_wallpaper_engine: false },
-            (Some(account), _) if exited_ok => SignInEvent::SignedIn { account, owns_wallpaper_engine: true },
+            (Some(account), Some(false)) => SignInEvent::SignedIn {
+                account,
+                owns_wallpaper_engine: false,
+            },
+            (Some(account), _) if exited_ok => SignInEvent::SignedIn {
+                account,
+                owns_wallpaper_engine: true,
+            },
             _ => SignInEvent::Failed(
                 self.last_error
                     .clone()
@@ -174,12 +209,26 @@ impl OutputParser {
 fn qr_matrix(rows: &[String]) -> Option<Vec<Vec<bool>>> {
     let grid: Vec<Vec<bool>> = rows
         .iter()
-        .map(|r| r.chars().collect::<Vec<_>>().chunks(2).map(|p| p[0] == '█').collect())
+        .map(|r| {
+            r.chars()
+                .collect::<Vec<_>>()
+                .chunks(2)
+                .map(|p| p[0] == '█')
+                .collect()
+        })
         .collect();
-    let dark_rows: Vec<usize> = (0..grid.len()).filter(|&y| grid[y].iter().any(|&d| d)).collect();
+    let dark_rows: Vec<usize> = (0..grid.len())
+        .filter(|&y| grid[y].iter().any(|&d| d))
+        .collect();
     let (top, bottom) = (*dark_rows.first()?, *dark_rows.last()?);
-    let left = grid.iter().filter_map(|r| r.iter().position(|&d| d)).min()?;
-    let right = grid.iter().filter_map(|r| r.iter().rposition(|&d| d)).max()?;
+    let left = grid
+        .iter()
+        .filter_map(|r| r.iter().position(|&d| d))
+        .min()?;
+    let right = grid
+        .iter()
+        .filter_map(|r| r.iter().rposition(|&d| d))
+        .max()?;
     let size = bottom - top + 1;
     if size < 21 || right - left + 1 != size {
         return None;
@@ -187,7 +236,11 @@ fn qr_matrix(rows: &[String]) -> Option<Vec<Vec<bool>>> {
     Some(
         grid[top..=bottom]
             .iter()
-            .map(|r| (left..=right).map(|x| r.get(x).copied().unwrap_or(false)).collect())
+            .map(|r| {
+                (left..=right)
+                    .map(|x| r.get(x).copied().unwrap_or(false))
+                    .collect()
+            })
             .collect(),
     )
 }
@@ -204,7 +257,9 @@ impl SignIn {
     pub async fn send_code(&self, code: &str) -> Result<()> {
         let mut stdin = self.stdin.lock().await;
         let stdin = stdin.as_mut().context("sign-in has ended")?;
-        stdin.write_all(format!("{}\n", code.trim()).as_bytes()).await?;
+        stdin
+            .write_all(format!("{}\n", code.trim()).as_bytes())
+            .await?;
         stdin.flush().await?;
         Ok(())
     }
@@ -229,7 +284,10 @@ pub struct DepotDownloader {
 
 impl DepotDownloader {
     pub fn new(program: impl Into<PathBuf>, state_dir: impl Into<PathBuf>) -> Self {
-        Self { program: program.into(), state_dir: state_dir.into() }
+        Self {
+            program: program.into(),
+            state_dir: state_dir.into(),
+        }
     }
 
     /// The program: `$MURAL_DEPOTDOWNLOADER`, `/app/bin/DepotDownloader` (the
@@ -284,6 +342,19 @@ impl DepotDownloader {
         out
     }
 
+    /// SteamIDs of the accounts with a saved session.
+    pub fn saved_steam_ids(&self) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        for path in find_files(&self.session_dir(), "account.config") {
+            if let Ok(bytes) = std::fs::read(&path) {
+                out.extend(steam_ids_in_config(&bytes));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Forget every saved session (sign out).
     pub fn sign_out(&self) -> Result<()> {
         let dir = self.session_dir().join("IsolatedStorage");
@@ -312,7 +383,11 @@ impl DepotDownloader {
                 args.push("-qr".into());
                 (None, None)
             }
-            SignInMethod::Password { account, password, use_code } => {
+            SignInMethod::Password {
+                account,
+                password,
+                use_code,
+            } => {
                 args.extend(["-username".into(), account.clone()]);
                 if *use_code {
                     args.push("-no-mobile".into());
@@ -320,7 +395,10 @@ impl DepotDownloader {
                 (Some(account.clone()), Some(password.clone()))
             }
         };
-        let mut child = self.command(&args)?.spawn().context("could not start DepotDownloader")?;
+        let mut child = self
+            .command(&args)?
+            .spawn()
+            .context("could not start DepotDownloader")?;
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take().context("no stdout")?;
         let stderr = child.stderr.take().context("no stderr")?;
@@ -334,12 +412,20 @@ impl DepotDownloader {
         let (tx, events) = mpsc::channel(32);
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
         let (chunk_tx, mut chunk_rx) = mpsc::channel::<String>(64);
-        for mut pipe in [Box::new(stdout) as Box<dyn tokio::io::AsyncRead + Unpin + Send>, Box::new(stderr)] {
+        for mut pipe in [
+            Box::new(stdout) as Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+            Box::new(stderr),
+        ] {
             let chunk_tx = chunk_tx.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = pipe.read(&mut buf).await {
-                    if n == 0 || chunk_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).await.is_err() {
+                    if n == 0
+                        || chunk_tx
+                            .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                            .await
+                            .is_err()
+                    {
                         break;
                     }
                 }
@@ -367,12 +453,28 @@ impl DepotDownloader {
             stdin_task.lock().await.take();
             let _ = tx.send(parser.finish(ok, account.as_deref())).await;
         });
-        Ok(SignIn { events, stdin, cancel: Some(cancel_tx) })
+        Ok(SignIn {
+            events,
+            stdin,
+            cancel: Some(cancel_tx),
+        })
     }
 
-    async fn run_download(&self, account: &str, mut args: Vec<String>, progress: Option<Progress>) -> Result<()> {
-        args.extend(["-username".into(), account.into(), "-remember-password".into()]);
-        let mut child = self.command(&args)?.spawn().context("could not start DepotDownloader")?;
+    async fn run_download(
+        &self,
+        account: &str,
+        mut args: Vec<String>,
+        progress: Option<Progress>,
+    ) -> Result<()> {
+        args.extend([
+            "-username".into(),
+            account.into(),
+            "-remember-password".into(),
+        ]);
+        let mut child = self
+            .command(&args)?
+            .spawn()
+            .context("could not start DepotDownloader")?;
         drop(child.stdin.take()); // no prompts: a missing session fails instead
         let mut out = child.stdout.take().context("no stdout")?;
         let mut err = child.stderr.take().context("no stderr")?;
@@ -414,7 +516,12 @@ impl DepotDownloader {
             bail!("Steam session expired; sign in again");
         }
         if !status.success() {
-            let last = text.lines().chain(err.lines()).rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+            let last = text
+                .lines()
+                .chain(err.lines())
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
             bail!("DepotDownloader failed: {}", last.trim());
         }
         Ok(())
@@ -461,7 +568,10 @@ impl DepotDownloader {
         ];
         if !file_regexes.is_empty() {
             let list = self.state_dir.join(format!("filelist-{app_id}.txt"));
-            let body: String = file_regexes.iter().map(|r| format!("regex:{r}\n")).collect();
+            let body: String = file_regexes
+                .iter()
+                .map(|r| format!("regex:{r}\n"))
+                .collect();
             std::fs::write(&list, body)?;
             args.extend(["-filelist".into(), list.display().to_string()]);
         }
@@ -471,15 +581,18 @@ impl DepotDownloader {
 
 /// The last "NN.NN%" in a chunk of download output.
 fn last_percent(chunk: &str) -> Option<f32> {
-    chunk
-        .lines()
-        .rev()
-        .find_map(|l| l.trim_start().split_once('%').and_then(|(n, _)| n.trim().parse().ok()))
+    chunk.lines().rev().find_map(|l| {
+        l.trim_start()
+            .split_once('%')
+            .and_then(|(n, _)| n.trim().parse().ok())
+    })
 }
 
 fn find_files(dir: &Path, name: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
     for e in entries.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -494,13 +607,64 @@ fn find_files(dir: &Path, name: &str) -> Vec<PathBuf> {
 /// Account names with a login token in DepotDownloader's `account.config`
 /// (raw deflate around protobuf; tokens are `map<string, string>` entries).
 pub fn accounts_in_config(bytes: &[u8]) -> Vec<String> {
+    tokens_in_config(bytes)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// (account name, SteamID) for each saved login token. The SteamID is the
+/// token's `sub` claim, read locally; the token itself never leaves here.
+pub fn steam_ids_in_config(bytes: &[u8]) -> Vec<(String, u64)> {
+    tokens_in_config(bytes)
+        .into_iter()
+        .filter_map(|(name, token)| Some((name, token_subject(&token)?)))
+        .collect()
+}
+
+fn tokens_in_config(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut data = Vec::new();
-    if flate2::read::DeflateDecoder::new(bytes).read_to_end(&mut data).is_err() {
+    if flate2::read::DeflateDecoder::new(bytes)
+        .read_to_end(&mut data)
+        .is_err()
+    {
         return Vec::new();
     }
     let mut out = Vec::new();
     map_entries(&data, &mut out);
     out
+}
+
+/// The `sub` claim of a JWT (Steam's SteamID64), without checking it.
+fn token_subject(token: &[u8]) -> Option<u64> {
+    let payload = token.split(|&b| b == b'.').nth(1)?;
+    let json: serde_json::Value = serde_json::from_slice(&base64url(payload)?).ok()?;
+    json.get("sub")?.as_str()?.parse().ok()
+}
+
+fn base64url(s: &[u8]) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for &c in s.iter().filter(|&&c| c != b'=') {
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
@@ -541,7 +705,7 @@ fn fields(b: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     (i == b.len()).then_some(out)
 }
 
-fn map_entries(b: &[u8], out: &mut Vec<String>) {
+fn map_entries(b: &[u8], out: &mut Vec<(String, Vec<u8>)>) {
     let Some(fs) = fields(b) else { return };
     for (_, body) in fs {
         if let Some(inner) = fields(body) {
@@ -550,7 +714,7 @@ fn map_entries(b: &[u8], out: &mut Vec<String>) {
             if let (Some(k), Some(v)) = (key, value) {
                 if v.starts_with(b"eyA") || v.starts_with(b"eyJ") {
                     if let Ok(name) = std::str::from_utf8(k) {
-                        out.push(name.to_string());
+                        out.push((name.to_string(), v.to_vec()));
                         continue;
                     }
                 }
@@ -568,7 +732,17 @@ mod tests {
     /// columns of quiet zone, two characters per module.
     fn printed_qr(size: usize) -> (String, Vec<Vec<bool>>) {
         let m: Vec<Vec<bool>> = (0..size)
-            .map(|y| (0..size).map(|x| x == 0 || y == 0 || x == size - 1 || y == size - 1 || (x * 7 + y * 3) % 5 == 0).collect())
+            .map(|y| {
+                (0..size)
+                    .map(|x| {
+                        x == 0
+                            || y == 0
+                            || x == size - 1
+                            || y == size - 1
+                            || (x * 7 + y * 3) % 5 == 0
+                    })
+                    .collect()
+            })
             .collect();
         let w = (size + 8) * 2;
         let mut s = String::new();
@@ -601,31 +775,48 @@ mod tests {
         ev.extend(p.feed(a1));
         assert!(ev.is_empty());
         ev.extend(p.feed(a2));
-        ev.extend(p.feed("The QR code has changed:\nUse the Steam Mobile App to sign in with this QR code:\n"));
+        ev.extend(p.feed(
+            "The QR code has changed:\nUse the Steam Mobile App to sign in with this QR code:\n",
+        ));
         ev.extend(p.feed(&b));
         assert_eq!(ev, vec![SignInEvent::Qr(ma), SignInEvent::Qr(mb)]);
         p.feed("Success! Next time you can login with -username dills__ -remember-password instead of -qr.\n Done!\n");
         p.feed("Got depot key for 431966 result: OK\n");
-        assert_eq!(p.finish(true, None), SignInEvent::SignedIn { account: "dills__".into(), owns_wallpaper_engine: true });
+        assert_eq!(
+            p.finish(true, None),
+            SignInEvent::SignedIn {
+                account: "dills__".into(),
+                owns_wallpaper_engine: true
+            }
+        );
     }
 
     #[test]
     fn steam_guard_prompts_arrive_without_a_newline() {
         let mut p = OutputParser::new();
         assert_eq!(p.feed("Enter account password for \"x\": \n"), vec![]);
-        assert_eq!(p.feed("STEAM GUARD! Use the Steam Mobile App to confirm your sign in...\n"), vec![SignInEvent::ApproveInApp]);
+        assert_eq!(
+            p.feed("STEAM GUARD! Use the Steam Mobile App to confirm your sign in...\n"),
+            vec![SignInEvent::ApproveInApp]
+        );
         assert_eq!(
             p.feed("STEAM GUARD! Please enter your 2-factor auth code from your "),
             vec![]
         );
         assert_eq!(
             p.feed("authenticator app: "),
-            vec![SignInEvent::CodeRequired { email: None, previous_wrong: false }]
+            vec![SignInEvent::CodeRequired {
+                email: None,
+                previous_wrong: false
+            }]
         );
         p.feed("The previous 2-factor auth code you have provided is incorrect.\n");
         assert_eq!(
             p.feed("STEAM GUARD! Please enter the auth code sent to the email at p***@x.com: "),
-            vec![SignInEvent::CodeRequired { email: Some("p***@x.com".into()), previous_wrong: true }]
+            vec![SignInEvent::CodeRequired {
+                email: Some("p***@x.com".into()),
+                previous_wrong: true
+            }]
         );
     }
 
@@ -640,10 +831,19 @@ mod tests {
     fn a_sign_in_without_wallpaper_engine_still_holds() {
         let mut p = OutputParser::new();
         p.feed("App 431960 (Wallpaper Engine) is not available from this account.\n");
-        assert_eq!(p.finish(false, Some("alt")), SignInEvent::SignedIn { account: "alt".into(), owns_wallpaper_engine: false });
+        assert_eq!(
+            p.finish(false, Some("alt")),
+            SignInEvent::SignedIn {
+                account: "alt".into(),
+                owns_wallpaper_engine: false
+            }
+        );
         let mut p = OutputParser::new();
         p.feed("Failed to authenticate with Steam: InvalidPassword\n");
-        assert_eq!(p.finish(false, Some("alt")), SignInEvent::Failed("Failed to authenticate with Steam: InvalidPassword".into()));
+        assert_eq!(
+            p.finish(false, Some("alt")),
+            SignInEvent::Failed("Failed to authenticate with Steam: InvalidPassword".into())
+        );
     }
 
     #[test]
@@ -656,15 +856,45 @@ mod tests {
         }
         let entry = [ld(1, b"dills__"), ld(2, b"eyAidHlwIjoi.x.y")].concat();
         let msg = [ld(1, b"sentry"), ld(3, &entry)].concat();
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(&msg).unwrap();
-        assert_eq!(accounts_in_config(&enc.finish().unwrap()), vec!["dills__".to_string()]);
+        assert_eq!(
+            accounts_in_config(&enc.finish().unwrap()),
+            vec!["dills__".to_string()]
+        );
         assert!(accounts_in_config(b"not deflate").is_empty());
     }
 
     #[test]
+    fn the_steam_id_is_the_tokens_subject() {
+        use std::io::Write;
+        fn ld(field: u64, body: &[u8]) -> Vec<u8> {
+            let mut v = vec![(field << 3 | 2) as u8, body.len() as u8];
+            v.extend_from_slice(body);
+            v
+        }
+        // {"typ":"JWT"} . {"iss":"steam","sub":"76561197960287930"} . sig
+        let token =
+            b"eyJ0eXAiOiJKV1QifQ.eyJpc3MiOiJzdGVhbSIsInN1YiI6Ijc2NTYxMTk3OTYwMjg3OTMwIn0.c2ln";
+        assert_eq!(token_subject(token), Some(76561197960287930));
+        let entry = [ld(1, b"gaben"), ld(2, token)].concat();
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&ld(3, &entry)).unwrap();
+        assert_eq!(
+            steam_ids_in_config(&enc.finish().unwrap()),
+            vec![("gaben".to_string(), 76561197960287930)]
+        );
+        assert_eq!(token_subject(b"eyJ0eXAiOiJKV1QifQ.!!!.x"), None);
+    }
+
+    #[test]
     fn download_progress_is_the_last_percentage() {
-        assert_eq!(last_percent(" 12.50% project.json\n 40.00% scene.pkg\n"), Some(40.0));
+        assert_eq!(
+            last_percent(" 12.50% project.json\n 40.00% scene.pkg\n"),
+            Some(40.0)
+        );
         assert_eq!(last_percent("Downloading depot 431960\n"), None);
     }
 }

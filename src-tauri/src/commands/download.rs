@@ -91,7 +91,7 @@ pub async fn download_wallpaper(
 ) -> Result<String, String> {
     log::info!("download_wallpaper called: workshop_id={}", workshop_id);
 
-    if state.steam_session.account().await.is_none() {
+    if state.steam.session.account().await.is_none() {
         return Err("Sign in to Steam in Settings to download wallpapers".to_string());
     }
 
@@ -116,7 +116,8 @@ pub async fn download_wallpaper(
         .await;
 
     let result = state
-        .steam_session
+        .steam
+        .session
         .download_workshop_item(&workshop_id, Some(progress_reporter(&state, &workshop_id)))
         .await;
 
@@ -134,7 +135,8 @@ pub async fn download_wallpaper(
 
                     // Check if dependency is already downloaded
                     let dep_downloaded = state
-                        .steam_session
+                        .steam
+                        .session
                         .is_item_downloaded(dep_id)
                         .await
                         .unwrap_or(false);
@@ -149,7 +151,7 @@ pub async fn download_wallpaper(
                             )
                             .await;
 
-                        match state.steam_session.download_workshop_item(dep_id, None).await {
+                        match state.steam.session.download_workshop_item(dep_id, None).await {
                             Ok(dep_path) => {
                                 log::info!("Dependency downloaded: {:?}", dep_path);
                             }
@@ -237,7 +239,8 @@ pub async fn is_wallpaper_downloaded(
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
     state
-        .steam_session
+        .steam
+        .session
         .is_item_downloaded(&workshop_id)
         .await
         .map_cmd_err("Failed to check download status")
@@ -246,7 +249,8 @@ pub async fn is_wallpaper_downloaded(
 #[tauri::command]
 pub async fn list_downloaded_wallpapers(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state
-        .steam_session
+        .steam
+        .session
         .list_downloaded_items()
         .await
         .map_cmd_err("Failed to list downloaded items")
@@ -260,7 +264,8 @@ pub async fn get_wallpaper_path(
     log::info!("get_wallpaper_path called for workshop_id: {}", workshop_id);
 
     let path = state
-        .steam_session
+        .steam
+        .session
         .get_item_path(&workshop_id)
         .await
         .map_cmd_err("Failed to get wallpaper path")?;
