@@ -124,6 +124,12 @@ def session_env() -> dict:
         if socks:
             env["SWAYSOCK"] = str(socks[0])
             env.setdefault("XDG_CURRENT_DESKTOP", "sway")
+    # Captures and wallpapers belong on a private sway display. Without one this
+    # environment is the operator's own session, so refuse rather than draw a
+    # wallpaper on their desktop and screenshot it.
+    if "SWAYSOCK" not in env or not Path(env["SWAYSOCK"]).exists():
+        raise SystemExit("we_corpus: no private sway display (run inside run-in-display.sh or set "
+                         "XDG_RUNTIME_DIR to the display's runtime dir); refusing to use this session")
     return env
 
 
@@ -232,14 +238,32 @@ class Wallpiperd:
         self.mute_hung = False
         # Wallpaper Engine saves the current wallpaper to its config on every
         # set, so one that crashes it is reloaded, and crashes it again, on
-        # each restart (run 10: 40 starts, 40 crashes). Restore the config
-        # this run began with before every start.
-        self.we_config = WE_CONFIG
-        self.we_config_start = WE_CONFIG.read_bytes() if WE_CONFIG.exists() else None
+        # each restart (run 10: 40 starts, 40 crashes). Even a saved wallpaper
+        # that renders can wedge it: with 2688873830 (Backstreet Lofi) saved,
+        # 2.8.49 animates it but never answers another `-control` command.
+        # So every start boots with no saved wallpaper, and stop() puts the
+        # config this run began with back.
+        root = env.get("WALLPIPER_STEAM_ROOT")
+        self.we_config = (Path(root) / "steamapps/common/wallpaper_engine/config.json"
+                          if root else WE_CONFIG)
+        self.we_config_start = (self.we_config.read_bytes()
+                                if self.we_config.exists() else None)
+
+    def boot_config(self) -> bytes | None:
+        if self.we_config_start is None:
+            return None
+        config = json.loads(self.we_config_start, strict=False)
+        for user in config.values():
+            wallpapers = (user.get("general", {}).get("wallpaperconfig", {})
+                          if isinstance(user, dict) else {})
+            if "selectedwallpapers" in wallpapers:
+                wallpapers["selectedwallpapers"] = {}
+        return json.dumps(config, indent=2).encode()
 
     def start(self) -> float:
-        if self.we_config_start is not None and self.we_config.read_bytes() != self.we_config_start:
-            self.we_config.write_bytes(self.we_config_start)
+        boot = self.boot_config()
+        if boot is not None:
+            self.we_config.write_bytes(boot)
         self.starts += 1
         log = self.out / f"wallpiperd-{self.starts}.log"
         self.log = open(log, "w")
@@ -276,6 +300,8 @@ class Wallpiperd:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             self.log.close()
         time.sleep(3)
+        if self.we_config_start is not None:
+            self.we_config.write_bytes(self.we_config_start)
 
     def ctl(self, *args: str, timeout: float = 90) -> subprocess.CompletedProcess:
         return subprocess.run(["wallpiperctl", *args], env=self.env, capture_output=True,
