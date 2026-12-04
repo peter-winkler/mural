@@ -452,6 +452,20 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                             if !p.input_scales.is_empty() {
                                 pass["input_scales"] = serde_json::json!(p.input_scales);
                             }
+                            // Named WE effect fbos read out of order (bokeh's
+                            // circle-of-confusion buffer feeds four passes).
+                            if let Some(t) = &p.target {
+                                pass["target"] = serde_json::json!(t);
+                                if let Some(s) = p.target_scale {
+                                    pass["targetScale"] = serde_json::json!(s);
+                                }
+                            }
+                            if let Some(t) = &p.source_target {
+                                pass["sourceTarget"] = serde_json::json!(t);
+                                if let Some(s) = p.source_target_scale {
+                                    pass["sourceTargetScale"] = serde_json::json!(s);
+                                }
+                            }
                             pass
                         })
                         .collect();
@@ -1170,6 +1184,10 @@ mod tests {
             property_scripts: HashMap::new(),
             property_animations: HashMap::new(),
             input_scales: scale.map(|s| HashMap::from([(0u8, s)])).unwrap_or_default(),
+            target: None,
+            target_scale: None,
+            source_target: None,
+            source_target_scale: None,
         };
         layer.passes = vec![pass(Some(2.0)), pass(None)];
         manifest.layers.push(layer);

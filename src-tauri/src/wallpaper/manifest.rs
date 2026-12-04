@@ -337,6 +337,22 @@ pub struct ShaderPass {
     /// by this, which makes a blur's texel steps as wide as WE's.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub input_scales: HashMap<u8, f64>,
+    /// Name of the WE effect fbo this pass writes (effect.json `target`),
+    /// when a later pass other than the next one reads it by name. Such an
+    /// input is `"__fbo:<name>"` in `inputs`. Absent for a linear chain,
+    /// where each pass simply feeds the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The target fbo's downscale divisor (effect.json fbos `scale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scale: Option<f64>,
+    /// On the first entry of `passes` only: the fbo name under which the
+    /// layer's own output (effect pass 0) is read later, with its scale. The
+    /// layer shader is not a `ShaderPass`, so its target lives here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_target_scale: Option<f64>,
 }
 
 /// A group of related layers that map to a single WE scene object.

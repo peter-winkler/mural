@@ -356,7 +356,10 @@ def set_and_wait(wp: Wallpiperd, wid: str, out: Path, settle: float) -> dict:
     have_before = wp.grab(before)
     t0 = time.monotonic()
     try:
-        s = wp.ctl("set", wid)
+        # The item's directory rather than its id: wallpiperctl resolves a
+        # bare id against Steam's own workshop folder, and a corpus may live
+        # elsewhere (`--workshop`).
+        s = wp.ctl("set", str(WORKSHOP / wid))
     except subprocess.TimeoutExpired:
         # Wallpaper Engine died or wedged; report it as not switched so the
         # caller restarts the daemon instead of abandoning the whole run.
@@ -597,6 +600,8 @@ def cmd_run(a) -> None:
         conv = json.loads((out / "convert.json").read_text())
         runtime = a.mural_runtime or shutil.which("mural-runtime", path=env.get("PATH")) or "mural-runtime"
         for d in corpus:
+            if a.resume and (results.get(d["id"]) or {}).get("mural", {}).get("png"):
+                continue
             r = run_mural(d, conv.get(d["id"], {}), out, env, runtime, a.timeout, a.burst)
             results.setdefault(d["id"], {})["mural"] = r
             print(f"  mural {d['id']} {d['type']}: png={'ok' if r['png'] else 'none'} "
@@ -865,6 +870,8 @@ def main() -> None:
     r.add_argument("--limit", type=int)
     r.add_argument("--skip-lwe", action="store_true")
     r.add_argument("--skip-mural", action="store_true")
+    r.add_argument("--resume", action="store_true",
+                   help="skip items whose Mural capture is already in results.json")
     r.add_argument("--mural-runtime", help="mural-runtime binary (default: PATH)")
     r.add_argument("--only-type", help="only items of this project type")
     r.add_argument("--lwe-preload", help="LD_PRELOAD for lwe on web wallpapers, "

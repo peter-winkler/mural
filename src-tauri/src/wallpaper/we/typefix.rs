@@ -428,6 +428,11 @@ impl TypeFixer {
             // float → int
             // bool → float (HLSL implicit: `f *= someBool`)
             (Ty::Float(n), Ty::Bool(m)) if n == m => call(float_ctor(n), vec![taken]),
+            (Ty::Float(n), Ty::Bool(1)) if n > 1 => {
+                call(float_ctor(n), vec![call("float", vec![taken])])
+            }
+            // bool → int (`barLeft *= isLeftChannel`, 3444535389)
+            (Ty::Int(1), Ty::Bool(1)) => call("int", vec![taken]),
             (Ty::Int(1), Ty::Float(1)) => call("int", vec![taken]),
             (Ty::UInt(1), Ty::Float(1)) => call("uint", vec![taken]),
             (Ty::Int(1), Ty::UInt(1)) => call("int", vec![taken]),
@@ -513,6 +518,18 @@ impl TypeFixer {
                 } else if arith && tb.is_float() && ta.is_intlike() {
                     self.coerce(a, Ty::Float(ta.dim()), ta);
                 } else if matches!(op, Add | Sub | Mult | Div)
+                    && ta.is_float()
+                    && matches!(tb, Ty::Bool(_))
+                {
+                    // HLSL arithmetic on a comparison: `(depth < limit) * 6.0`
+                    // (2798319181's bokeh blur).
+                    self.coerce(b, Ty::Float(tb.dim()), tb);
+                } else if matches!(op, Add | Sub | Mult | Div)
+                    && tb.is_float()
+                    && matches!(ta, Ty::Bool(_))
+                {
+                    self.coerce(a, Ty::Float(ta.dim()), ta);
+                } else if matches!(op, Add | Sub | Mult | Div)
                     && matches!((ta, tb), (Ty::Float(n), Ty::Float(m)) if n > 1 && m > 1 && n != m)
                 {
                     // HLSL truncates the longer vector (3000562427's pixelate:
@@ -552,7 +569,10 @@ impl TypeFixer {
                     | AssignmentOp::Div => {
                         if tl.is_float() && (tr.is_intlike() || matches!(tr, Ty::Bool(_))) {
                             self.coerce(r, Ty::Float(tr.dim()), tr);
-                        } else if tl.is_float() && tr.is_float() && tr.dim() > tl.dim() {
+                        } else if (tl.is_intlike() && matches!(tr, Ty::Bool(1)))
+                            || (tl.is_float() && tr.is_float() && tr.dim() > tl.dim())
+                        {
+                            // `i *= b` → `i *= int(b)`; `f += v.xy` → `f += v.x`
                             self.coerce(r, tl, tr);
                         } else if tl.is_intlike() && tr.is_float() && tl.dim() == 1 {
                             // `i += f` → `i += int(f)`

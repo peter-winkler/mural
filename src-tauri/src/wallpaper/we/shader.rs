@@ -1545,20 +1545,25 @@ fn inline_vertex_varyings(
         .captures_iter(&vsrc)
         .map(|c| (c[1].to_string(), c[2].to_string(), c.get(3).is_some()))
         .collect();
-    let inlined: Vec<(String, String)> = all_varyings
+    let used_in_frag = |name: &str| {
+        Regex::new(&format!(r"\b{name}\b"))
+            .unwrap()
+            .is_match(&frag_code)
+    };
+    if !all_varyings
         .iter()
-        .filter(|(_, name, is_array)| {
-            !is_array
-                && name != "v_TexCoord"
-                && Regex::new(&format!(r"\b{name}\b"))
-                    .unwrap()
-                    .is_match(&frag_code)
-        })
-        .map(|(ty, name, _)| (ty.clone(), name.clone()))
-        .collect();
-    if inlined.is_empty() {
+        .any(|(_, name, is_array)| !is_array && name != "v_TexCoord" && used_in_frag(name))
+    {
         return None;
     }
+    // Every non-array varying the vertex shader declares gets a local, not
+    // only those the fragment reads: the inlined vertex main still assigns
+    // the others (2798319181's `qualityNormalizer` under PRECISE).
+    let inlined: Vec<(String, String)> = all_varyings
+        .iter()
+        .filter(|(_, name, is_array)| !is_array && name != "v_TexCoord")
+        .map(|(ty, name, _)| (ty.clone(), name.clone()))
+        .collect();
 
     // Split the vertex source into main()'s body and everything else.
     let main_pos = Regex::new(r"\bvoid\s+main\s*\(")

@@ -504,6 +504,20 @@
 
   var shaderProgs = {}; // { layerId: { prog, aPos, uTransform, locs... } }
 
+  // A shader that fails to compile used to leave its layer unwritten, which
+  // blanks the image it consumed (a fullscreen effect: the whole wallpaper).
+  // Stand in with its channel-0 input instead, so the effect is a no-op and
+  // the rest of the scene survives; the error is still logged above.
+  var FRAG_PASSTHROUGH = "out vec4 fragColor;\nvoid main(){ fragColor = texture(iChannel0, vUv); }";
+  function linkOrPassthrough(vertSrc, fragLines, what) {
+    var p = linkWith(vertSrc, fragLines.join("\n"));
+    if (p) return p;
+    var _em = "[mural/scene] " + what + " failed to compile; passing its input through";
+    console.error(_em); _showErr(_em);
+    fragLines[fragLines.length - 1] = FRAG_PASSTHROUGH;
+    return linkWith(vertSrc, fragLines.join("\n"));
+  }
+
   function buildShaderProg(layer) {
     var src = SHADER_SOURCES[layer.id];
     if (!src) return null;
@@ -543,12 +557,12 @@
       "uniform float g_Daytime;",
       propDeclsForLayer(layer.id),
       src
-    ].join("\n");
+    ];
 
     // Use a custom vertex shader for this layer if one is available.
     var customVert = VERTEX_SOURCES[layer.id] || null;
     var vertSrc = customVert || VERT_XFORM;
-    var p = linkWith(vertSrc, frag);
+    var p = linkOrPassthrough(vertSrc, frag, "shader '" + layer.id + "'");
     if (!p) return null;
 
     var info = {
@@ -646,8 +660,8 @@
       // Layer and pass-specific properties ("layerId:passN.prop" in PROP_META).
       propDeclsForLayer(srcKey, propsLayerId),
       src
-    ].join("\n");
-    var p = linkWith(VERT_XFORM, frag);
+    ];
+    var p = linkOrPassthrough(VERT_XFORM, frag, "pass '" + srcKey + "'");
     if (!p) return null;
     var info = {
       prog:       p,
@@ -762,7 +776,27 @@
   // Downscaled scratch pairs for WE effect FBOs with `scale` > 1 (half/quarter
   // compo buffers): { scale: { a: {tex,fbo,w,h}, b: {...} } }, allocated lazily.
   var passScratchScaled = {};
+  // WE effect fbos a later pass reads by name ("__fbo:<name>" inputs; the
+  // writing pass carries `target`), keyed "layerId:name", allocated lazily.
+  var passNamedFbos = {};
   var bloomQuarter, bloomEighth, bloomBlurred;
+
+  function namedFbo(layerId, name, scale) {
+    var key = layerId + ":" + name, e = passNamedFbos[key];
+    if (!e) {
+      var sc = (scale > 1) ? scale : 1;
+      var sw = Math.max(1, Math.round(W / sc)), sh = Math.max(1, Math.round(H / sc));
+      var tx = createFboTex(sw, sh);
+      e = passNamedFbos[key] = { tex: tx, fbo: makeFbo(tx), w: sw, h: sh };
+    }
+    return e;
+  }
+  // The texture behind a "__fbo:<name>" pass input, or null.
+  function namedFboTex(layerId, ref) {
+    if (typeof ref !== "string" || ref.indexOf("__fbo:") !== 0) return null;
+    var e = passNamedFbos[layerId + ":" + ref.slice(6)];
+    return e ? e.tex : null;
+  }
 
   // Scratch pair for a pass that writes a WE FBO of the given scale. Scale 1
   // is the full-size pair; others render at W/scale x H/scale so the next
@@ -814,6 +848,8 @@
         deleteFboPair(passScratchScaled[_sk].a); deleteFboPair(passScratchScaled[_sk].b);
       }
       passScratchScaled = {};
+      for (var _nk in passNamedFbos) deleteFboPair(passNamedFbos[_nk]);
+      passNamedFbos = {};
       deleteFboPair(bloomQuarter); deleteFboPair(bloomEighth); deleteFboPair(bloomBlurred);
       bloomQuarter = bloomEighth = bloomBlurred = null;
     }
@@ -2109,15 +2145,21 @@
 
     // Pass 0 → scratch A (sized to the WE FBO it writes, see passTargetScale)
     var _sc0 = scaledScratch(passTargetScale(passes, 0));
-    gl.bindFramebuffer(gl.FRAMEBUFFER, _sc0.a.fbo);
-    gl.viewport(0, 0, _sc0.a.w || W, _sc0.a.h || H);
+    var _p0 = passes[0];
+    var _dst0 = _p0.sourceTarget ? namedFbo(layer.id, _p0.sourceTarget, _p0.sourceTargetScale) : _sc0.a;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, _dst0.fbo);
+    gl.viewport(0, 0, _dst0.w || W, _dst0.h || H);
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    _applyShaderUniforms(info0, layer, t, mat);
+    // Intermediate passes draw the full buffer as WE's effect fbos do; only
+    // the final pass places the result with the layer's transform. Applying
+    // it to every pass walked an offset backdrop across the frame once per
+    // pass (3479521040's bokeh blur).
+    _applyShaderUniforms(info0, layer, t, IDENTITY_MAT3);
     _bindChannelInputs(info0, layer, null);
     applyLayerProps(info0, layer.id);
     drawQuad();
 
-    var srcFbo = _sc0.a;
+    var srcFbo = _dst0;
     var dstFbo = _sc0.b;
 
     for (var _rpi = 0; _rpi < passes.length; _rpi++) {
@@ -2131,6 +2173,8 @@
         // scale; a different scale from the source means a different pair.
         var _scN = scaledScratch(passTargetScale(passes, _rpi + 1));
         dstFbo = (srcFbo === _scN.a) ? _scN.b : _scN.a;
+        // A buffer read by name later is written where that name lives.
+        if (pass.target) dstFbo = namedFbo(layer.id, pass.target, pass.targetScale);
       }
       var targetFbo = isLast ? perLayerFbos[layer.id] : dstFbo;
 
@@ -2138,7 +2182,7 @@
       gl.viewport(0, 0, targetFbo.w || W, targetFbo.h || H);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
 
-      _applyShaderUniforms(pinfo, layer, t, mat);
+      _applyShaderUniforms(pinfo, layer, t, isLast ? mat : IDENTITY_MAT3);
       _bindDefaultChannels(pinfo);
 
       // Auto-wire previous pass output as iChannel0, unless the pass names
@@ -2146,7 +2190,7 @@
       var _in0 = pass.inputs && (pass.inputs[0] || pass.inputs["0"]);
       if (pinfo.uChannel[0] != null) {
         var _t0 = (_in0 && _in0 !== "__prev_pass" && perLayerFbos[_in0] && _layerRenderStateById[_in0] === 2)
-          ? perLayerFbos[_in0].tex : srcFbo.tex;
+          ? perLayerFbos[_in0].tex : (namedFboTex(layer.id, _in0) || srcFbo.tex);
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, _t0);
         var _isc0 = (pass.input_scales && (pass.input_scales[0] || pass.input_scales["0"])) || 1;
@@ -2168,6 +2212,12 @@
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_psid].tex);
             if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);
+            gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
+          } else if (namedFboTex(layer.id, _psid) && pinfo.uChannel[_pch] != null) {
+            gl.activeTexture(gl.TEXTURE2 + _pch);
+            gl.bindTexture(gl.TEXTURE_2D, namedFboTex(layer.id, _psid));
+            var _iscn = (pass.input_scales && (pass.input_scales[_pch] || pass.input_scales[String(_pch)])) || 1;
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W / _iscn, H / _iscn);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           }
         }

@@ -62,6 +62,8 @@ pub fn extract_effect_pipeline(
     }
 
     let mut passes: Vec<ShaderPass> = Vec::new();
+    // Effect fbos some later pass reads by name (see NAMED_FBO_INPUT).
+    let mut named_fbos: std::collections::HashSet<String> = std::collections::HashSet::new();
     let scene_passes = effect.passes.as_deref().unwrap_or(&[]);
 
     for (pass_idx, effect_pass) in effect_json.passes.iter().enumerate() {
@@ -305,9 +307,30 @@ pub fn extract_effect_pipeline(
         // copy, so its taps are four layer pixels apart; Astroneon 2866924725).
         let input_scales = downscaled_inputs(pass_idx, &effect_pass.bind, &effect_json.fbos);
 
+        // Buffers read out of order: a bind to one of the effect's fbos that
+        // is not the previous pass's output (bokeh_blur 2798319181 reads its
+        // `_coc` buffer in four passes, `_downscaled1` two passes later).
+        // Named in `inputs`; the writing pass gets a `target` below.
+        if pass_idx > 0 {
+            for (slot, name) in out_of_order_fbo_inputs(
+                &effect_pass.bind,
+                &effect_json.fbos,
+                prev_target.as_deref(),
+            ) {
+                if let std::collections::hash_map::Entry::Vacant(e) = inputs.entry(slot) {
+                    e.insert(format!("{NAMED_FBO_INPUT}{name}"));
+                    named_fbos.insert(name);
+                }
+            }
+        }
+
         passes.push(ShaderPass {
             src: glsl_filename,
             input_scales,
+            target: None,
+            target_scale: None,
+            source_target: None,
+            source_target_scale: None,
             blend_mode: blend,
             inputs,
             input_configs,
@@ -317,8 +340,64 @@ pub fn extract_effect_pipeline(
         });
     }
 
+    let targets: Vec<Option<&str>> = effect_json
+        .passes
+        .iter()
+        .map(|p| p.target.as_deref())
+        .collect();
+    assign_named_targets(&mut passes, &targets, &effect_json.fbos, &named_fbos);
+
     passes
 }
+
+/// Binds of a later pass to one of the effect's own fbos other than the
+/// previous pass's output, by slot (0-3): buffers read out of order, which
+/// the harness keeps by name (bokeh_blur 2798319181 reads `_coc` in four
+/// passes and `_downscaled1` two passes after writing it).
+fn out_of_order_fbo_inputs(
+    bind: &[super::types::WeEffectBind],
+    fbos: &[super::types::WeEffectFbo],
+    prev_target: Option<&str>,
+) -> Vec<(u8, String)> {
+    bind.iter()
+        .filter(|b| b.index < 4 && prev_target != Some(b.name.as_str()))
+        .filter(|b| fbos.iter().any(|f| f.name == b.name))
+        .map(|b| (b.index, b.name.clone()))
+        .collect()
+}
+
+/// Marks the pass writing each named fbo with `target` (and the fbo's scale).
+/// Pass 0 becomes the layer's own shader (scene.rs), not a `ShaderPass`, so
+/// its target travels on the first remaining pass as `source_target`.
+fn assign_named_targets(
+    passes: &mut [ShaderPass],
+    targets: &[Option<&str>],
+    fbos: &[super::types::WeEffectFbo],
+    named_fbos: &std::collections::HashSet<String>,
+) {
+    let fbo_scale = |t: &str| {
+        fbos.iter()
+            .find(|f| f.name == t)
+            .and_then(|f| f.scale.filter(|s| *s > 1.0))
+    };
+    for (pass, target) in passes.iter_mut().zip(targets) {
+        if let Some(t) = target.filter(|t| named_fbos.contains(*t)) {
+            pass.target = Some(t.to_string());
+            pass.target_scale = fbo_scale(t);
+        }
+    }
+    if passes.len() > 1 {
+        if let Some(t) = passes[0].target.take() {
+            passes[0].target_scale = None;
+            passes[1].source_target_scale = fbo_scale(&t);
+            passes[1].source_target = Some(t);
+        }
+    }
+}
+
+/// Prefix of a pass input that names one of the effect's own fbos (its
+/// writing pass carries the matching `target`): `"__fbo:_coc"`.
+pub(super) const NAMED_FBO_INPUT: &str = "__fbo:";
 
 /// Slots of a later pass bound to one of the effect's downscaled buffers, with
 /// the buffer's divisor. Pass 0 reads the chain input, never a buffer of its own
@@ -419,6 +498,61 @@ mod tests {
         assert_eq!(resolve_composite_input(7, 13, "obj-13"), marker);
         assert_ne!(marker, "obj-13");
     }
+    fn empty_pass() -> ShaderPass {
+        serde_json::from_str(r#"{"src":"p.glsl"}"#).unwrap()
+    }
+
+    #[test]
+    fn out_of_order_fbo_reads_are_named_and_their_writers_targeted() {
+        use crate::wallpaper::we::types::{WeEffectBind, WeEffectFbo};
+        let b = |n: &str, i: u8| WeEffectBind {
+            name: n.into(),
+            index: i,
+        };
+        let fbos = vec![
+            WeEffectFbo {
+                name: "_downscaled1".into(),
+                scale: Some(4.0),
+            },
+            WeEffectFbo {
+                name: "_coc".into(),
+                scale: None,
+            },
+        ];
+        // bokeh pass 3: its own `_downscaled1` two passes after writing it, `_coc`
+        // from pass 1; the previous pass's `_full2` is the chain and stays out.
+        let mut r = out_of_order_fbo_inputs(
+            &[b("_downscaled1", 0), b("_coc", 1), b("_full2", 2)],
+            &fbos,
+            Some("_full2"),
+        );
+        r.sort();
+        assert_eq!(
+            r,
+            vec![(0, "_downscaled1".to_string()), (1, "_coc".to_string())]
+        );
+        // The chain input and ordinary textures are not fbos.
+        assert!(out_of_order_fbo_inputs(&[b("previous", 0)], &fbos, None).is_empty());
+
+        let mut passes: Vec<ShaderPass> = (0..3).map(|_| empty_pass()).collect();
+        let named: std::collections::HashSet<String> =
+            ["_downscaled1".to_string(), "_coc".to_string()].into();
+        assign_named_targets(
+            &mut passes,
+            &[Some("_downscaled1"), Some("_coc"), Some("_full1")],
+            &fbos,
+            &named,
+        );
+        // Pass 0 is the layer shader: its target rides on pass 1.
+        assert_eq!(passes[0].target, None);
+        assert_eq!(passes[1].source_target.as_deref(), Some("_downscaled1"));
+        assert_eq!(passes[1].source_target_scale, Some(4.0));
+        assert_eq!(passes[1].target.as_deref(), Some("_coc"));
+        assert_eq!(passes[1].target_scale, None);
+        // `_full1` is only read in order: no named buffer.
+        assert_eq!(passes[2].target, None);
+    }
+
     #[test]
     fn blur_passes_read_quarter_size_buffers() {
         // The shape of WE's effects/blur/effect.json.
