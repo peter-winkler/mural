@@ -359,26 +359,66 @@
 }());
 </script>
 <!-- Mural now-playing overlay (auto-shows when manifest media:true and a track is playing) -->
-<div id="mural-np" style="position:fixed;right:2.2vmin;bottom:2.2vmin;display:flex;align-items:center;gap:1.4vmin;max-width:46vmin;padding:1.4vmin 1.8vmin;border-radius:1.4vmin;background:rgba(8,14,20,.42);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 0.6vmin 3vmin rgba(0,0,0,.45);color:#fff;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;opacity:0;transition:opacity .6s ease;pointer-events:none;z-index:9999;">
-  <img id="mural-np-art" style="width:9vmin;height:9vmin;border-radius:1vmin;object-fit:cover;flex:none;background:rgba(255,255,255,.08);box-shadow:0 0.3vmin 1.2vmin rgba(0,0,0,.5);" />
-  <div style="min-width:0;flex:1;">
-    <div id="mural-np-title" style="font-size:2.2vmin;font-weight:650;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(0,0,0,.6);"></div>
-    <div id="mural-np-artist" style="font-size:1.8vmin;opacity:.75;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px rgba(0,0,0,.6);"></div>
-    <div id="mural-np-lyric" style="font-size:1.9vmin;line-height:1.35;margin-top:.5vmin;color:#bfeefc;max-height:5.2vmin;overflow:hidden;text-shadow:0 1px 4px rgba(0,0,0,.7);"></div>
+<style>
+  #mural-np{position:fixed;right:2.2vmin;bottom:2.2vmin;display:flex;align-items:center;gap:1.4vmin;width:42vmin;box-sizing:border-box;padding:1.4vmin 1.8vmin;border-radius:1.4vmin;background:rgba(8,14,20,.42);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 0.6vmin 3vmin rgba(0,0,0,.45);color:#fff;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;opacity:0;transition:opacity .6s ease;pointer-events:none;z-index:9999;}
+  #mural-np-artbox{position:relative;width:9vmin;height:9vmin;flex:none;border-radius:1vmin;overflow:hidden;background:rgba(255,255,255,.08);box-shadow:0 0.3vmin 1.2vmin rgba(0,0,0,.5);}
+  #mural-np-art{width:100%;height:100%;object-fit:cover;display:none;}
+  #mural-np-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.5);}
+  #mural-np-ph svg{width:54%;height:54%;}
+  .mural-np-info{min-width:0;flex:1;overflow:hidden;}
+  .mural-np-line{overflow:hidden;white-space:nowrap;}
+  .mural-np-line .ip{display:inline-block;white-space:nowrap;will-change:transform;}
+  .mural-np-line.scroll .ip{animation:mural-np-marq linear infinite;}
+  @keyframes mural-np-marq{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+  #mural-np-title{font-size:2.2vmin;font-weight:650;line-height:1.2;text-shadow:0 1px 3px rgba(0,0,0,.6);}
+  #mural-np-artist{font-size:1.8vmin;opacity:.75;line-height:1.3;text-shadow:0 1px 3px rgba(0,0,0,.6);}
+</style>
+<div id="mural-np">
+  <div id="mural-np-artbox">
+    <img id="mural-np-art" alt="" />
+    <div id="mural-np-ph"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.6A3.5 3.5 0 1 0 14 17V7.5h4V3h-6z"/></svg></div>
+  </div>
+  <div class="mural-np-info">
+    <div class="mural-np-line" id="mural-np-title"><span class="ip"></span></div>
+    <div class="mural-np-line" id="mural-np-artist"><span class="ip"></span></div>
   </div>
 </div>
 <script>(function(){
-  var box=document.getElementById('mural-np'),art=document.getElementById('mural-np-art'),
-      ti=document.getElementById('mural-np-title'),ar=document.getElementById('mural-np-artist'),
-      ly=document.getElementById('mural-np-lyric');
+  var box=document.getElementById('mural-np'),
+      art=document.getElementById('mural-np-art'),
+      ph=document.getElementById('mural-np-ph'),
+      ti=document.getElementById('mural-np-title'),
+      ar=document.getElementById('mural-np-artist');
+  var GAP='   ';
+  // Fall back to the glyph placeholder if the artwork fails to load.
+  art.onerror=function(){ art.style.display='none'; ph.style.display='flex'; };
+  // Set a line's text; if it overflows the fixed width, marquee it seamlessly.
+  function setLine(line,text){
+    if(line.dataset.t===text) return;
+    line.dataset.t=text;
+    var span=line.firstElementChild;
+    line.classList.remove('scroll');
+    span.style.animationDuration='';
+    span.textContent=text;
+    requestAnimationFrame(function(){
+      if(span.scrollWidth - line.clientWidth > 2){
+        span.textContent=text+GAP+text;          // duplicate for a seamless loop
+        span.style.animationDuration=Math.max(6,(span.scrollWidth/2)/40)+'s';
+        line.classList.add('scroll');
+      }
+    });
+  }
   function tick(){
     var m=window.MuralMedia;
     if(m&&m.playing&&m.title){
       box.style.opacity='1';
-      if(m.artUrl){ if(art.getAttribute('src')!==m.artUrl) art.setAttribute('src',m.artUrl); art.style.display='block'; }
-      else art.style.display='none';
-      ti.textContent=m.title; ar.textContent=m.artist||'';
-      ly.textContent=(m.lyrics&&m.lyrics.current)||'';
+      if(m.artUrl){
+        if(art.getAttribute('src')!==m.artUrl) art.setAttribute('src',m.artUrl);
+        art.style.display='block'; ph.style.display='none';
+      } else {
+        art.removeAttribute('src'); art.style.display='none'; ph.style.display='flex';
+      }
+      setLine(ti,m.title); setLine(ar,m.artist||'');
     } else { box.style.opacity='0'; }
     requestAnimationFrame(tick);
   }
