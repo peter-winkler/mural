@@ -759,7 +759,39 @@
   var perLayerFbos = {}; // { layerId: { tex, fbo } }
   // Scratch FBOs for multi-pass shader effect chaining (pass 0 → A → B → ... → layer FBO)
   var passScratchA, passScratchB;
+  // Downscaled scratch pairs for WE effect FBOs with `scale` > 1 (half/quarter
+  // compo buffers): { scale: { a: {tex,fbo,w,h}, b: {...} } }, allocated lazily.
+  var passScratchScaled = {};
   var bloomQuarter, bloomEighth, bloomBlurred;
+
+  // Scratch pair for a pass that writes a WE FBO of the given scale. Scale 1
+  // is the full-size pair; others render at W/scale x H/scale so the next
+  // pass's texel-sized kernel and bilinear upsampling match WE. iResolution
+  // stays the screen size (WE's g_TexelSize is the screen texel); a pass that
+  // needs its input's size reads g_Texture0Resolution.
+  function scaledScratch(scale) {
+    if (!(scale > 1)) return { a: passScratchA, b: passScratchB };
+    var e = passScratchScaled[scale];
+    if (!e) {
+      var sw = Math.max(1, Math.round(W / scale)), sh = Math.max(1, Math.round(H / scale));
+      var ta = createFboTex(sw, sh), tb = createFboTex(sw, sh);
+      e = { a: { tex: ta, fbo: makeFbo(ta), w: sw, h: sh }, b: { tex: tb, fbo: makeFbo(tb), w: sw, h: sh } };
+      passScratchScaled[scale] = e;
+    }
+    return e;
+  }
+
+  // The WE FBO scale a pass writes to: the declared input scale of channel 0
+  // of the pass that reads it next (the chain is linear in WE effects). 1 when
+  // the next pass reads another layer at channel 0, or for the final pass.
+  function passTargetScale(passes, nextIdx) {
+    var nx = passes && passes[nextIdx];
+    if (!nx || !nx.input_scales) return 1;
+    var in0 = nx.inputs && (nx.inputs[0] || nx.inputs["0"]);
+    if (in0 && in0 !== "__prev_pass") return 1;
+    var s = nx.input_scales[0] || nx.input_scales["0"];
+    return (s > 1) ? s : 1;
+  }
 
   function deleteFboPair(pair) {
     if (!pair) return;
@@ -778,6 +810,10 @@
         gl.deleteTexture(passScratchA.tex); gl.deleteFramebuffer(passScratchA.fbo);
         gl.deleteTexture(passScratchB.tex); gl.deleteFramebuffer(passScratchB.fbo);
       }
+      for (var _sk in passScratchScaled) {
+        deleteFboPair(passScratchScaled[_sk].a); deleteFboPair(passScratchScaled[_sk].b);
+      }
+      passScratchScaled = {};
       deleteFboPair(bloomQuarter); deleteFboPair(bloomEighth); deleteFboPair(bloomBlurred);
       bloomQuarter = bloomEighth = bloomBlurred = null;
     }
@@ -2071,17 +2107,18 @@
     var info0 = shaderProgs[layer.id];
     if (!info0) return;
 
-    // Pass 0 → scratch A
-    gl.bindFramebuffer(gl.FRAMEBUFFER, passScratchA.fbo);
-    gl.viewport(0, 0, W, H);
+    // Pass 0 → scratch A (sized to the WE FBO it writes, see passTargetScale)
+    var _sc0 = scaledScratch(passTargetScale(passes, 0));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, _sc0.a.fbo);
+    gl.viewport(0, 0, _sc0.a.w || W, _sc0.a.h || H);
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     _applyShaderUniforms(info0, layer, t, mat);
     _bindChannelInputs(info0, layer, null);
     applyLayerProps(info0, layer.id);
     drawQuad();
 
-    var srcFbo = passScratchA;
-    var dstFbo = passScratchB;
+    var srcFbo = _sc0.a;
+    var dstFbo = _sc0.b;
 
     for (var _rpi = 0; _rpi < passes.length; _rpi++) {
       var pass = passes[_rpi];
@@ -2089,10 +2126,16 @@
       if (!pinfo) { srcFbo = dstFbo; continue; }
 
       var isLast = (_rpi === passes.length - 1);
+      if (!isLast) {
+        // Pick the destination from the pool matching this pass's WE FBO
+        // scale; a different scale from the source means a different pair.
+        var _scN = scaledScratch(passTargetScale(passes, _rpi + 1));
+        dstFbo = (srcFbo === _scN.a) ? _scN.b : _scN.a;
+      }
       var targetFbo = isLast ? perLayerFbos[layer.id] : dstFbo;
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo.fbo);
-      gl.viewport(0, 0, W, H);
+      gl.viewport(0, 0, targetFbo.w || W, targetFbo.h || H);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
 
       _applyShaderUniforms(pinfo, layer, t, mat);
@@ -2134,10 +2177,8 @@
       applyLayerProps(pinfo, pass.srcKey);
       drawQuad();
 
-      // Swap scratch FBOs (only needed for intermediate passes)
-      if (!isLast) {
-        var _tmp = srcFbo; srcFbo = dstFbo; dstFbo = _tmp;
-      }
+      // The output just written is the next pass's source.
+      if (!isLast) srcFbo = dstFbo;
     }
   }
 

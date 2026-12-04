@@ -609,15 +609,17 @@ vec4 _we_ripple_uv() {
     // Our remap blindly replaces v_TexCoord.zw → vUv, giving UV-range values as the direction
     // which spreads blur13a samples out to black edges, destroying the signal.
     // Detect this by checking if the pre-remap source used v_TexCoord.zw as a blur argument,
-    // then fix the call in the output using iResolution and the VERTICAL combo constant.
+    // then fix the call in the output using the VERTICAL combo constant and the
+    // input texture's size (WE: g_Scale / g_Texture0Resolution.zw), which is the
+    // downscaled FBO's size for half/quarter-res effect chains, not the screen's.
     {
         let blur_zw_re = Regex::new(r"blur\w+\s*\([^)]*v_TexCoord\.zw").unwrap();
         if blur_zw_re.is_match(src) {
             let is_vertical = combos.get("VERTICAL").copied().unwrap_or(0) != 0;
             let blur_dir = if is_vertical {
-                "vec2(0.0, 1.0/iResolution.y)"
+                "vec2(0.0, 1.0/g_Texture0Resolution.y)"
             } else {
-                "vec2(1.0/iResolution.x, 0.0)"
+                "vec2(1.0/g_Texture0Resolution.x, 0.0)"
             };
             // Replace blur_func(vUv, vUv) → blur_func(vUv, <axis-aligned texel step>)
             let fix_re = Regex::new(r"(blur\w+\s*\(\s*vUv\s*,\s*)vUv(\s*\))").unwrap();
@@ -3381,7 +3383,7 @@ mod tests {
         };
         let (out, _, _) = convert_we_glsl_ctx(src, &ctx);
         assert!(
-            out.contains("vec2(1.0/iResolution.x, 0.0)"),
+            out.contains("vec2(1.0/g_Texture0Resolution.x, 0.0)"),
             "horizontal blur direction wrong:\n{}",
             &out[out.len().saturating_sub(200)..]
         );
@@ -3403,7 +3405,7 @@ mod tests {
         };
         let (out, _, _) = convert_we_glsl_ctx(src, &ctx);
         assert!(
-            out.contains("vec2(0.0, 1.0/iResolution.y)"),
+            out.contains("vec2(0.0, 1.0/g_Texture0Resolution.y)"),
             "vertical blur direction wrong:\n{}",
             &out[out.len().saturating_sub(200)..]
         );

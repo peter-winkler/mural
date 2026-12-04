@@ -1155,6 +1155,32 @@ mod tests {
     }
 
     #[test]
+    fn test_pass_input_scales_reach_layer_config() {
+        // WE's half/quarter-res effect fbos: the harness sizes a pass's render
+        // target from the next pass's `input_scales`, so the manifest value
+        // must come through the pass JSON (it used to be dropped silently).
+        let mut manifest = empty_scene();
+        let mut layer = shader_layer("fx", "fx.glsl");
+        let pass = |scale: Option<f64>| ShaderPass {
+            src: "p.glsl".to_string(),
+            blend_mode: BlendMode::Normal,
+            inputs: HashMap::new(),
+            input_configs: HashMap::new(),
+            properties: HashMap::new(),
+            property_scripts: HashMap::new(),
+            property_animations: HashMap::new(),
+            input_scales: scale.map(|s| HashMap::from([(0u8, s)])).unwrap_or_default(),
+        };
+        layer.passes = vec![pass(Some(2.0)), pass(None)];
+        manifest.layers.push(layer);
+        let value: serde_json::Value =
+            serde_json::from_str(&build_layer_config_json(&manifest).unwrap()).unwrap();
+        let passes = &value[0]["passes"];
+        assert_eq!(passes[0]["input_scales"]["0"], 2.0, "{passes}");
+        assert!(passes[1].get("input_scales").is_none(), "{passes}");
+    }
+
+    #[test]
     fn test_blend_mode_ints() {
         assert_eq!(blend_mode_to_int(&BlendMode::Normal), 0);
         assert_eq!(blend_mode_to_int(&BlendMode::Add), 1);
