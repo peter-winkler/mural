@@ -12,6 +12,7 @@ pub mod fidelity;
 pub mod helpers;
 pub mod particles;
 pub mod properties;
+pub mod puppet;
 pub mod scene;
 pub mod shader;
 pub mod transform;

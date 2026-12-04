@@ -31,6 +31,9 @@
   // Shader GLSL sources keyed by layer ID
   var SHADER_SOURCES = {{SHADER_SOURCES_JSON}};
 
+  // Puppet-warp meshes keyed by layer ID: {size, layers, mesh} (image layers only)
+  var PUPPETS = {{PUPPETS_JSON}};
+
   // Custom vertex shader sources keyed by layer ID (overrides VERT_XFORM per layer)
   var VERTEX_SOURCES = {{VERTEX_SOURCES_JSON}};
   // Authored scene size [w, h] (converted WE scenes), or null. Layers are laid
@@ -444,6 +447,36 @@
   var backdropProg = makeFixed(FRAG_BACKDROP, ["uTex","uRegion"]);
   var colorProg = makeLayer(FRAG_COLOR, ["uColor"]);
   var texProg   = makeLayer(FRAG_TEX,   ["uTex","uSrcAspect","uCanAspect","uFitMode","uSprCols","uSprRows","uSprFrame","uTint"]);
+
+  // Puppet warp: the image's atlas drawn as a skinned mesh in the layer's quad space.
+  var VERT_PUPPET = [
+    "#version 300 es",
+    "in vec2 aPos;",
+    "in vec2 aUv;",
+    "uniform mat3 uTransform;",
+    "out vec2 vUv;",
+    "void main(){",
+    "  vec3 p=uTransform*vec3(aPos,1.0);",
+    "  vUv=aUv;",
+    "  gl_Position=vec4(p.xy,0.0,1.0);",
+    "}"
+  ].join("\n");
+  var FRAG_PUPPET = [
+    "#version 300 es",
+    "precision mediump float;",
+    "uniform sampler2D uTex;",
+    "uniform vec3 uTint;",
+    "in vec2 vUv;",
+    "out vec4 fragColor;",
+    "void main(){ vec4 c=texture(uTex,vUv); fragColor=vec4(c.rgb*uTint,c.a); }"
+  ].join("\n");
+  var puppetProg = (function () {
+    var p = linkWith(VERT_PUPPET, FRAG_PUPPET);
+    if (!p) return null;
+    return { prog: p, aPos: gl.getAttribLocation(p, "aPos"), aUv: gl.getAttribLocation(p, "aUv"),
+             uTransform: gl.getUniformLocation(p, "uTransform"), uTex: gl.getUniformLocation(p, "uTex"),
+             uTint: gl.getUniformLocation(p, "uTint") };
+  }());
 
   if (!compProg || !blitProg) {
     console.error("[mural/scene] failed to build pipeline programs");
@@ -1955,9 +1988,150 @@
     drawQuad();
   }
 
+  // ── Puppet warp ─────────────────────────────────────────────────────────────
+  // A bone's pose from its parent: moved, turned (radians), scaled. Poses are
+  // [x, y, angle, sx, sy]; affines are [a, b, c, d, x, y] (row vectors, this
+  // then that = then(this, that)). Follows WE's puppet model: animations
+  // replace (mix) or add their change from the rest pose, in layer order; the
+  // skin of a bone is rest_world^-1 * now_world; corners blend their bones'
+  // skins by weight. Positions are pixels from the picture's centre, y up.
+  function poseAffine(p) {
+    var s = Math.sin(p[2]), c = Math.cos(p[2]);
+    return [p[3] * c, p[3] * s, -p[4] * s, p[4] * c, p[0], p[1]];
+  }
+  function affThen(m, n) {
+    return [m[0]*n[0] + m[1]*n[2], m[0]*n[1] + m[1]*n[3],
+            m[2]*n[0] + m[3]*n[2], m[2]*n[1] + m[3]*n[3],
+            m[4]*n[0] + m[5]*n[2] + n[4], m[4]*n[1] + m[5]*n[3] + n[5]];
+  }
+  function affInverse(m) {
+    var det = m[0]*m[3] - m[1]*m[2];
+    if (Math.abs(det) < 1e-12) return [1, 0, 0, 1, 0, 0];
+    var ia = m[3]/det, ib = -m[1]/det, ic = -m[2]/det, id = m[0]/det;
+    return [ia, ib, ic, id, -(m[4]*ia + m[5]*ic), -(m[4]*ib + m[5]*id)];
+  }
+  function poseMix(a, b, k) {
+    return [a[0] + (b[0]-a[0])*k, a[1] + (b[1]-a[1])*k, a[2] + (b[2]-a[2])*k,
+            a[3] + (b[3]-a[3])*k, a[4] + (b[4]-a[4])*k];
+  }
+  function poseAdd(a, b, rest, k) {
+    var fx = Math.abs(rest[3]) > 1e-6 ? b[3]/rest[3] : 1, fy = Math.abs(rest[4]) > 1e-6 ? b[4]/rest[4] : 1;
+    return [a[0] + (b[0]-rest[0])*k, a[1] + (b[1]-rest[1])*k, a[2] + (b[2]-rest[2])*k,
+            a[3] * (1 + (fx-1)*k), a[4] * (1 + (fy-1)*k)];
+  }
+  function animationFrame(anim, t, rate) {
+    var length = anim.frames, f = Math.max(t * anim.fps * rate, 0);
+    if (anim.mode === "mirror") { var turn = f % (2*length); f = turn > length ? 2*length - turn : turn; }
+    else if (anim.mode === "single") f = Math.min(f, length);
+    else f = length > 0 ? f % length : 0;
+    return f;
+  }
+  function trackPose(track, f) {
+    var n = track.length / 5, first = Math.min(Math.floor(f), n-1), next = Math.min(first+1, n-1), k = f - Math.floor(f);
+    var a = track.slice(first*5, first*5+5), b = track.slice(next*5, next*5+5);
+    return poseMix(a, b, k);
+  }
+  function puppetWorld(skel, poses) {
+    var world = new Array(skel.length);
+    for (var i = 0; i < skel.length; i++) {
+      var own = poseAffine(poses[i]), par = skel[i].parent;
+      world[i] = (par != null && par < i) ? affThen(own, world[par]) : own;
+    }
+    return world;
+  }
+  function puppetState(layer, pp) {
+    var st = layer._puppet;
+    if (st) return st;
+    var m = pp.mesh, n = m.pos.length / 2, skel = m.skeleton || [];
+    st = { n: n, posBuf: gl.createBuffer(), uvBuf: gl.createBuffer(), idxBuf: gl.createBuffer(),
+           pos: new Float32Array(n*2), tris: m.tris.length, restWorldInv: [], anims: {} };
+    var uv = new Float32Array(n*2);
+    for (var i = 0; i < n; i++) { uv[i*2] = m.uv[i*2]; uv[i*2+1] = 1 - m.uv[i*2+1]; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.uvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, st.idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, n > 65535 ? new Uint32Array(m.tris) : new Uint16Array(m.tris), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    st.wide = n > 65535;
+    var rest = skel.map(function (b) { return b.rest; });
+    st.restWorldInv = puppetWorld(skel, rest).map(affInverse);
+    for (var a = 0; a < (m.animations || []).length; a++) st.anims[m.animations[a].id] = m.animations[a];
+    st.playing = (pp.layers || []).filter(function (l) { return st.anims[l.animation]; });
+    return st;
+  }
+  function puppetCorners(layer, pp, st, t) {
+    var m = pp.mesh, skel = m.skeleton || [], n = st.n, out = st.pos;
+    var sw = pp.size[0] || 1, sh = pp.size[1] || 1;
+    var skins = null;
+    if (skel.length && st.playing.length) {
+      var rest = skel.map(function (b) { return b.rest; });
+      var poses = rest.slice();
+      for (var li = 0; li < st.playing.length; li++) {
+        var l = st.playing[li], anim = st.anims[l.animation];
+        var f = animationFrame(anim, t, l.rate != null ? l.rate : 1);
+        var blend = Math.min(Math.max(l.blend != null ? l.blend : 1, 0), 1);
+        for (var b = 0; b < skel.length && b < anim.tracks.length; b++) {
+          var p = trackPose(anim.tracks[b], f);
+          poses[b] = l.additive ? poseAdd(poses[b], p, rest[b], blend) : poseMix(poses[b], p, blend);
+        }
+      }
+      var world = puppetWorld(skel, poses);
+      skins = world.map(function (w, i) { return affThen(st.restWorldInv[i], w); });
+    }
+    for (var i = 0; i < n; i++) {
+      var x = m.pos[i*2], y = m.pos[i*2+1], mx = x, my = y;
+      if (skins) {
+        var tot = 0, k;
+        for (k = 0; k < 4; k++) tot += m.weights[i*4+k];
+        if (tot > 1e-6) {
+          mx = 0; my = 0;
+          for (k = 0; k < 4; k++) {
+            var w = m.weights[i*4+k];
+            if (w === 0) continue;
+            var s = skins[m.bones[i*4+k]];
+            if (!s) continue;
+            mx += (x*s[0] + y*s[2] + s[4]) * w / tot;
+            my += (x*s[1] + y*s[3] + s[5]) * w / tot;
+          }
+        }
+      }
+      out[i*2] = 2 * mx / sw;
+      out[i*2+1] = 2 * my / sh;
+    }
+    return out;
+  }
+  function renderPuppet(layer, pp, t, mat, tex) {
+    var st = puppetState(layer, pp);
+    var pos = puppetCorners(layer, pp, st, t);
+    gl.useProgram(puppetProg.prog);
+    gl.uniformMatrix3fv(puppetProg.uTransform, false, mat);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(puppetProg.aPos);
+    gl.vertexAttribPointer(puppetProg.aPos, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.uvBuf);
+    gl.enableVertexAttribArray(puppetProg.aUv);
+    gl.vertexAttribPointer(puppetProg.aUv, 2, gl.FLOAT, false, 0, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(puppetProg.uTex, 0);
+    gl.uniform3f(puppetProg.uTint, layer.tint ? layer.tint[0] : 1, layer.tint ? layer.tint[1] : 1, layer.tint ? layer.tint[2] : 1);
+    // Parts overlap (hair over face) in draw order: alpha-over inside the
+    // layer, keeping straight colour where the part is opaque.
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, st.idxBuf);
+    gl.drawElements(gl.TRIANGLES, st.tris, st.wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.disable(gl.BLEND);
+    gl.disableVertexAttribArray(puppetProg.aUv);
+  }
+
   function renderImage(layer, t, mat) {
     var tex = mediaTex[layer.id];
     if (!tex || !texProg) return;
+    var pp = PUPPETS[layer.id];
+    if (pp && puppetProg) return renderPuppet(layer, pp, t, mat, tex);
     var el = layer.elId ? document.getElementById(layer.elId) : null;
     var srcAspect = 0;
     var sprCols = 0, sprRows = 0, sprFrame = 0;

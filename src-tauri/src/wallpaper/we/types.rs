@@ -190,6 +190,21 @@ pub struct WeSceneGeneral {
     pub camera_shake_roughness: serde_json::Value,
 }
 
+/// One entry of an object's `animationlayers`: a puppet animation playing.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct WeAnimationLayer {
+    pub animation: Option<u64>,
+    /// Fixed, or scripted/property-bound (`{"value": ..}`).
+    #[serde(default)]
+    pub rate: WeScalar,
+    #[serde(default)]
+    pub blend: WeScalar,
+    pub additive: Option<bool>,
+    /// Usually a bool; `{"user": .., "value": bool}` for a property-bound one.
+    #[serde(default)]
+    pub visible: serde_json::Value,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct WeObject {
     pub id: Option<u64>,
@@ -237,6 +252,9 @@ pub struct WeObject {
     #[serde(default)]
     pub copybackground: serde_json::Value,
     pub effects: Option<Vec<WeEffect>>,
+    /// Puppet-warp animations playing on this object's mesh, in order.
+    #[serde(default)]
+    pub animationlayers: Vec<WeAnimationLayer>,
     pub text: Option<serde_json::Value>,
     pub particle: Option<serde_json::Value>,
     pub sound: Option<serde_json::Value>,

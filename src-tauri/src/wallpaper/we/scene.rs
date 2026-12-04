@@ -18,8 +18,8 @@ use super::types::{
     WeObjectType, WeProject, WeScene, WeSceneGeneral,
 };
 use crate::wallpaper::manifest::{
-    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest, SpriteSheet,
-    TextAlign, TextConfig, VideoFit, WallpaperType, WeParallax,
+    BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest, PuppetConfig,
+    PuppetLayer, SpriteSheet, TextAlign, TextConfig, VideoFit, WallpaperType, WeParallax,
 };
 use crate::wallpaper::pkg::PkgArchive;
 
@@ -507,6 +507,19 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             let we_parallax =
                                 convert_we_parallax(scene_general, &obj.parallax_depth);
                             let muted = layer_type == LayerType::Video;
+                            let puppet = if layer_type == LayerType::Image {
+                                extract_puppet(
+                                    &mut pkg,
+                                    we_dir,
+                                    &dest,
+                                    image_path,
+                                    &layer_id,
+                                    obj,
+                                    &mut warnings,
+                                )
+                            } else {
+                                None
+                            };
                             let layer = LayerDef {
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
@@ -533,6 +546,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 inputs: HashMap::new(),
                                 mask_id: None,
                                 sprite_sheet,
+                                puppet,
                                 text_config: None,
                                 input_configs: HashMap::new(),
                                 vertex_src: None,
@@ -661,6 +675,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     inputs: first_pass.inputs.clone(),
                                     mask_id: None,
                                     sprite_sheet: None,
+                                    puppet: None,
                                     text_config: None,
                                     input_configs: first_pass.input_configs.clone(),
                                     vertex_src: None,
@@ -852,6 +867,67 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 }
 
 // ── Image / shader extraction ─────────────────────────────────────────────────
+
+/// A model's puppet warp, if it has one: the `.mdl` the model names is
+/// parsed and written beside the manifest as `<layer>-puppet.json`, and the
+/// object's `animationlayers` become the animations to play. The mesh is in
+/// the object's pixel `size`.
+fn extract_puppet(
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    model_path: &str,
+    layer_id: &str,
+    obj: &WeObject,
+    warnings: &mut Vec<String>,
+) -> Option<PuppetConfig> {
+    let model: serde_json::Value =
+        serde_json::from_str(&read_text_from_pkg_or_fs(pkg, we_dir, model_path).ok()?).ok()?;
+    let mdl_path = model.get("puppet")?.as_str()?.to_string();
+    let bytes = match read_bytes_from_pkg_or_fs(pkg, we_dir, &mdl_path) {
+        Ok(Some(b)) => b,
+        _ => {
+            warnings.push(format!(
+                "Puppet '{mdl_path}': not found in pkg or filesystem — drawn flat"
+            ));
+            return None;
+        }
+    };
+    let puppet = match super::puppet::parse(&bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            warnings.push(format!("Puppet '{mdl_path}': {e} — drawn flat"));
+            return None;
+        }
+    };
+    let Some(size) = super::transform::parse_we_size(&obj.size) else {
+        warnings.push(format!(
+            "Puppet '{mdl_path}': object has no size — drawn flat"
+        ));
+        return None;
+    };
+    let src = format!("{layer_id}-puppet.json");
+    if let Err(e) = std::fs::write(dest.join(&src), puppet.harness_json().to_string()) {
+        warnings.push(format!(
+            "Puppet '{mdl_path}': cannot write {src}: {e} — drawn flat"
+        ));
+        return None;
+    }
+    let layers = obj
+        .animationlayers
+        .iter()
+        .filter(|l| we_visible(&l.visible))
+        .filter_map(|l| {
+            Some(PuppetLayer {
+                animation: u32::try_from(l.animation?).ok()?,
+                rate: l.rate.value.unwrap_or(1.0),
+                blend: l.blend.value.unwrap_or(1.0),
+                additive: l.additive.unwrap_or(false),
+            })
+        })
+        .collect();
+    Some(PuppetConfig { src, size, layers })
+}
 
 /// Attempt to extract a texture from the model→material→texture chain inside
 /// the pkg.  Returns the filename within `dest` if successful, or `None` if
@@ -1327,6 +1403,7 @@ pub fn extract_shader_layer(
         inputs,
         mask_id: None,
         sprite_sheet: None,
+        puppet: None,
         text_config: None,
         input_configs,
         vertex_src,
@@ -1482,6 +1559,7 @@ pub fn convert_text_object(
         inputs: HashMap::new(),
         mask_id: None,
         sprite_sheet: None,
+        puppet: None,
         text_config: Some(TextConfig {
             content,
             font_family,
@@ -1530,6 +1608,7 @@ fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
         inputs: HashMap::new(),
         mask_id: None,
         sprite_sheet: None,
+        puppet: None,
         text_config: None,
         input_configs: HashMap::new(),
         vertex_src: None,
@@ -1596,6 +1675,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1848,6 +1928,7 @@ mod tests {
             effects,
             text: None,
             particle: None,
+            animationlayers: vec![],
             sound: None,
             light: None,
             shape: None,
@@ -1982,6 +2063,7 @@ mod tests {
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
+            animationlayers: vec![],
             text: Some(text_val),
             particle: None,
             sound: None,
@@ -2142,6 +2224,7 @@ mod tests {
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
+            animationlayers: vec![],
             text: None,
             particle: None,
             sound: None,
@@ -2172,6 +2255,7 @@ mod tests {
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
+            animationlayers: vec![],
             text: None,
             particle: None,
             sound: Some(serde_json::json!({})),
@@ -2202,6 +2286,7 @@ mod tests {
             parallax_depth: serde_json::Value::Null,
             copybackground: serde_json::Value::Null,
             effects: None,
+            animationlayers: vec![],
             text: None,
             particle: Some(serde_json::json!({})),
             sound: None,

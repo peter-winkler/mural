@@ -140,6 +140,37 @@ pub struct SpriteSheet {
     pub frame_count: u32,
 }
 
+/// Puppet warp (image layers only): the image is an atlas of parts that a
+/// skinned mesh in `src` (a JSON file beside the manifest, written by the
+/// WE converter) puts in place and animates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PuppetConfig {
+    /// The mesh, skeleton and animations, relative to the wallpaper directory.
+    pub src: String,
+    /// Picture size (pixels) the mesh positions are relative to.
+    pub size: [f64; 2],
+    /// Animations playing, applied in order over the rest pose.
+    #[serde(default)]
+    pub layers: Vec<PuppetLayer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PuppetLayer {
+    /// Animation id in the puppet file.
+    pub animation: u32,
+    #[serde(default = "one")]
+    pub rate: f64,
+    #[serde(default = "one")]
+    pub blend: f64,
+    /// Add this animation's change from the rest pose instead of replacing.
+    #[serde(default)]
+    pub additive: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
 /// The content type of a scene layer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -494,6 +525,9 @@ pub struct LayerDef {
     /// Sprite sheet animation (image layers only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite_sheet: Option<SpriteSheet>,
+    /// Puppet warp mesh (image layers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub puppet: Option<PuppetConfig>,
     /// Text rendering config (text layers only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_config: Option<TextConfig>,

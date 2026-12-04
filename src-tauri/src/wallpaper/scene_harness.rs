@@ -35,6 +35,7 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
     let prop_vals = build_property_values_json(manifest);
 
     let vertex_sources = build_vertex_sources_json(manifest, wallpaper_dir);
+    let puppets = build_puppets_json(manifest, wallpaper_dir);
 
     let html = SCENE_HARNESS_TEMPLATE
         .replace("{{MEDIA_ELEMENTS}}", &media_elements)
@@ -43,6 +44,7 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
+        .replace("{{PUPPETS_JSON}}", &puppets)
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
@@ -103,6 +105,7 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
     let prop_meta = build_property_uniform_map(manifest);
     let prop_vals = build_property_values_json(manifest);
     let vertex_sources = build_vertex_sources_json(manifest, wallpaper_dir);
+    let puppets = build_puppets_json(manifest, wallpaper_dir);
 
     let html = SCENE_HARNESS_TEMPLATE
         .replace("{{MEDIA_ELEMENTS}}", &media_elements)
@@ -111,6 +114,7 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{PROPERTY_UNIFORM_MAP}}", &prop_meta)
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
+        .replace("{{PUPPETS_JSON}}", &puppets)
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
@@ -749,6 +753,38 @@ fn build_vertex_sources_json(manifest: &MuralManifest, wallpaper_dir: &Path) -> 
     serde_json::to_string(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// Puppet-warp meshes keyed by layer id: the layer's `PuppetConfig` with the
+/// mesh file's contents inlined as `mesh`. A layer whose file is unreadable is
+/// left out and drawn flat.
+fn build_puppets_json(manifest: &MuralManifest, wallpaper_dir: &Path) -> String {
+    let mut map: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for layer in &manifest.layers {
+        let Some(ref p) = layer.puppet else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(wallpaper_dir.join(&p.src)) else {
+            continue;
+        };
+        let Ok(mesh) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        map.insert(
+            layer.id.clone(),
+            serde_json::json!({
+                "size": p.size,
+                "layers": p.layers.iter().map(|l| serde_json::json!({
+                    "animation": l.animation,
+                    "rate": l.rate,
+                    "blend": l.blend,
+                    "additive": l.additive,
+                })).collect::<Vec<_>>(),
+                "mesh": mesh,
+            }),
+        );
+    }
+    serde_json::to_string(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".to_string())
+}
+
 fn text_align_str(align: &super::manifest::TextAlign) -> &'static str {
     match align {
         super::manifest::TextAlign::Left => "left",
@@ -970,6 +1006,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1001,6 +1038,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1032,6 +1070,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1063,6 +1102,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1293,6 +1333,7 @@ mod tests {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: None,
             input_configs: HashMap::new(),
             vertex_src: None,
@@ -1873,6 +1914,7 @@ void main() {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: Some(TextConfig {
                 content: "{time}".to_string(),
                 font_family: "monospace".to_string(),
@@ -1917,6 +1959,7 @@ void main() {
             inputs: HashMap::new(),
             mask_id: None,
             sprite_sheet: None,
+            puppet: None,
             text_config: Some(TextConfig {
                 content: "{weekday}, {date}".to_string(),
                 font_family: "sans-serif".to_string(),

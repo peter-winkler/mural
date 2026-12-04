@@ -536,6 +536,7 @@ pub async fn add_scene_layer(
         inputs: std::collections::HashMap::new(),
         mask_id: None,
         sprite_sheet: None,
+        puppet: None,
         text_config: default_text_config,
         input_configs: std::collections::HashMap::new(),
         vertex_src: None,
