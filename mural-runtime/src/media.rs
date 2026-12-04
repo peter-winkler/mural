@@ -140,10 +140,25 @@ fn list_mpris_players(conn: &Connection) -> Vec<String> {
         .collect()
 }
 
+/// Whether a player exposes real track metadata (a non-empty artist or album).
+/// Distinguishes an actual music player from a bare browser media session — e.g.
+/// a TikTok/YouTube tab that reports only a generic title with no artist.
+fn has_track_metadata(conn: &Connection, dest: &str) -> bool {
+    let proxy = match Proxy::new(conn, dest, MPRIS_PATH, PROPS_IFACE) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+    let meta = get_prop(&proxy, "Metadata")
+        .and_then(|v| <std::collections::HashMap<String, OwnedValue>>::try_from(v).ok())
+        .unwrap_or_default();
+    !meta_str_arr(&meta, "xesam:artist").is_empty() || !meta_str(&meta, "xesam:album").is_empty()
+}
+
 /// Pick which MPRIS player to display. Prefers a player that is actually
-/// `Playing`; among ties keeps the current selection for stability. Falls back
-/// to a paused player (so its metadata stays visible) and finally to the
-/// `playerctld` aggregator when no individual players are present.
+/// `Playing`, and among playing players prefers one with real track metadata so
+/// an actual music player wins over a bare browser session. Among ties keeps the
+/// current selection for stability. Falls back to a paused player (so its
+/// metadata stays visible) and finally to the `playerctld` aggregator.
 fn select_player(conn: &Connection, last_dest: &str) -> Option<String> {
     let names = list_mpris_players(conn);
     if names.is_empty() {
@@ -163,12 +178,19 @@ fn select_player(conn: &Connection, last_dest: &str) -> Option<String> {
             _ => {}
         }
     }
-    // Keep the current player if it is still playing → avoids flapping when
-    // several players are active.
-    if playing.iter().any(|d| d == last_dest) {
+    // Among playing players, prefer those with real track metadata (artist/album)
+    // so an actual music player wins over a bare browser session (e.g. a TikTok
+    // tab that only reports a generic title). Only fall back to bare players when
+    // nothing richer is playing.
+    let (rich, bare): (Vec<String>, Vec<String>) = playing
+        .into_iter()
+        .partition(|d| has_track_metadata(conn, d));
+    let preferred = if !rich.is_empty() { rich } else { bare };
+    // Keep the current player if it is in the preferred tier → avoids flapping.
+    if preferred.iter().any(|d| d == last_dest) {
         return Some(last_dest.to_string());
     }
-    if let Some(d) = playing.into_iter().next() {
+    if let Some(d) = preferred.into_iter().next() {
         return Some(d);
     }
     // Nothing playing: keep the current selection if it still exists (its paused
