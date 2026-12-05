@@ -152,6 +152,8 @@ pub fn extract_effect_pipeline(
             vertex_src,
         };
 
+        let shader_src =
+            super::shader::material_user_alpha(&shader_src, &glsl_ctx.const_shader_values);
         let (converted, extracted_props, issues) = convert_we_glsl_ctx(&shader_src, &glsl_ctx);
         let converted = match solid_layer_size {
             Some(size) => super::shader::solid_layer_resolution(&converted, size),

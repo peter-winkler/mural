@@ -33,6 +33,25 @@ use std::path::Path;
 /// Reads `project.json` from `we_dir` and dispatches to the appropriate
 /// type-specific conversion path.  The new wallpaper is created under
 /// the Mural creator directory (`~/.local/share/mural/created/`).
+/// Whether a conversion warning is a converter diagnostic (what it did)
+/// rather than something the converted wallpaper loses. Diagnostics go to the
+/// log; only the losses are worth showing a user after a conversion.
+pub fn is_conversion_note(warning: &str) -> bool {
+    const NOTES: &[&str] = &[
+        "vertex shader inlined for varyings",
+        "Remaining g_* uniforms",
+        "Unknown WE varyings found",
+        "review recommended",
+        "— JS particle system",
+        ": directional velocity ",
+        ": sprite sheet ",
+        "using default state",
+        "resolved as a layer-local image composite input",
+        "group with nothing to draw",
+    ];
+    NOTES.iter().any(|n| warning.contains(n))
+}
+
 pub fn convert_wallpaper(we_dir: &Path) -> Result<ConversionResult> {
     let base = helpers::conversion_base_dir()?;
     // A failed or panicking conversion must not leave its half-made output
@@ -1553,5 +1572,27 @@ uniform float g_Daytime;\n";
         println!("{rep}");
         println!("Failing shaders saved to {}", fails_dir.display());
         println!("VALIDATE COMPLETE");
+    }
+}
+
+#[cfg(test)]
+mod conversion_note_tests {
+    use super::is_conversion_note;
+
+    #[test]
+    fn diagnostics_are_notes_and_losses_are_not() {
+        assert!(is_conversion_note(
+            "Effect 'x' pass 0 (a.frag): vertex shader inlined for varyings: v_Bounds"
+        ));
+        assert!(is_conversion_note("Effect 'x' pass 0 (a.frag): Remaining g_* uniforms (g_Point0) — check if they need manual mapping"));
+        assert!(is_conversion_note(
+            "Particle 'Rain': converted 51 particles (lifetime 0.8–0.8s) — JS particle system"
+        ));
+        assert!(is_conversion_note("Object 'iris': visibility controlled by property 'eyes' — using default state; runtime show/hide requires manual wiring"));
+        assert!(!is_conversion_note("Effect texture '_rt_coc_fullscreen' (iChannel1) not found in pkg or WE assets — skipped"));
+        assert!(!is_conversion_note(
+            "Object 'Rays': unrecognized object type, skipped"
+        ));
+        assert!(!is_conversion_note("Camera shake roughness 0.29 is not modelled (measured only at 0); using a smooth shake"));
     }
 }

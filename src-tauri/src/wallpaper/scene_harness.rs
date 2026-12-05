@@ -45,6 +45,10 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
         .replace("{{PUPPETS_JSON}}", &puppets)
+        .replace(
+            "{{SCRIPT_LAYERS_JSON}}",
+            &serde_json::to_string(&manifest.script_layers).unwrap_or_else(|_| "[]".into()),
+        )
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
@@ -115,6 +119,10 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{PROPERTY_VALUES_JSON}}", &prop_vals)
         .replace("{{VERTEX_SOURCES_JSON}}", &vertex_sources)
         .replace("{{PUPPETS_JSON}}", &puppets)
+        .replace(
+            "{{SCRIPT_LAYERS_JSON}}",
+            &serde_json::to_string(&manifest.script_layers).unwrap_or_else(|_| "[]".into()),
+        )
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
@@ -514,6 +522,10 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
                         "birthAngle": cfg.birth_angle,
                         "angularVelocity": cfg.angular_velocity,
                         "turbSpeed":     cfg.turb_speed,
+                        "trail":         cfg.trail,
+                        "drag":          cfg.drag,
+                        "colorChange":   cfg.color_change,
+                        "we":            cfg.we,
                     });
                 }
             }
@@ -925,6 +937,7 @@ mod tests {
             camera_shake: None,
             media: false,
             disable_dmabuf: false,
+            script_layers: Vec::new(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -1610,6 +1623,7 @@ void main() {
             camera_shake: None,
             media: false,
             disable_dmabuf: false,
+            script_layers: Vec::new(),
             properties: std::collections::HashMap::new(),
             loop_video: true,
             fit: crate::wallpaper::manifest::VideoFit::Cover,
@@ -1843,6 +1857,7 @@ void main() {
             camera_shake: None,
             media: false,
             disable_dmabuf: false,
+            script_layers: Vec::new(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -1993,6 +2008,7 @@ void main() {
             camera_shake: None,
             media: false,
             disable_dmabuf: false,
+            script_layers: Vec::new(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,

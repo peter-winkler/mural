@@ -271,6 +271,32 @@ pub fn convert_we_glsl_ctx(
                 let scene_val = mat_key
                     .as_ref()
                     .and_then(|k| ctx.const_shader_values.get(k));
+                // A scripted vector stays a uniform the harness's script
+                // drives each frame (Ender Pikachu's tail: perspective points
+                // computed from another layer's angles).
+                if scene_val.is_some_and(|v| v.get("script").and_then(|s| s.as_str()).is_some()) {
+                    let decl = baked_vector_decl(&ty, &name, &default, scene_val);
+                    let n: usize = ty.trim_start_matches("vec").parse().unwrap_or(4);
+                    let comps: Vec<f64> = decl
+                        .split_once('(')
+                        .map(|(_, r)| r.trim_end_matches(");"))
+                        .unwrap_or("")
+                        .split(',')
+                        .filter_map(|x| x.trim().parse().ok())
+                        .collect();
+                    if comps.len() == n {
+                        property_uniform_types.push((name.clone(), ty.clone()));
+                        extracted_props.insert(
+                            name.clone(),
+                            PropertyDef::Vector {
+                                label: name.clone(),
+                                default: comps,
+                                uniform: Some(name.clone()),
+                            },
+                        );
+                        continue;
+                    }
+                }
                 out.push(baked_vector_decl(&ty, &name, &default, scene_val));
                 continue;
             }
@@ -1603,6 +1629,24 @@ fn inline_vertex_varyings(
                 .unwrap()
                 .is_match(&frag_code));
     let inlinable = |name: &str| name != "v_TexCoord" || texcoord_moved;
+    // A projective effect coordinate (lightshafts' `v_TexCoordFx`) maps the
+    // layer through a quad whose corners WE gives top-down, and the fragment
+    // does maths on it rather than sampling the layer: it needs WE's
+    // orientation in and out, or the rays fan from the mirrored corner
+    // (3409898821). `*Perspective` coordinates sample textures whose
+    // orientation is handled elsewhere and are left alone.
+    let top_down_fx: Vec<String> =
+        Regex::new(r"(?m)^\s*(v_\w+)\s*(?:\.xyz)?\s*=\s*mul\(\s*vec3\(\s*a_TexCoord\.xy\s*,\s*1\.0\s*\)\s*,\s*xform\s*\)")
+            .unwrap()
+            .captures_iter(&vsrc)
+            .map(|c| c[1].to_string())
+            .filter(|n| n != "v_TexCoord" && !n.ends_with("Perspective"))
+            .filter(|n| {
+                Regex::new(&format!(r"\b{n}\s*\.\s*xy\s*/\s*{n}\s*\.\s*z\b"))
+                    .unwrap()
+                    .is_match(&frag_code)
+            })
+            .collect();
     if !all_varyings
         .iter()
         .any(|(_, name, is_array)| !is_array && inlinable(name) && used_in_frag(name))
@@ -1788,7 +1832,9 @@ fn inline_vertex_varyings(
             }
             // WE texture coordinates run top-down; vUv runs bottom-up. Code
             // that moves v_TexCoord by pixel offsets needs WE's orientation.
-            ("a_TexCoord", "vec2") if texcoord_moved => "vec2(vUv.x, 1.0 - vUv.y)".to_string(),
+            ("a_TexCoord", "vec2") if texcoord_moved || !top_down_fx.is_empty() => {
+                "vec2(vUv.x, 1.0 - vUv.y)".to_string()
+            }
             ("a_TexCoord", "vec2") => "vUv".to_string(),
             ("a_TexCoord", "vec3") => "vec3(vUv, 0.0)".to_string(),
             ("a_TexCoord", "vec4") => "vec4(vUv, vUv)".to_string(),
@@ -1989,6 +2035,33 @@ pub fn scripted_material_uniforms(frag_src: &str, ctx: &WeGlslContext) -> HashMa
         .into_iter()
         .filter_map(|(u, v)| Some((u, v.get("script")?.as_str()?.to_string())))
         .collect()
+}
+
+/// WE's `g_UserAlpha` is a material constant (`// {"material":"alpha"}`) that
+/// effects like `opacity` fade with, often animated (2790037906's intro fades a
+/// blurred composition layer out over ten seconds). The harness owns
+/// `g_UserAlpha` as the layer's opacity, so when the scene sets the material
+/// value, the effect reads `g_UserAlpha * g_MaterialAlpha` and the material
+/// value becomes the `g_MaterialAlpha` property (static, animated or scripted).
+pub fn material_user_alpha(src: &str, values: &HashMap<String, JsonValue>) -> String {
+    let re =
+        Regex::new(r#"(?m)^(\s*uniform\s+float\s+)g_UserAlpha(\s*;\s*//\s*(\{.*\})\s*)$"#).unwrap();
+    let Some(c) = re.captures(src) else {
+        return src.to_string();
+    };
+    let set = serde_json::from_str::<JsonValue>(c[3].trim_end_matches('\r'))
+        .ok()
+        .and_then(|m| m.get("material")?.as_str().map(str::to_string))
+        .is_some_and(|k| values.contains_key(&k));
+    if !set {
+        return src.to_string();
+    }
+    let decl = format!("{}g_MaterialAlpha{}", &c[1], &c[2]);
+    let (start, end) = (c.get(0).unwrap().start(), c.get(0).unwrap().end());
+    let body = Regex::new(r"\bg_UserAlpha\b")
+        .unwrap()
+        .replace_all(&src[end..], "(g_UserAlpha * g_MaterialAlpha)");
+    format!("{}{}{}", &src[..start], decl, body)
 }
 
 /// Uniform name → keyframe track, for material values that are WE timeline
@@ -4417,6 +4490,23 @@ fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
 }
 
 #[test]
+fn projective_effect_coordinate_reads_top_down() {
+    let vertex = "uniform vec2 g_Point0;\nattribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvarying vec3 v_TexCoordFx;\nvoid main() {\nmat3 xform = inverse(squareToQuad(g_Point0, g_Point0, g_Point0, g_Point0));\nv_TexCoord = a_TexCoord.xyxy;\nv_TexCoordFx = mul(vec3(a_TexCoord.xy, 1.0), xform);\n}\n";
+    let frag = "varying vec3 v_TexCoordFx;\nvoid main() {\nvec2 fx = v_TexCoordFx.xy / v_TexCoordFx.z;\ngl_FragColor = vec4(fx, 0.0, 1.0);\n}\n";
+    let (out, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+    assert!(
+        out.contains("vec2 a_TexCoord = vec2(vUv.x, 1.0 - vUv.y);"),
+        "{out}"
+    );
+    assert!(!out.contains("_we_v_TexCoordFx.y = "), "{out}");
+    // A *Perspective coordinate keeps vUv.
+    let vertex = vertex.replace("v_TexCoordFx", "v_TexCoordPerspective");
+    let frag = frag.replace("v_TexCoordFx", "v_TexCoordPerspective");
+    let (out, _) = inline_vertex_varyings(&frag, &vertex, &HashMap::new()).expect("inlined");
+    assert!(out.contains("vec2 a_TexCoord = vUv;"), "{out}");
+}
+
+#[test]
 fn moved_texcoord_is_inlined_top_down_with_layer_sizes() {
     let vertex = "uniform vec4 g_Texture0Resolution;\nuniform vec4 g_Texture1Resolution;\nattribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvoid main() {\nv_TexCoord.xy = a_TexCoord;\nv_TexCoord.zw = a_TexCoord;\nv_TexCoord.zw -= vec2(10.0) / g_Texture0Resolution.zw;\n}\n";
     let frag = "varying vec4 v_TexCoord;\nvoid main() {\ngl_FragColor = texture2D(g_Texture0, v_TexCoord.xy) + texture2D(g_Texture1, v_TexCoord.zw);\n}\n";
@@ -4570,4 +4660,62 @@ fn hoists_defines_out_of_function_bodies() {
     assert_eq!(out.lines().nth(1), Some("#define K 2.0"), "{out}");
     use glsl::parser::Parse;
     assert!(TranslationUnit::parse(&out).is_ok(), "{out}");
+}
+
+#[test]
+fn scripted_vector_uniform_stays_a_uniform() {
+    let frag = "uniform vec2 g_Point0; // {\"material\":\"point0\",\"default\":\"0 0\"}\nuniform vec2 g_Point1; // {\"material\":\"point1\",\"default\":\"1 0\"}\nvoid main() {\ngl_FragColor = vec4(g_Point0, g_Point1);\n}\n";
+    let ctx = WeGlslContext {
+        const_shader_values: [
+            (
+                "point0".to_string(),
+                serde_json::json!({"script": "export function update(v) { return v; }", "value": "0.25 0.5"}),
+            ),
+            ("point1".to_string(), serde_json::json!("0.75 0.5")),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let (out, props, _) = convert_we_glsl_ctx(frag, &ctx);
+    // The scripted point is the harness's uniform, seeded with its value;
+    // the plain one is still baked.
+    assert!(!out.contains("vec2 g_Point0 ="), "{out}");
+    assert!(out.contains("vec2 g_Point1 = vec2(0.75, 0.5);"), "{out}");
+    match props.get("g_Point0") {
+        Some(PropertyDef::Vector {
+            default, uniform, ..
+        }) => {
+            assert_eq!(default, &vec![0.25, 0.5]);
+            assert_eq!(uniform.as_deref(), Some("g_Point0"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(props["g_Point0"].glsl_type(), Some("vec2"));
+    assert!(scripted_material_uniforms(frag, &ctx).contains_key("g_Point0"));
+}
+
+#[test]
+fn material_user_alpha_becomes_a_property_times_opacity() {
+    let frag = "uniform float g_UserAlpha; // {\"material\":\"alpha\",\"default\":1}\nvoid main() {\ngl_FragColor = vec4(g_UserAlpha);\n}\n";
+    let unset = HashMap::new();
+    assert_eq!(material_user_alpha(frag, &unset), frag);
+    let set: HashMap<String, JsonValue> = [("alpha".to_string(), serde_json::json!(0.25))]
+        .into_iter()
+        .collect();
+    let out = material_user_alpha(frag, &set);
+    assert!(out.contains("uniform float g_MaterialAlpha; // {"), "{out}");
+    assert!(
+        out.contains("vec4((g_UserAlpha * g_MaterialAlpha))"),
+        "{out}"
+    );
+    let ctx = WeGlslContext {
+        const_shader_values: set,
+        ..Default::default()
+    };
+    let (_, props, _) = convert_we_glsl_ctx(&out, &ctx);
+    match props.get("g_MaterialAlpha") {
+        Some(PropertyDef::Slider { default, .. }) => assert_eq!(*default, 0.25),
+        other => panic!("{other:?}"),
+    }
 }

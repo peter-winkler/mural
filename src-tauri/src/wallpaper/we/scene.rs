@@ -325,6 +325,52 @@ fn convert_we_parallax(
     })
 }
 
+/// The scene objects that its scripts look up by name
+/// (`thisScene.getLayer("SharedAngle1")`), with their transform, visibility
+/// and object-level scripts, so the harness can give scripts a live layer.
+fn script_layer_objects(scene: &serde_json::Value) -> Vec<serde_json::Value> {
+    let text = scene.to_string();
+    let re = regex::Regex::new(r#"getLayer\(\s*\\?["']([^"'\\]+)\\?["']\s*\)"#).unwrap();
+    let names: std::collections::BTreeSet<String> =
+        re.captures_iter(&text).map(|c| c[1].to_string()).collect();
+    let Some(objects) = scene.get("objects").and_then(|o| o.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for name in &names {
+        let Some(obj) = objects
+            .iter()
+            .find(|o| o.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
+        else {
+            continue;
+        };
+        let vec3 = |k: &str, d: [f64; 3]| {
+            obj.get(k)
+                .and_then(super::transform::parse_we_vec3)
+                .unwrap_or(d)
+        };
+        let field = |k: &str| obj.get(k).map(|v| v.get("value").unwrap_or(v));
+        let visible = field("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+        let scripts: serde_json::Map<String, serde_json::Value> =
+            ["origin", "angles", "scale", "visible", "alpha"]
+                .iter()
+                .filter_map(|k| {
+                    let src = obj.get(*k)?.get("script")?.as_str()?;
+                    Some((k.to_string(), serde_json::Value::String(src.to_string())))
+                })
+                .collect();
+        out.push(serde_json::json!({
+            "name": name,
+            "origin": vec3("origin", [0.0, 0.0, 0.0]),
+            "angles": vec3("angles", [0.0, 0.0, 0.0]),
+            "scale": vec3("scale", [1.0, 1.0, 1.0]),
+            "visible": visible,
+            "scripts": scripts,
+        }));
+    }
+    out
+}
+
 pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionResult> {
     let mut warnings = Vec::new();
     let title = project.title.as_deref().unwrap_or("Converted Wallpaper");
@@ -372,6 +418,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             .collect();
     let scene: WeScene = serde_json::from_str(&scene_json)
         .map_err(|e| anyhow::anyhow!("Failed to parse scene.json: {e}"))?;
+    let script_layers = serde_json::from_str::<serde_json::Value>(&scene_json)
+        .map(|v| script_layer_objects(&v))
+        .unwrap_or_default();
 
     // Determine canvas dimensions
     let (canvas_w, canvas_h) = {
@@ -849,6 +898,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         camera_shake: convert_camera_shake(scene_general, &mut warnings),
         media: false,
         disable_dmabuf: false,
+        script_layers,
         properties,
         loop_video: true,
         fit: VideoFit::Cover,
@@ -1651,6 +1701,26 @@ pub(super) fn crop_to_sprite_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_layers_are_the_objects_scripts_name() {
+        let scene = serde_json::json!({"objects": [
+            {"name": "SharedAngle1", "angles": "20 0 100", "visible": {"script": "export function update(v) { thisScene.getLayer(\"SharedAngle1\").angles = new Vec3(1, 2, 3); }", "value": false}},
+            {"name": "Unnamed", "origin": "1 2 3"},
+            {"name": "Tail", "effects": [{"passes": [{"constantshadervalues": {"point0": {"script": "let a = thisScene.getLayer('SharedOffset1');"}}}]}]},
+            {"name": "SharedOffset1", "angles": "0.1 0.2 0", "visible": false}
+        ]});
+        let layers = script_layer_objects(&scene);
+        let names: Vec<&str> = layers.iter().map(|l| l["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["SharedAngle1", "SharedOffset1"]);
+        assert_eq!(layers[0]["angles"], serde_json::json!([20.0, 0.0, 100.0]));
+        assert_eq!(layers[0]["visible"], false);
+        assert!(layers[0]["scripts"]["visible"]
+            .as_str()
+            .unwrap()
+            .contains("angles"));
+        assert_eq!(layers[1]["scripts"], serde_json::json!({}));
+    }
 
     fn composite_test_layer(id: &str, visible: bool) -> LayerDef {
         LayerDef {

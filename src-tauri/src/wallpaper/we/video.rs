@@ -53,6 +53,7 @@ pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         camera_shake: None,
         media: false,
         disable_dmabuf: false,
+        script_layers: Vec::new(),
         properties: HashMap::new(),
         loop_video: true,
         fit: VideoFit::Cover,

@@ -78,6 +78,7 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         camera_shake: None,
         media: false,
         disable_dmabuf: false,
+        script_layers: Vec::new(),
         properties,
         loop_video: true,
         fit: VideoFit::Cover,

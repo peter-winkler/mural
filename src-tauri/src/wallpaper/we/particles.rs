@@ -347,6 +347,37 @@ pub fn convert_particle_object(
 
     // Blending mode from the particle material JSON.
     // "translucent" = standard alpha-over compositing; anything else = additive.
+    let material_pass: Option<serde_json::Value> = particle_json
+        .get("material")
+        .and_then(|v| v.as_str())
+        .and_then(|mat_path| {
+            let mat_bytes = pkg
+                .read_file(mat_path)
+                .ok()
+                .flatten()
+                .or_else(|| std::fs::read(we_dir.join(mat_path)).ok())
+                .or_else(|| {
+                    super::assets::find_we_assets_dir()
+                        .and_then(|d| std::fs::read(d.parent()?.join(mat_path)).ok())
+                })?;
+            let mat: serde_json::Value = serde_json::from_slice(&mat_bytes).ok()?;
+            mat.get("passes")?.get(0).cloned()
+        });
+    // genericparticle's REFRACT combo multiplies the sprite by the scene
+    // behind it; `g_Overbright` scales its colour.
+    let refract = material_pass
+        .as_ref()
+        .and_then(|m| m.get("combos")?.get("REFRACT")?.as_i64())
+        .is_some_and(|v| v != 0);
+    let overbright = material_pass
+        .as_ref()
+        .and_then(|m| {
+            let v = m
+                .get("constantshadervalues")?
+                .get("ui_editor_properties_overbright")?;
+            v.get("value").unwrap_or(v).as_f64()
+        })
+        .unwrap_or(1.0);
     let is_additive = {
         let mat_blending = particle_json
             .get("material")
@@ -528,6 +559,103 @@ pub fn convert_particle_object(
     // Adds an additional random-direction velocity on top of velocityrandom.
     // WE's noise-coherent direction is approximated with a uniform random angle.
     // Speed is in px/s at scene resolution; convert to UV/s (divide by canvas_w for isotropy).
+    let find_op = |name: &str| {
+        particle_json
+            .get("operator")
+            .and_then(|v| v.as_array())
+            .and_then(|ops| {
+                ops.iter()
+                    .find(|e| e.get("name").and_then(|n| n.as_str()) == Some(name))
+            })
+    };
+    let drag = find_op("movement")
+        .and_then(|m| m.get("drag"))
+        .and_then(|v| v.as_f64())
+        .filter(|d| *d > 0.0);
+    let color_change = find_op("colorchange").map(|c| {
+        let v3 = |k: &str| {
+            let p: Vec<f64> = c
+                .get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("1 1 1")
+                .split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            [
+                p.first().copied().unwrap_or(1.0),
+                p.get(1).copied().unwrap_or(1.0),
+                p.get(2).copied().unwrap_or(1.0),
+            ]
+        };
+        let [r0, g0, b0] = v3("startvalue");
+        let [r1, g1, b1] = v3("endvalue");
+        let t = |k: &str, d: f64| c.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+        [
+            r0,
+            g0,
+            b0,
+            r1,
+            g1,
+            b1,
+            t("starttime", 0.0),
+            t("endtime", 1.0),
+        ]
+    });
+    // spritetrail: quads stretch along velocity, clamped in local units.
+    let trail = particle_json
+        .get("renderer")
+        .and_then(|v| v.as_array())
+        .and_then(|rs| {
+            rs.iter()
+                .find(|r| r.get("name").and_then(|n| n.as_str()) == Some("spritetrail"))
+        })
+        .map(|r| {
+            let f = |k: &str, d: f64| r.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+            [
+                f("length", 0.05),
+                f("maxlength", 10.0),
+                f("minlength", 0.0),
+                cos_a * obj_sx / canvas_w,
+                -sin_a * obj_sy / canvas_w,
+                -sin_a * obj_sx / canvas_h,
+                -cos_a * obj_sy / canvas_h,
+                canvas_h / 1080.0,
+            ]
+        });
+    // The definition the harness simulates natively, in object-local units.
+    let we_sim = {
+        let [ox, oy, _] =
+            parse_we_vec3(&obj.origin).unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
+        let list = |k: &str| {
+            particle_json
+                .get(k)
+                .cloned()
+                .filter(|v| v.is_array())
+                .unwrap_or_else(|| serde_json::json!([]))
+        };
+        serde_json::json!({
+            "model": [
+                cos_a * obj_sx / canvas_w,
+                -sin_a * obj_sy / canvas_w,
+                -sin_a * obj_sx / canvas_h,
+                -cos_a * obj_sy / canvas_h,
+                ox / canvas_w,
+                1.0 - oy / canvas_h,
+            ],
+            "sizeK": WE_PARTICLE_SIZE_FACTOR * 1080.0 / canvas_h,
+            "objAngle": obj_z_angle,
+            "maxcount": count,
+            "emitter": list("emitter"),
+            "initializer": list("initializer"),
+            "operator": list("operator"),
+            "renderer": list("renderer"),
+            "controlpoint": list("controlpoint"),
+            "override": inst,
+            "starttime": particle_json.get("starttime").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            "refract": refract,
+            "overbright": overbright,
+        })
+    };
     let turb_speed: Option<[f64; 2]> = find_init("turbulentvelocityrandom").and_then(|e| {
         let mn = e.get("speedmin").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let mx = e.get("speedmax").and_then(|v| v.as_f64()).unwrap_or(mn);
@@ -593,6 +721,10 @@ pub fn convert_particle_object(
         }),
         angular_velocity,
         turb_speed,
+        trail,
+        drag,
+        color_change,
+        we: Some(we_sim),
     };
 
     if sprite_cols > 1 || sprite_rows > 1 {
@@ -1347,6 +1479,10 @@ mod tests {
             birth_angle: None,
             angular_velocity: None,
             turb_speed: None,
+            trail: None,
+            drag: None,
+            color_change: None,
+            we: None,
         };
         let glsl = generate_particle_glsl(&config, false, 1, 1, None, true, false, false);
         assert!(glsl.contains("void main()"));
@@ -1380,6 +1516,10 @@ mod tests {
             birth_angle: None,
             angular_velocity: None,
             turb_speed: None,
+            trail: None,
+            drag: None,
+            color_change: None,
+            we: None,
         };
         let glsl = generate_particle_glsl(&config, true, 1, 1, None, true, false, false);
         assert!(glsl.contains("texture(iChannel0, spriteUV)")); // sprite sampling
@@ -1512,6 +1652,17 @@ mod tests {
         assert_eq!(cfg.count, 30);
         assert!((cfg.lifetime[0] - 3.0).abs() < 1e-6);
         assert!((cfg.lifetime[1] - 6.0).abs() < 1e-6);
+        // The harness simulates the WE definition natively: local units map
+        // through the object's scale and canvas position (centre) to UV.
+        let we = cfg.we.expect("native WE particle definition");
+        let model: Vec<f64> = serde_json::from_value(we["model"].clone()).unwrap();
+        let want = [-2.0 / 1920.0, 0.0, 0.0, -1.0 / 1080.0, 0.5, 0.5];
+        for (got, want) in model.iter().zip(want) {
+            assert!((got - want).abs() < 1e-9, "{model:?}");
+        }
+        assert_eq!(we["maxcount"], 30);
+        assert_eq!(we["emitter"], serde_json::json!([]));
+        assert!((we["sizeK"].as_f64().unwrap() - WE_PARTICLE_SIZE_FACTOR).abs() < 1e-9);
     }
 }
 

@@ -752,6 +752,18 @@ pub async fn convert_workshop_wallpaper(
     })
     .await
     .map_cmd_err("Task panicked during wallpaper conversion")?
+    .map(|mut result| {
+        // Converter diagnostics drown out what the wallpaper actually loses.
+        let (notes, losses): (Vec<_>, Vec<_>) = result
+            .warnings
+            .drain(..)
+            .partition(|w| crate::wallpaper::we::is_conversion_note(w));
+        for note in &notes {
+            log::debug!("WE conversion: {note}");
+        }
+        result.warnings = losses;
+        result
+    })
     .map_err(|e| format!("Conversion failed: {e}"))
 }
 
@@ -827,7 +839,7 @@ fn build_web_params_query(
                 PropertyDef::Toggle { default, .. } => format!("{default}"),
                 PropertyDef::Color { default, .. } => urlencoding::encode(default).into_owned(),
                 PropertyDef::Select { default, .. } => urlencoding::encode(default).into_owned(),
-                PropertyDef::Text { .. } => return None, // decorative, skip
+                PropertyDef::Text { .. } | PropertyDef::Vector { .. } => return None, // not user controls
             };
             Some(format!("{}={v}", urlencoding::encode(k)))
         })

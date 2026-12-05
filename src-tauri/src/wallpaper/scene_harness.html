@@ -55,6 +55,8 @@
 
   // Default property values: "layerId.key" -> defaultValue
   var PROP_VALS = {{PROPERTY_VALUES_JSON}};
+  // Scene objects scripts look up by name (thisScene.getLayer).
+  var SCRIPT_LAYERS = {{SCRIPT_LAYERS_JSON}};
 
   // ── WebGL init ───────────────────────────────────────────────────────────────
 
@@ -327,6 +329,9 @@
     "uniform vec2 uCellScale;",
     "in float aInstAngle;",    // rotation in radians
     "uniform vec2 uViewport;", // canvas W, H
+    "in vec4 aInstAxes;",      // spritetrail: quad x and y axes in NDC
+    "in vec2 aInstVRange;",    // rope segment: texture v at its two ends
+    "uniform int uTrail;",
     "out vec2 vUv;",
     "out vec4 vColor;",
     "out float vFrame;",
@@ -336,8 +341,10 @@
     "  float cosA = cos(aInstAngle), sinA = sin(aInstAngle);",
     "  vec2 corner = aPos * uCellScale;",
     "  vec2 rotated = vec2(corner.x * cosA - corner.y * sinA, corner.x * sinA + corner.y * cosA);",
-    "  vec2 p = aInstPos + rotated * vec2(hw, sz) * 0.5;",
+    "  vec2 p = uTrail >= 1 ? aInstPos + aPos.x * aInstAxes.xy + aPos.y * aInstAxes.zw",
+    "                       : aInstPos + rotated * vec2(hw, sz) * 0.5;",
     "  vUv = aPos * 0.5 + 0.5;",
+    "  if (uTrail == 2) vUv.y = mix(aInstVRange.x, aInstVRange.y, vUv.y);",
     "  vColor = vec4(aInstColor, aInstAlpha);",
     "  vFrame = aInstFrame;",
     "  gl_Position = vec4(p, 0.0, 1.0);",
@@ -354,6 +361,9 @@
     "uniform int uHasSprite;",
     "uniform int uSprCols;",
     "uniform int uSprRows;",
+    "uniform int uRefract;",          // genericparticle REFRACT: tint by the scene behind
+    "uniform sampler2D uScene;",
+    "uniform float uOverbright;",
     "out vec4 fragColor;",
     "void main(){",
     "  vec2 uv=vUv;",
@@ -375,6 +385,8 @@
     "    float a=1.0-smoothstep(0.7,1.0,d);",
     "    col=vec4(vColor.rgb,vColor.a*a);",
     "  }",
+    "  if(uRefract==1) col.rgb*=texture(uScene,gl_FragCoord.xy/vec2(textureSize(uScene,0))).rgb;",
+    "  col.rgb*=uOverbright;",
     "  fragColor=col;",
     "}"
   ].join("\n");
@@ -505,6 +517,12 @@
       aInstColor: gl.getAttribLocation(p, "aInstColor"),
       aInstFrame: gl.getAttribLocation(p, "aInstFrame"),
       aInstAngle: gl.getAttribLocation(p, "aInstAngle"),
+      aInstAxes:  gl.getAttribLocation(p, "aInstAxes"),
+      aInstVRange: gl.getAttribLocation(p, "aInstVRange"),
+      uTrail:     gl.getUniformLocation(p, "uTrail"),
+      uRefract:   gl.getUniformLocation(p, "uRefract"),
+      uScene:     gl.getUniformLocation(p, "uScene"),
+      uOverbright: gl.getUniformLocation(p, "uOverbright"),
       uCellScale: gl.getUniformLocation(p, "uCellScale"),
       uViewport:  gl.getUniformLocation(p, "uViewport"),
       uSprite:    gl.getUniformLocation(p, "uSprite"),
@@ -1050,6 +1068,493 @@
   //   [0]x  [1]y  [2]vx  [3]vy  [4]age  [5]lifetime  [6]size  [7]sizeEnd  [8]frameSeed
   //   [9]angle  [10]angVel
 
+  // ── WE-native particle simulation ──────────────────────────────────────────
+  // Simulates a WE particle definition the way WE defines it: particles live in
+  // object-local units (y up); emitters place them, initializers set their
+  // starting values, and each frame the operators run in authored order on
+  // values reset to those starting values. `model` maps local units to UV.
+  function _weRaw(v) { return (v && typeof v === "object" && !Array.isArray(v) && "value" in v) ? v.value : v; }
+  function _weNum(v, d) {
+    v = _weRaw(v);
+    if (typeof v === "string") v = parseFloat(v);
+    return (typeof v === "number" && isFinite(v)) ? v : d;
+  }
+  // A WE vector; a bare number is `scalarAxis`'s component (or all three).
+  function _weVec(v, d, scalarAxis) {
+    v = _weRaw(v);
+    if (typeof v === "number") {
+      if (scalarAxis == null) return [v, v, v];
+      var r = [0, 0, 0]; r[scalarAxis] = v; return r;
+    }
+    if (typeof v === "string") v = v.trim().split(/\s+/).map(parseFloat);
+    if (Array.isArray(v) && v.length) {
+      if (v.length === 1) return _weVec(v[0], d, scalarAxis);
+      return [isFinite(v[0]) ? +v[0] : 0, isFinite(v[1]) ? +v[1] : 0, isFinite(v[2]) ? +v[2] : 0];
+    }
+    return d.slice();
+  }
+  function _weRand(a, b) { return a + Math.random() * (b - a); }
+  function _weGauss() {
+    var u = 1 - Math.random(), v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  // WE's value-over-life ramp: held at the ends, linear between.
+  function _weFade(life, st, et, sv, ev) {
+    if (life <= st) return sv;
+    if (life > et) return ev;
+    return sv + (ev - sv) * (life - st) / Math.max(et - st, 1e-6);
+  }
+  // A smooth divergence-free-ish flow field standing in for WE's curl noise.
+  function _weCurl(x, y, z) {
+    var a = Math.sin(y * 1.7 + Math.cos(z * 1.3)) + Math.sin(z * 0.9 + 2.1);
+    var b = Math.sin(z * 1.9 + Math.cos(x * 1.1)) + Math.sin(x * 0.7 + 4.3);
+    var c = Math.sin(x * 1.5 + Math.cos(y * 1.2)) + Math.sin(y * 0.8 + 1.7);
+    return [a, b, c];
+  }
+
+  function WeParticleSim(def, cap, pc) {
+    this.def = def;
+    this.pc = pc;
+    this.cap = cap;
+    var m = def.model;
+    this.m = m;
+    var det = m[0] * m[3] - m[1] * m[2];
+    this.mi = Math.abs(det) > 1e-15 ? [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det] : null;
+    var ov = def.override || {};
+    this.ov = {
+      alpha: _weNum(ov.alpha, 1), size: _weNum(ov.size, 1), speed: _weNum(ov.speed, 1),
+      lifetime: _weNum(ov.lifetime, 1), rate: _weNum(ov.rate, 1), brightness: _weNum(ov.brightness, 1),
+      color: ov.color != null ? _weVec(ov.color, [255, 255, 255]).map(function (c) { return c / 255; })
+           : (ov.colorn != null ? _weVec(ov.colorn, [1, 1, 1]) : null)
+    };
+    // Per-particle state.
+    var F = function () { return new Float32Array(cap); };
+    this.px = F(); this.py = F(); this.pz = F();
+    this.vx = F(); this.vy = F(); this.vz = F();
+    this.rot = F(); this.av = F();
+    this.life = F(); this.age = F();   // initial lifetime, seconds lived
+    this.size0 = F(); this.alpha0 = F(); this.r0 = F(); this.g0 = F(); this.b0 = F();
+    this.size = F(); this.alpha = F(); this.r = F(); this.g = F(); this.b = F();
+    this.seed = F();
+    this.born = new Float64Array(cap);
+    this.bornSeq = 0;
+    this.alive = new Uint8Array(cap);
+    // Rope renderers: "rope" strings the particles together in birth order;
+    // "ropetrail" draws each particle's recent path, at most `maxlength`
+    // points no older than `length` seconds (genericropeparticle).
+    var rd = (def.renderer || [])[0] || {};
+    this.rope = rd.name === "rope" || rd.name === "ropetrail" ? rd.name : null;
+    if (this.rope === "ropetrail") {
+      this.hcap = Math.min(Math.max(Math.round(_weNum(rd.maxlength, 10)), 2), 64);
+      this.hage = _weNum(rd.length, 0);
+      this.hx = new Float32Array(cap * this.hcap); this.hy = new Float32Array(cap * this.hcap);
+      this.hs = new Float32Array(cap * this.hcap); this.ht = new Float32Array(cap * this.hcap);
+      this.hn = new Uint8Array(cap); this.hh = new Uint8Array(cap);
+    }
+    this.nAlive = 0;
+    this.time = 0;
+    this._next = 0;
+    this.emitters = (def.emitter || []).map(function (e) {
+      var dmin = _weVec(e.distancemin, [0, 0, 0]), dmax = _weVec(e.distancemax, [256, 256, 256]);
+      return {
+        box: e.name === "boxrandom",
+        rate: _weNum(e.rate, 5) * this.ov.rate,
+        origin: _weVec(e.origin, [0, 0, 0]),
+        dirs: _weVec(e.directions, [1, 1, 0]),
+        sign: _weVec(e.sign, [0, 0, 0]),
+        dmin: dmin, dmax: dmax,
+        smin: _weNum(e.speedmin, 0), smax: _weNum(e.speedmax, 0),
+        instant: _weNum(e.instantaneous, 0),
+        duration: _weNum(e.duration, 0),
+        credit: 0, fired: false
+      };
+    }, this);
+    this.inits = def.initializer || [];
+    // Operators, with per-particle oscillator storage where they need it.
+    this.ops = (def.operator || []).map(function (o) {
+      var r = { name: o.name, o: o };
+      if (/^oscillate/.test(o.name || "")) {
+        var n = o.name === "oscillateposition" ? 3 : 1;
+        r.freq = new Float32Array(cap * n); r.phase = new Float32Array(cap * n); r.amp = new Float32Array(cap * n);
+        r.n = n;
+        r.fmin = _weNum(o.frequencymin, 0);
+        r.fmax = _weNum(o.frequencymax, o.name === "oscillateposition" ? 5 : 10);
+        if (r.fmax === 0) r.fmax = r.fmin;
+        var sdef = o.name === "oscillatesize" ? [0.8, 1.2] : [0, 1];
+        r.smin = _weNum(o.scalemin, sdef[0]); r.smax = _weNum(o.scalemax, sdef[1]);
+        r.pmin = _weNum(o.phasemin, 0); r.pmax = _weNum(o.phasemax, 2 * Math.PI);
+        r.mask = _weVec(o.mask, [1, 1, 0]);
+      } else if (o.name === "turbulence") {
+        r.speed = _weRand(_weNum(o.speedmin, 500), _weNum(o.speedmax, 1000));
+        r.phase = _weRand(_weNum(o.phasemin, 0), _weNum(o.phasemax, 0));
+      }
+      return r;
+    });
+    // Control points: local offsets; `flags & 1` follows the pointer.
+    this.cps = [];
+    for (var ci = 0; ci < 8; ci++) this.cps.push({ off: [0, 0, 0], mouse: false });
+    (def.controlpoint || []).forEach(function (c) {
+      var id = _weNum(c.id, 0) | 0;
+      if (id < 0 || id > 7) return;
+      this.cps[id] = { off: _weVec(c.offset, [0, 0, 0]), mouse: (_weNum(c.flags, 0) & 1) === 1 };
+    }, this);
+    // Warm up to a steady state (plus the authored start time).
+    var warm = Math.min(_weNum(def.starttime, 0) + 5, 12);
+    for (var t = 0; t < warm; t += 1 / 30) this.update(1 / 30);
+  }
+
+  // A control point in local units, or null when it follows a pointer that
+  // has not moved.
+  WeParticleSim.prototype._cp = function (i) {
+    var c = this.cps[(i | 0) & 7];
+    if (!c.mouse) return c.off;
+    if (!mouseSeen || !this.mi) return null;
+    var u = px / W - this.m[4], v = py / H - this.m[5];
+    return [this.mi[0] * u + this.mi[1] * v, this.mi[2] * u + this.mi[3] * v, 0];
+  };
+
+  WeParticleSim.prototype._spawn = function (e) {
+    var i = -1;
+    for (var k = 0; k < this.cap; k++) {
+      var j = (this._next + k) % this.cap;
+      if (!this.alive[j]) { i = j; break; }
+    }
+    if (i < 0) return false;
+    this._next = (i + 1) % this.cap;
+    var x, y, z;
+    if (e.box) {
+      var p = [0, 0, 0];
+      for (var a = 0; a < 3; a++) {
+        p[a] = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[a], e.dmax[a]) * e.dirs[a];
+      }
+      x = p[0]; y = p[1]; z = p[2];
+    } else {
+      var r = e.dmin[0] + Math.cbrt(Math.random()) * (e.dmax[0] - e.dmin[0]);
+      var gx = e.dirs[0] > 0 ? _weGauss() * e.dirs[0] : 0;
+      var gy = e.dirs[1] > 0 ? _weGauss() * e.dirs[1] : 0;
+      var gz = e.dirs[2] > 0 ? _weGauss() * e.dirs[2] : 0;
+      var gn = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
+      x = r * gx / gn; y = r * gy / gn; z = r * gz / gn;
+      if (e.sign[0]) x = Math.abs(x) * e.sign[0];
+      if (e.sign[1]) y = Math.abs(y) * e.sign[1];
+      if (e.sign[2]) z = Math.abs(z) * e.sign[2];
+    }
+    var n = Math.sqrt(x * x + y * y + z * z), sp = _weRand(e.smin, e.smax);
+    this.vx[i] = n > 0 ? sp * x / n : 0; this.vy[i] = n > 0 ? sp * y / n : 0; this.vz[i] = n > 0 ? sp * z / n : 0;
+    this.px[i] = x + e.origin[0]; this.py[i] = y + e.origin[1]; this.pz[i] = z + e.origin[2];
+    this.rot[i] = 0; this.av[i] = 0;
+    this.life[i] = 1; this.age[i] = 0;
+    this.size0[i] = 20; this.alpha0[i] = 1;
+    this.r0[i] = 1; this.g0[i] = 1; this.b0[i] = 1;
+    this.seed[i] = Math.random();
+    this.born[i] = this.bornSeq++;
+    if (this.hn) { this.hn[i] = 0; this.hh[i] = 0; }
+    for (var q = 0; q < this.inits.length; q++) this._init(this.inits[q], i);
+    var ov = this.ov;
+    this.life[i] *= ov.lifetime;
+    this.alpha0[i] *= ov.alpha;
+    this.size0[i] *= ov.size;
+    this.vx[i] *= ov.speed; this.vy[i] *= ov.speed; this.vz[i] *= ov.speed;
+    if (ov.color) { this.r0[i] = ov.color[0]; this.g0[i] = ov.color[1]; this.b0[i] = ov.color[2]; }
+    if (ov.brightness !== 1) { this.r0[i] *= ov.brightness; this.g0[i] *= ov.brightness; this.b0[i] *= ov.brightness; }
+    if (!(this.life[i] > 0)) return true;
+    this.alive[i] = 1;
+    this.nAlive++;
+    for (var o = 0; o < this.ops.length; o++) {
+      var op = this.ops[o];
+      if (!op.freq) continue;
+      for (var d = 0; d < op.n; d++) {
+        op.freq[i * op.n + d] = _weRand(op.fmin, op.fmax);
+        op.phase[i * op.n + d] = op.pmax > op.pmin ? _weRand(op.pmin, op.pmax) : op.pmin;
+        op.amp[i * op.n + d] = _weRand(op.smin, op.smax);
+      }
+    }
+    return true;
+  };
+
+  WeParticleSim.prototype._init = function (it, i) {
+    var r, mn, mx, ex, t;
+    switch (it.name) {
+      case "colorrandom":
+        mn = _weVec(it.min, [0, 0, 0]);
+        mx = it.max != null ? _weVec(it.max, [255, 255, 255]) : mn;
+        t = Math.random();
+        this.r0[i] = (mn[0] + (mx[0] - mn[0]) * t) / 255;
+        this.g0[i] = (mn[1] + (mx[1] - mn[1]) * t) / 255;
+        this.b0[i] = (mn[2] + (mx[2] - mn[2]) * t) / 255;
+        break;
+      case "lifetimerandom":
+      case "sizerandom":
+      case "alpharandom":
+        var dd = it.name === "lifetimerandom" ? [0, 1] : it.name === "sizerandom" ? [0, 20] : [0.05, 1];
+        mn = _weNum(it.min, dd[0]); mx = _weNum(it.max, dd[1]); ex = _weNum(it.exponent, 1);
+        t = Math.random(); if (ex !== 1) t = Math.pow(t, ex);
+        r = mn + (mx - mn) * t;
+        if (it.name === "lifetimerandom") this.life[i] = r;
+        else if (it.name === "sizerandom") this.size0[i] = r;
+        else this.alpha0[i] = r;
+        break;
+      case "velocityrandom":
+        mn = _weVec(it.min, [-32, -32, 0]); mx = _weVec(it.max, [32, 32, 0]);
+        this.vx[i] += _weRand(mn[0], mx[0]); this.vy[i] += _weRand(mn[1], mx[1]); this.vz[i] += _weRand(mn[2], mx[2]);
+        break;
+      case "rotationrandom":
+        mn = _weVec(it.min, [0, 0, 0], 2); mx = _weVec(it.max, [0, 0, 2 * Math.PI], 2);
+        this.rot[i] += _weRand(mn[2], mx[2]);
+        break;
+      case "angularvelocityrandom":
+        mn = _weVec(it.min, [0, 0, -5], 2); mx = _weVec(it.max, [0, 0, 5], 2);
+        this.av[i] += _weRand(mn[2], mx[2]);
+        break;
+      case "turbulentvelocityrandom":
+        // A random direction within `scale` half-turns of `forward`,
+        // turned by `offset`, at a random speed.
+        var fw = _weVec(it.forward, [0, 1, 0]);
+        var base = Math.atan2(fw[1], fw[0]) + _weNum(it.offset, 0);
+        var spread = Math.min(Math.max(_weNum(it.scale, 1), 0), 2) * Math.PI * 0.5;
+        var ang = base + _weRand(-spread, spread);
+        var s = _weRand(_weNum(it.speedmin, 100), _weNum(it.speedmax, 250));
+        this.vx[i] += Math.cos(ang) * s; this.vy[i] += Math.sin(ang) * s;
+        break;
+      case "positionoffsetrandom":
+        var dist = _weNum(it.distance, 0) * Math.cbrt(Math.random()), pa = Math.random() * 2 * Math.PI;
+        this.px[i] += Math.cos(pa) * dist; this.py[i] += Math.sin(pa) * dist;
+        break;
+    }
+  };
+
+  WeParticleSim.prototype._emit = function (dt) {
+    for (var k = 0; k < this.emitters.length; k++) {
+      var e = this.emitters[k];
+      if (e.duration > 0 && this.time > e.duration) continue;
+      var n;
+      if (e.instant > 0 && !e.fired) {
+        n = e.instant;   // an instantaneous burst on the first frame
+        e.fired = true;
+      } else {
+        e.credit += e.rate * dt;
+        n = Math.floor(e.credit);
+        e.credit -= n;
+      }
+      for (var j = 0; j < n; j++) if (!this._spawn(e)) { e.credit = 0; break; }
+    }
+  };
+
+  WeParticleSim.prototype.update = function (dt) {
+    if (!(dt > 0)) return;
+    dt = Math.min(dt, 0.1);
+    this.time += dt;
+    this._emit(dt);
+    var ops = this.ops, cap = this.cap, ov = this.ov;
+    for (var i = 0; i < cap; i++) {
+      if (!this.alive[i]) continue;
+      this.age[i] += dt;
+      if (this.age[i] >= this.life[i]) { this.alive[i] = 0; this.nAlive--; continue; }
+      var life = this.age[i] / this.life[i], lived = this.age[i];
+      var size = this.size0[i], alpha = this.alpha0[i];
+      var cr = this.r0[i], cg = this.g0[i], cb = this.b0[i];
+      for (var k = 0; k < ops.length; k++) {
+        var op = ops[k], o = op.o, f, c, dx, dy, dz, dist;
+        switch (op.name) {
+          case "movement":
+            if (!op.g) { op.g = _weVec(o.gravity, [0, 0, 0]); op.drag = _weNum(o.drag, 0); }
+            this.vx[i] += op.g[0] * ov.speed * dt; this.vy[i] += op.g[1] * ov.speed * dt; this.vz[i] += op.g[2] * ov.speed * dt;
+            this.px[i] += this.vx[i] * dt; this.py[i] += this.vy[i] * dt; this.pz[i] += this.vz[i] * dt;
+            if (op.drag > 0) {
+              f = Math.max(0, 1 - op.drag * dt);
+              this.vx[i] *= f; this.vy[i] *= f; this.vz[i] *= f;
+            }
+            break;
+          case "angularmovement":
+            if (!op.f) { op.f = _weVec(o.force, [0, 0, 0], 2); op.drag = _weNum(o.drag, 0); }
+            this.av[i] += op.f[2] * dt;
+            this.rot[i] += this.av[i] * dt;
+            if (op.drag > 0) this.av[i] *= Math.max(0, 1 - op.drag * dt);
+            break;
+          case "sizechange":
+            size *= _weFade(life, _weNum(o.starttime, 0), _weNum(o.endtime, 1), _weNum(o.startvalue, 1), _weNum(o.endvalue, 0));
+            break;
+          case "alphachange":
+            alpha *= _weFade(life, _weNum(o.starttime, 0), _weNum(o.endtime, 1), _weNum(o.startvalue, 1), _weNum(o.endvalue, 0));
+            break;
+          case "alphafade":
+            var fi = _weNum(o.fadeintime, 0.5), fo = _weNum(o.fadeouttime, 0.5);
+            if (life < fi) alpha *= fi > 1e-6 ? life / fi : 1;
+            else if (life > fo) alpha *= fo < 1 - 1e-6 ? (1 - life) / (1 - fo) : 1;
+            break;
+          case "colorchange":
+            if (!op.sv) { op.sv = _weVec(o.startvalue, [1, 1, 1]); op.ev = _weVec(o.endvalue, [1, 1, 1]); }
+            var st = _weNum(o.starttime, 0), et = _weNum(o.endtime, 1);
+            cr *= _weFade(life, st, et, op.sv[0], op.ev[0]);
+            cg *= _weFade(life, st, et, op.sv[1], op.ev[1]);
+            cb *= _weFade(life, st, et, op.sv[2], op.ev[2]);
+            break;
+          case "oscillatealpha":
+          case "oscillatesize":
+            c = (Math.cos(op.freq[i] * lived + op.phase[i]) + 1) * 0.5;
+            f = op.smin + (op.smax - op.smin) * c;
+            if (op.name === "oscillatealpha") alpha *= f; else size *= f;
+            break;
+          case "oscillateposition":
+            for (var a = 0; a < 3; a++) {
+              if (op.mask[a] < 0.01) continue;
+              var w = op.freq[i * 3 + a];
+              var mv = -op.amp[i * 3 + a] * w * Math.sin(w * lived + op.phase[i * 3 + a]) * dt;
+              if (a === 0) this.px[i] += mv; else if (a === 1) this.py[i] += mv; else this.pz[i] += mv;
+            }
+            break;
+          case "turbulence":
+            if (!op.mask) { op.mask = _weVec(o.mask, [1, 1, 0]); op.scale = _weNum(o.scale, 0.01); op.ts = _weNum(o.timescale, 20); }
+            var sc = op.scale * 2;
+            var cv = _weCurl((this.px[i] + op.phase + op.ts * this.time) * sc, this.py[i] * sc, this.pz[i] * sc);
+            var cx = cv[0] * op.mask[0], cy = cv[1] * op.mask[1], cz = cv[2] * op.mask[2];
+            var cn = Math.sqrt(cx * cx + cy * cy + cz * cz);
+            // WE's turbulence is closed source; at the authored speed the
+            // field swept spark clouds across whole scenes. A twentieth of
+            // it matched the WE references (1180799783, 2817688134, 2819207416).
+            if (cn > 1e-9) {
+              f = op.speed * 0.05 * dt / cn;
+              this.vx[i] += cx * f; this.vy[i] += cy * f; this.vz[i] += cz * f;
+            }
+            break;
+          case "vortex":
+          case "vortex_v2":
+            var vc = this._cp(_weNum(o.controlpoint, 0));
+            if (!vc) break;
+            if (!op.ax) {
+              op.ax = _weVec(o.axis, [0, 0, 1]); op.off = _weVec(o.offset, [0, 0, 0]);
+              op.di = _weNum(o.distanceinner, 500); op.dout = _weNum(o.distanceouter, 650);
+              op.si = _weNum(o.speedinner, 2500); op.so = _weNum(o.speedouter, 0);
+            }
+            dx = this.px[i] - vc[0] - op.off[0]; dy = this.py[i] - vc[1] - op.off[1];
+            dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 1e-6) break;
+            var spd = dist < op.di ? op.si : dist > op.dout ? op.so
+              : op.si + (op.so - op.si) * (dist - op.di) / (op.dout - op.di + 0.1);
+            var sgn = (op.name === "vortex" ? -1 : 1) * (op.ax[2] >= 0 ? 1 : -1);
+            this.vx[i] += sgn * -dy / dist * spd * dt; this.vy[i] += sgn * dx / dist * spd * dt;
+            break;
+          case "controlpointattract":
+          case "controlpointforce":
+            var ac = this._cp(_weNum(o.controlpoint, 0));
+            if (!ac) break;
+            if (!op.org) op.org = _weVec(o.origin, [0, 0, 0]);
+            dx = ac[0] + op.org[0] - this.px[i]; dy = ac[1] + op.org[1] - this.py[i]; dz = ac[2] + op.org[2] - this.pz[i];
+            dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist >= _weNum(o.threshold, 512) || dist < 1e-9) break;
+            f = _weNum(o.scale, 512) * (op.name === "controlpointforce" ? -1 : 1) * dt / dist;
+            this.vx[i] += dx * f; this.vy[i] += dy * f; this.vz[i] += dz * f;
+            break;
+        }
+      }
+      this.size[i] = size; this.alpha[i] = alpha;
+      this.r[i] = cr; this.g[i] = cg; this.b[i] = cb;
+      if (this.hn) {
+        var hc = this.hcap, h = this.hh[i], hb = i * hc + h;
+        this.hx[hb] = this.px[i]; this.hy[hb] = this.py[i]; this.hs[hb] = size; this.ht[hb] = this.time;
+        this.hh[i] = (h + 1) % hc;
+        if (this.hn[i] < hc) this.hn[i]++;
+      }
+    }
+  };
+
+  // One rope segment from local (x0, y0) to (x1, y1), `hw` local units to
+  // either side, texture v running v0 -> v1 along it.
+  WeParticleSim.prototype._segment = function (inst, n, x0, y0, x1, y1, hw, v0, v1, i) {
+    var m = this.m, dx = x1 - x0, dy = y1 - y0, l = Math.sqrt(dx * dx + dy * dy);
+    if (l < 1e-6) return false;
+    var rx = -dy / l * hw, ry = dx / l * hw, cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+    var ib = n * 15;
+    inst[ib + 0] = (m[0] * cx + m[1] * cy + m[4]) * 2.0 - 1.0;
+    inst[ib + 1] = 1.0 - (m[2] * cx + m[3] * cy + m[5]) * 2.0;
+    inst[ib + 2] = 0;
+    inst[ib + 3] = Math.min(Math.max(this.alpha[i], 0), 1);
+    inst[ib + 4] = this.r[i]; inst[ib + 5] = this.g[i]; inst[ib + 6] = this.b[i];
+    inst[ib + 7] = 0; inst[ib + 8] = 0;
+    inst[ib + 9]  = (m[0] * rx + m[1] * ry) * 2.0;
+    inst[ib + 10] = -(m[2] * rx + m[3] * ry) * 2.0;
+    inst[ib + 11] = (m[0] * dx + m[1] * dy);
+    inst[ib + 12] = -(m[2] * dx + m[3] * dy);
+    inst[ib + 13] = v0; inst[ib + 14] = v1;
+    return true;
+  };
+
+  WeParticleSim.prototype._fillRope = function (ps) {
+    var need = this.rope === "ropetrail" ? this.cap * (this.hcap - 1) : this.cap;
+    if (ps.instanceData.length < need * 15) ps.instanceData = new Float32Array(need * 15);
+    var inst = ps.instanceData, n = 0, i, k;
+    if (this.rope === "rope") {
+      var order = [];
+      for (i = 0; i < this.cap; i++) if (this.alive[i]) order.push(i);
+      var born = this.born;
+      order.sort(function (a, b) { return born[a] - born[b]; });
+      var L = Math.max(order.length - 1, 1);
+      for (k = 1; k < order.length; k++) {
+        var a = order[k - 1], b = order[k];
+        if (this._segment(inst, n, this.px[a], this.py[a], this.px[b], this.py[b],
+                          0.5 * this.size[b], 1 - (k - 1) / L, 1 - k / L, b)) n++;
+      }
+      return n;
+    }
+    var hc = this.hcap;
+    for (i = 0; i < this.cap; i++) {
+      if (!this.alive[i] || this.hn[i] < 2) continue;
+      // Points newest first, dropping those older than `length` (two kept).
+      var cnt = this.hn[i], head = (this.hh[i] + hc - 1) % hc, t0 = this.ht[i * hc + head];
+      var use = cnt;
+      if (this.hage > 0) for (k = 2; k < cnt; k++) {
+        if (t0 - this.ht[i * hc + (head - k + hc * 2) % hc] > this.hage) { use = k; break; }
+      }
+      for (k = 1; k < use; k++) {
+        var pn = i * hc + (head - k + 1 + hc * 2) % hc, po = i * hc + (head - k + hc * 2) % hc;
+        if (this._segment(inst, n, this.hx[pn], this.hy[pn], this.hx[po], this.hy[po],
+                          0.5 * this.hs[pn], (k - 1) / (use - 1), k / (use - 1), i)) n++;
+      }
+    }
+    return n;
+  };
+
+  // Writes the live particles as harness instances; returns how many.
+  WeParticleSim.prototype.fill = function (ps, trail, tRatio) {
+    if (this.rope) return this._fillRope(ps);
+    var inst = ps.instanceData;
+    var m = this.m, pc = this.pc, k = this.def.sizeK, oa = this.def.objAngle || 0;
+    var totalFrames = pc.sprCols * pc.sprRows, n = 0;
+    for (var i = 0; i < this.cap; i++) {
+      if (!this.alive[i]) continue;
+      var x = this.px[i], y = this.py[i];
+      var life = this.age[i] / this.life[i];
+      var ib = n * 15;
+      inst[ib + 13] = 0; inst[ib + 14] = 1;
+      inst[ib + 0] = (m[0] * x + m[1] * y + m[4]) * 2.0 - 1.0;
+      inst[ib + 1] = 1.0 - (m[2] * x + m[3] * y + m[5]) * 2.0;
+      inst[ib + 2] = this.size[i] * k;
+      inst[ib + 3] = Math.min(Math.max(this.alpha[i], 0), 1);
+      inst[ib + 4] = this.r[i]; inst[ib + 5] = this.g[i]; inst[ib + 6] = this.b[i];
+      inst[ib + 7] = (pc.isSequence && totalFrames > 1)
+        ? Math.floor(life * totalFrames) % totalFrames
+        : Math.floor(this.seed[i] * totalFrames);
+      inst[ib + 8] = this.rot[i] + oa;
+      if (trail) {
+        // genericparticle TRAILRENDERER: up axis along the local velocity,
+        // clamp(speed * length, min, max) long; right axis perpendicular.
+        var vx = this.vx[i], vy = this.vy[i];
+        var spd = Math.sqrt(vx * vx + vy * vy);
+        if (spd < 1e-9) continue;
+        var tl = Math.max(trail[2], Math.min(spd * trail[0], trail[1]));
+        var lsz = 0.5 * this.size[i];
+        var px_ = -vy / spd * lsz, py_ = vx / spd * lsz;
+        var uk = lsz * tl * tRatio / spd;
+        inst[ib + 9]  = (m[0] * px_ + m[1] * py_) * 2.0;
+        inst[ib + 10] = -(m[2] * px_ + m[3] * py_) * 2.0;
+        inst[ib + 11] = (m[0] * vx + m[1] * vy) * uk * 2.0;
+        inst[ib + 12] = -(m[2] * vx + m[3] * vy) * uk * 2.0;
+      }
+      n++;
+    }
+    return n;
+  };
+
   function ParticleSystem(layer) {
     var pc = layer.particleConfig;
     this.layer = layer;
@@ -1082,9 +1587,10 @@
     this.birthCredit = 0;
     // 11 floats per particle: x, y, vx, vy, age, lifetime, size, sizeEnd, frameSeed, angle, angVel
     this.state = new Float32Array(this.count * 11);
-    // 9 floats per instance: x, y, size_1080p, alpha, r, g, b, frame, angle
-    this.instanceData = new Float32Array(this.count * 9);
+    // 13 floats per instance: x, y, size_1080p, alpha, r, g, b, frame, angle, trail axes (4)
+    this.instanceData = new Float32Array(this.count * 15);
     this.instanceBuf  = gl.createBuffer();
+    if (pc.we) { this.we = new WeParticleSim(pc.we, this.count, pc); return; }
     this._initAll();
   }
 
@@ -1199,6 +1705,7 @@
   };
 
   ParticleSystem.prototype.update = function (dt) {
+    if (this.we) { this.we.update(dt); return; }
     var s = this.state, pc = this.pc;
     var gx = (pc.gravity[0] || 0) * dt;
     var gy = (pc.gravity[1] || 0) * dt;
@@ -1213,6 +1720,10 @@
       } else {
         s[base + 2] += gx;
         s[base + 3] += gy;
+        if (pc.drag) {
+          var df = Math.max(0, 1 - pc.drag * dt);
+          s[base + 2] *= df; s[base + 3] *= df;
+        }
         s[base + 0] += s[base + 2] * dt;
         s[base + 1] += s[base + 3] * dt;
         s[base + 9] += s[base + 10] * dt; // advance rotation angle
@@ -1220,19 +1731,35 @@
     }
   };
 
-  ParticleSystem.prototype.render = function () {
+  ParticleSystem.prototype.render = function (sceneTex) {
     if (!particleProg) return;
     var s = this.state, pc = this.pc;
     var inst = this.instanceData;
     var totalFrames = pc.sprCols * pc.sprRows;
     var nAlive = 0;
-    for (var i = 0; i < this.count; i++) {
+    var trail = pc.trail || null, ti = null, tRatio = 1;
+    if (trail) {
+      var det = trail[3] * trail[6] - trail[4] * trail[5];
+      if (Math.abs(det) < 1e-12) { trail = null; } else {
+        ti = [trail[6] / det, -trail[4] / det, -trail[5] / det, trail[3] / det];
+        var tsp = particleSpriteTex[this.layer.id];
+        if (tsp && tsp._w) tRatio = (tsp._h / pc.sprRows) / (tsp._w / pc.sprCols);
+      }
+    }
+    if (this.we) { nAlive = this.we.fill(this, trail, tRatio); inst = this.instanceData; }
+    else for (var i = 0; i < this.count; i++) {
       var base = i * 11;
       var age = s[base + 4], lt = s[base + 5];
       if (age < 0 || age >= lt) continue;
       var normAge = age / lt;
       // Alpha: use fade_in/fade_out if set, else use gradient alpha
       var gradCol = this._gradientColor(normAge);
+      var cc = pc.colorChange;
+      if (cc) {
+        var cf = cc[7] > cc[6] ? Math.min(Math.max((normAge - cc[6]) / (cc[7] - cc[6]), 0), 1) : (normAge < cc[6] ? 0 : 1);
+        gradCol = [gradCol[0] * (cc[0] + (cc[3] - cc[0]) * cf), gradCol[1] * (cc[1] + (cc[4] - cc[1]) * cf),
+                   gradCol[2] * (cc[2] + (cc[5] - cc[2]) * cf), gradCol[3]];
+      }
       var alpha = gradCol[3];
       if (pc.fadeIn != null && normAge < pc.fadeIn) {
         alpha *= normAge / pc.fadeIn;
@@ -1245,7 +1772,7 @@
       var frame = (pc.isSequence && totalFrames > 1)
         ? Math.floor(normAge * totalFrames) % totalFrames
         : Math.floor(s[base + 8] * totalFrames);
-      var ib = nAlive * 9;
+      var ib = nAlive * 15;
       inst[ib + 0] = s[base + 0] * 2.0 - 1.0; // UV→NDC x (UV x+ right = NDC x+ right)
       inst[ib + 1] = 1.0 - s[base + 1] * 2.0; // UV→NDC y (UV y+ down, NDC y+ up: flip)
       inst[ib + 2] = sz;           // size in px at 1080p
@@ -1255,15 +1782,43 @@
       inst[ib + 6] = gradCol[2];   // b
       inst[ib + 7] = frame;        // sprite sheet frame index
       inst[ib + 8] = s[base + 9];  // rotation angle (radians)
+      if (trail) {
+        // genericparticle TRAILRENDERER: the quad's up axis is the local
+        // velocity scaled to clamp(speed * length, min, max), its right axis
+        // the unit perpendicular, both times size, then the model matrix.
+        var vu = s[base + 2], vv = s[base + 3];
+        var lx = ti[0] * vu + ti[1] * vv, ly = ti[2] * vu + ti[3] * vv;
+        var spd = Math.sqrt(lx * lx + ly * ly);
+        if (spd < 1e-9) continue;
+        var tl = Math.max(trail[2], Math.min(spd * trail[0], trail[1]));
+        // genericparticle: the trail quad spans the particle size itself.
+        var lsz = sz * trail[7];
+        var k = lsz * tl * tRatio / spd;
+        var px = -ly / spd * lsz, py = lx / spd * lsz;
+        inst[ib + 9]  = (trail[3] * px + trail[4] * py) * 2.0;
+        inst[ib + 10] = -(trail[5] * px + trail[6] * py) * 2.0;
+        inst[ib + 11] = vu * k * 2.0;
+        inst[ib + 12] = -vv * k * 2.0;
+      }
       nAlive++;
     }
     if (nAlive === 0) return;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, nAlive * 9), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, nAlive * 15), gl.DYNAMIC_DRAW);
 
     gl.useProgram(particleProg.prog);
     gl.uniform2f(particleProg.uViewport, W, H);
+    gl.uniform1i(particleProg.uTrail, this.we && this.we.rope ? 2 : (trail ? 1 : 0));
+    var refract = !!(pc.we && pc.we.refract && sceneTex);
+    gl.uniform1i(particleProg.uRefract, refract ? 1 : 0);
+    gl.uniform1f(particleProg.uOverbright, pc.we && pc.we.overbright != null ? pc.we.overbright : 1.0);
+    if (refract) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+      gl.uniform1i(particleProg.uScene, 1);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     var sprite = particleSpriteTex[this.layer.id];
     // Preserve WE sprite-cell aspect without changing nominal quad area.
     var ax = pc.birthAngle && sprite && sprite._h ? Math.sqrt(sprite._w * pc.sprRows / (sprite._h * pc.sprCols)) : 1;
@@ -1285,8 +1840,8 @@
     gl.vertexAttribPointer(particleProg.aPos, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(particleProg.aPos, 0);
 
-    // Instance attributes: stride = 9 floats [x, y, size, alpha, r, g, b, frame, angle]
-    var stride = 9 * 4;
+    // Instance attributes: stride = 15 floats [x, y, size, alpha, r, g, b, frame, angle, axes, trail v range]
+    var stride = 15 * 4;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
     gl.enableVertexAttribArray(particleProg.aInstPos);
     gl.vertexAttribPointer(particleProg.aInstPos,   2, gl.FLOAT, false, stride, 0 * 4);
@@ -1308,6 +1863,16 @@
       gl.vertexAttribPointer(particleProg.aInstAngle, 1, gl.FLOAT, false, stride, 8 * 4);
       gl.vertexAttribDivisor(particleProg.aInstAngle, 1);
     }
+    if (particleProg.aInstAxes >= 0) {
+      gl.enableVertexAttribArray(particleProg.aInstAxes);
+      gl.vertexAttribPointer(particleProg.aInstAxes, 4, gl.FLOAT, false, stride, 9 * 4);
+      gl.vertexAttribDivisor(particleProg.aInstAxes, 1);
+    }
+    if (particleProg.aInstVRange >= 0) {
+      gl.enableVertexAttribArray(particleProg.aInstVRange);
+      gl.vertexAttribPointer(particleProg.aInstVRange, 2, gl.FLOAT, false, stride, 13 * 4);
+      gl.vertexAttribDivisor(particleProg.aInstVRange, 1);
+    }
 
     gl.enable(gl.BLEND);
     // For additive particle layers (blend==1): use SRC_ALPHA/ONE so particles accumulate
@@ -1328,6 +1893,7 @@
     gl.vertexAttribDivisor(particleProg.aInstColor, 0);
     gl.vertexAttribDivisor(particleProg.aInstFrame, 0);
     if (particleProg.aInstAngle >= 0) gl.vertexAttribDivisor(particleProg.aInstAngle, 0);
+    if (particleProg.aInstAxes >= 0) gl.vertexAttribDivisor(particleProg.aInstAxes, 0);
   };
 
   var particleSystems = {}; // { layerId: ParticleSystem }
@@ -1563,7 +2129,11 @@
     var loc = info.propLocs[key];
     var meta = PROP_META[key];
     if (!loc || !meta) return;
-    if (meta.type === "vec3") {
+    if (Array.isArray(value)) {
+      if (value.length === 2) gl.uniform2f(loc, value[0], value[1]);
+      else if (value.length === 3) gl.uniform3f(loc, value[0], value[1], value[2]);
+      else gl.uniform4f(loc, value[0], value[1], value[2] || 0, value[3] || 0);
+    } else if (meta.type === "vec3") {
       var c = hexToRgb(String(value));
       gl.uniform3f(loc, c[0], c[1], c[2]);
     } else if (meta.type === "int") {
@@ -1743,7 +2313,22 @@
       clearTimeout: function (h) { clearTimeout(h); }, clearInterval: function (h) { clearInterval(h); }
     };
     var layerStub = new Proxy({}, { get: function (_, k) { return k === "getParent" ? function () { return null; } : undefined; } });
-    var thisScene = { getLayer: function () { return layerStub; }, getLayerCount: function () { return 0; } };
+    // Live stand-ins for the scene objects scripts name: their transform and
+    // visibility, which object scripts write and property scripts read.
+    var sceneLayers = {};
+    SCRIPT_LAYERS.forEach(function (l) {
+      sceneLayers[l.name] = {
+        name: l.name, visible: l.visible, alpha: 1,
+        origin: new Vec3(l.origin[0], l.origin[1], l.origin[2]),
+        angles: new Vec3(l.angles[0], l.angles[1], l.angles[2]),
+        scale: new Vec3(l.scale[0], l.scale[1], l.scale[2]),
+        getParent: function () { return null; }
+      };
+    });
+    var thisScene = {
+      getLayer: function (n) { return sceneLayers[n] || layerStub; },
+      getLayerCount: function () { return SCRIPT_LAYERS.length; }
+    };
     function createScriptProperties() {
       var props = {};
       var b = {
@@ -1756,7 +2341,7 @@
     var shared = {};
     var mods = { WEMath: WEMath, WEColor: WEColor, WEVector: { Vec2: Vec2, Vec3: Vec3 } };
 
-    function compile(src) {
+    function compile(src, layer) {
       var body = String(src)
         .replace(/^\s*import\s+\*\s+as\s+(\w+)\s+from\s+['"](\w+)['"];?/gm, "var $1 = __mods['$2'] || {};")
         .replace(/^\s*import\s*\{([^}]*)\}\s*from\s+['"](\w+)['"];?/gm, function (_, names, mod) {
@@ -1772,16 +2357,21 @@
       var f = new Function("engine", "input", "shared", "thisScene", "thisLayer", "createScriptProperties",
                            "Vec2", "Vec3", "WEMath", "WEColor", "__mods", "console", body);
       return f(engine, { cursorWorldPosition: new Vec3(0, 0, 0), cursorScreenPosition: new Vec2(0, 0) },
-               shared, thisScene, layerStub, createScriptProperties, Vec2, Vec3, WEMath, WEColor, mods, console);
+               shared, thisScene, layer || layerStub, createScriptProperties, Vec2, Vec3, WEMath, WEColor, mods, console);
     }
 
     // Property value <-> script value: colours are Vec3 in 0..1, toggles bool.
     function toScript(meta, v) {
+      if (Array.isArray(v)) return v.length === 2 ? new Vec2(v[0], v[1]) : new Vec3(v[0], v[1], v[2] || 0);
       if (meta.type === "vec3") { var c = hexToRgb(String(v)); return new Vec3(c[0], c[1], c[2]); }
       return typeof v === "boolean" ? v : +v;
     }
     function fromScript(meta, r, old) {
       if (r === undefined || r === null) return old;
+      if (Array.isArray(old)) {
+        var vv = [r.x, r.y, r.z, r.w].slice(0, old.length);
+        return vv.every(isFinite) ? vv : old;
+      }
       if (meta.type === "vec3") {
         var c = (typeof r === "object") ? r : new Vec3(r);
         if (!isFinite(c.x) || !isFinite(c.y) || !isFinite(c.z)) return old;
@@ -1792,6 +2382,25 @@
       if (typeof old === "boolean") return !!r;
       return isFinite(+r) ? +r : old;
     }
+
+    // Object scripts (on a layer's origin, angles, scale, visible or alpha)
+    // run before the property scripts that read what they write.
+    var objectScripts = [];
+    SCRIPT_LAYERS.forEach(function (l) {
+      var obj = sceneLayers[l.name];
+      Object.keys(l.scripts || {}).forEach(function (field) {
+        try {
+          var mod = compile(l.scripts[field], obj);
+          if (typeof mod.init === "function") {
+            var iv = mod.init(obj[field]);
+            if (iv !== undefined && iv !== null) obj[field] = iv;
+          }
+          if (typeof mod.update === "function") objectScripts.push({ obj: obj, field: field, mod: mod });
+        } catch (e) {
+          console.warn("[mural/scene] script for " + l.name + "." + field + " failed to load: " + e);
+        }
+      });
+    });
 
     var running = [];
     for (var key in PROP_META) {
@@ -1811,9 +2420,9 @@
     }
 
     return {
-      count: running.length,
+      count: running.length + objectScripts.length,
       tick: function (t, dt, w, h) {
-        if (!running.length) return;
+        if (!running.length && !objectScripts.length) return;
         var now = new Date();
         engine.frametime = dt; engine.runtime = t;
         engine.timeOfDay = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
@@ -1825,6 +2434,16 @@
             b.left[i] = b.right[i] = b.average[i] = v;
           }
         });
+        for (var oi = objectScripts.length - 1; oi >= 0; oi--) {
+          var os = objectScripts[oi];
+          try {
+            var ov = os.mod.update(os.obj[os.field]);
+            if (ov !== undefined && ov !== null) os.obj[os.field] = ov;
+          } catch (e) {
+            console.warn("[mural/scene] script for " + os.obj.name + "." + os.field + " stopped: " + e);
+            objectScripts.splice(oi, 1);
+          }
+        }
         for (var i = running.length - 1; i >= 0; i--) {
           var r = running[i];
           try {
@@ -2226,9 +2845,9 @@
   }
 
   // Render a JS particle layer into the currently-bound FBO.
-  function renderParticle(layer) {
+  function renderParticle(layer, sceneTex) {
     var ps = particleSystems[layer.id];
-    if (ps) ps.render();
+    if (ps) ps.render(sceneTex);
   }
 
   // Set standard shader uniforms (time, res, audio, props) on a compiled shader info.
@@ -2567,7 +3186,7 @@
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    if (layer.type === "particle" && layer.particleConfig) renderParticle(layer);
+    if (layer.type === "particle" && layer.particleConfig) renderParticle(layer, sceneTex);
     else if (layer.type === "shader") {
       if (layer.passes && layer.passes.length > 0) renderMultiPass(layer, t, mat);
       else renderShader(layer, t, mat);

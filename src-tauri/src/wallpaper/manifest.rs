@@ -273,6 +273,27 @@ pub struct ParticleConfig {
     /// with magnitude sampled from this range (from WE turbulentvelocityrandom).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turb_speed: Option<[f64; 2]>,
+    /// WE `spritetrail` renderer: each quad is stretched along its velocity
+    /// (genericparticle's TRAILRENDERER). `[length, max_length, min_length,
+    /// m00, m01, m10, m11, size_unit]`: the trail settings in object-local
+    /// units, the object's local-to-UV linear map (row-major, UV y down), and
+    /// local units per 1080p px of `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<[f64; 8]>,
+    /// WE `movement` drag: velocity *= max(0, 1 - drag * dt) each step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag: Option<f64>,
+    /// WE `colorchange`: colour multiplied by start -> end RGB, held before
+    /// `starttime` and after `endtime` (fractions of life):
+    /// `[r0, g0, b0, r1, g1, b1, starttime, endtime]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_change: Option<[f64; 8]>,
+    /// The WE particle definition itself, simulated by the harness as WE does:
+    /// `{model, sizeK, objAngle, maxcount, emitter, initializer, operator,
+    /// controlpoint, override, starttime}`. `model` maps object-local units
+    /// (y up) to UV (y down): `[m00, m01, m10, m11, tx, ty]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub we: Option<serde_json::Value>,
 }
 
 fn default_emitter_type() -> String {
@@ -608,6 +629,14 @@ pub enum PropertyDef {
         default: String,
         // Text properties are not injected as GLSL uniforms.
     },
+    /// A material vector a scene script drives (WE's scripted `vec2`
+    /// perspective points and the like): a uniform, not a user control.
+    Vector {
+        label: String,
+        default: Vec<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uniform: Option<String>,
+    },
 }
 
 impl PropertyDef {
@@ -620,6 +649,7 @@ impl PropertyDef {
             Self::Toggle { label, .. } => label,
             Self::Select { label, .. } => label,
             Self::Text { label, .. } => label,
+            Self::Vector { label, .. } => label,
         }
     }
 
@@ -643,6 +673,11 @@ impl PropertyDef {
                     *default = b;
                 }
             }
+            Self::Vector { default, .. } => {
+                if let Some(v) = value.as_array() {
+                    *default = v.iter().filter_map(|x| x.as_f64()).collect();
+                }
+            }
         }
     }
 
@@ -656,6 +691,7 @@ impl PropertyDef {
             Self::Toggle { default, .. } => serde_json::Value::Bool(*default),
             Self::Select { default, .. } => serde_json::Value::String(default.clone()),
             Self::Text { default, .. } => serde_json::Value::String(default.clone()),
+            Self::Vector { default, .. } => serde_json::json!(default),
         }
     }
 
@@ -670,6 +706,7 @@ impl PropertyDef {
             Self::Toggle { uniform, .. } => uniform.clone(),
             Self::Select { uniform, .. } => uniform.clone(),
             Self::Text { .. } => return None, // text has no uniform
+            Self::Vector { uniform, .. } => uniform.clone(),
         };
 
         Some(explicit.unwrap_or_else(|| derive_uniform_name(property_key)))
@@ -684,6 +721,11 @@ impl PropertyDef {
             Self::Toggle { .. } => Some("float"), // 0.0/1.0 for GLSL ES compat
             Self::Select { .. } => Some("int"),
             Self::Text { .. } => None,
+            Self::Vector { default, .. } => Some(match default.len() {
+                2 => "vec2",
+                3 => "vec3",
+                _ => "vec4",
+            }),
         }
     }
 }
@@ -774,6 +816,11 @@ pub struct MuralManifest {
     /// it composites blank. Affects only this wallpaper's process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable_dmabuf: bool,
+    /// Scene objects that scene scripts reach through `thisScene.getLayer`:
+    /// `{name, origin, angles, scale, visible, scripts: {field: source}}`.
+    /// Converted WE scenes only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_layers: Vec<serde_json::Value>,
     #[serde(default)]
     pub properties: HashMap<String, PropertyDef>,
 

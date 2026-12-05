@@ -135,12 +135,21 @@ export interface TextProperty {
   default: string;
 }
 
+/** A script-driven shader vector from a converted WE scene; not a user control. */
+export interface VectorProperty {
+  type: "vector";
+  label: string;
+  default: number[];
+  uniform?: string;
+}
+
 export type PropertyDef =
   | ColorProperty
   | SliderProperty
   | ToggleProperty
   | SelectProperty
-  | TextProperty;
+  | TextProperty
+  | VectorProperty;
 
 export type PropertyValue = string | number | boolean;
 
