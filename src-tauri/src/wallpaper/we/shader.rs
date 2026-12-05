@@ -1513,6 +1513,30 @@ pub fn solid_layer_resolution(src: &str, size: [f64; 2]) -> String {
 
 // ── Vertex-shader inlining ──────────────────────────────────────────────────────
 
+/// `g_TextureNResolution` (any swizzle; `.zw` is the image size in WE) →
+/// the harness's `_we_layerSizeN`, the input layer's own image size.
+fn layer_sized_resolutions(code: &str) -> String {
+    Regex::new(r"\bg_Texture([0-3])Resolution\b(\.[xyzw]+)?")
+        .unwrap()
+        .replace_all(code, |c: &regex::Captures| {
+            let swizzle = c.get(2).map_or(String::new(), |m| {
+                m.as_str().replace('z', "x").replace('w', "y")
+            });
+            format!("_we_layerSize{}{swizzle}", &c[1])
+        })
+        .into_owned()
+}
+
+/// The local an inlined varying becomes. `v_TexCoord`'s must not contain its
+/// own name: the later `v_TexCoord.xy`/`.zw` → `vUv` remap would rewrite it.
+fn inlined_local(name: &str) -> String {
+    if name == "v_TexCoord" {
+        "_we_texCoord".to_string()
+    } else {
+        format!("_we_{name}")
+    }
+}
+
 /// Merge an effect's vertex shader into its (already preprocessed) fragment
 /// source so the non-array varyings the fragment reads are computed per pixel.
 ///
@@ -1559,9 +1583,29 @@ fn inline_vertex_varyings(
             .unwrap()
             .is_match(&frag_code)
     };
+    // v_TexCoord normally only copies a_TexCoord (or scales it by a
+    // texture-size ratio that is 1 here) and is served by the vUv remap. A
+    // vertex shader that then moves it in place (blend's TRANSFORMUV offsets,
+    // rotates and scales `v_TexCoord.zw`) needs it inlined like any other.
+    let texcoord_moved = Regex::new(r"(?m)^\s*v_TexCoord\s*(\.\w+)?\s*[-+*/]=")
+        .unwrap()
+        .is_match(&vsrc)
+        || Regex::new(r"(?m)^\s*v_TexCoord\s*\.\s*zw\s*=[^=;]*\bv_TexCoord\s*\.\s*zw\b")
+            .unwrap()
+            .is_match(&vsrc)
+        // perspective's projective `vec3 v_TexCoord`, divided by .z per
+        // pixel. Others keep an aspect ratio or a phase in .z (twirl,
+        // vignettes) and stay on the vUv path.
+        || (Regex::new(r"(?m)^\s*varying\s+vec3\s+v_TexCoord\s*;")
+            .unwrap()
+            .is_match(&vsrc)
+            && Regex::new(r"\bv_TexCoord\s*\.\s*xy\s*/\s*v_TexCoord\s*\.\s*z\b")
+                .unwrap()
+                .is_match(&frag_code));
+    let inlinable = |name: &str| name != "v_TexCoord" || texcoord_moved;
     if !all_varyings
         .iter()
-        .any(|(_, name, is_array)| !is_array && name != "v_TexCoord" && used_in_frag(name))
+        .any(|(_, name, is_array)| !is_array && inlinable(name) && used_in_frag(name))
     {
         return None;
     }
@@ -1570,7 +1614,7 @@ fn inline_vertex_varyings(
     // the others (2798319181's `qualityNormalizer` under PRECISE).
     let inlined: Vec<(String, String)> = all_varyings
         .iter()
-        .filter(|(_, name, is_array)| !is_array && name != "v_TexCoord")
+        .filter(|(_, name, is_array)| !is_array && inlinable(name))
         .map(|(ty, name, _)| (ty.clone(), name.clone()))
         .collect();
 
@@ -1723,6 +1767,14 @@ fn inline_vertex_varyings(
         fn_body.push('\n');
     }
 
+    // The in-place v_TexCoord move works in the layers' own texture pixels
+    // (blend places a 483x215 layer at an offset inside a 1171x1276 one);
+    // Mural's layer buffers are screen-sized, so that code reads the image
+    // sizes the harness binds as `_we_layerSizeN` instead.
+    if texcoord_moved {
+        fn_body = layer_sized_resolutions(&fn_body);
+    }
+
     // A vertex shader that projects through g_ModelViewProjectionMatrix gets
     // its quad in texture pixels, centred (3141421197 ray-marches from
     // `2.0 * v_Position / g_Texture0Resolution.y`; at +-1 every pixel cast the
@@ -1734,6 +1786,9 @@ fn inline_vertex_varyings(
             ("a_Position", "vec3") if mvp => {
                 "vec3((vUv * 2.0 - 1.0) * g_Texture0Resolution.xy * 0.5, 0.0)".to_string()
             }
+            // WE texture coordinates run top-down; vUv runs bottom-up. Code
+            // that moves v_TexCoord by pixel offsets needs WE's orientation.
+            ("a_TexCoord", "vec2") if texcoord_moved => "vec2(vUv.x, 1.0 - vUv.y)".to_string(),
             ("a_TexCoord", "vec2") => "vUv".to_string(),
             ("a_TexCoord", "vec3") => "vec3(vUv, 0.0)".to_string(),
             ("a_TexCoord", "vec4") => "vec4(vUv, vUv)".to_string(),
@@ -1750,11 +1805,23 @@ fn inline_vertex_varyings(
     );
     snippet.push_str(&top);
     for (ty, name) in &inlined {
-        snippet.push_str(&format!("{ty} _we_{name};\n"));
+        snippet.push_str(&format!("{ty} {};\n", inlined_local(name)));
     }
     snippet.push_str("void _we_vertex_main() {\n");
     snippet.push_str(&locals);
     snippet.push_str(&fn_body);
+    if texcoord_moved {
+        // ...and its texture-coordinate outputs back to vUv's orientation.
+        for (ty, name) in &inlined {
+            match ty.as_str() {
+                "vec2" => snippet.push_str(&format!("    {name}.y = 1.0 - {name}.y;\n")),
+                // Projective: (z - y) / z = 1 - y / z.
+                "vec3" => snippet.push_str(&format!("    {name}.y = {name}.z - {name}.y;\n")),
+                "vec4" => snippet.push_str(&format!("    {name}.yw = 1.0 - {name}.yw;\n")),
+                _ => {}
+            }
+        }
+    }
     snippet.push_str("}\n");
     snippet.push('\n');
     let mut snippet = snippet;
@@ -1811,7 +1878,7 @@ fn inline_vertex_varyings(
     for name in &inlined_names {
         merged = Regex::new(&format!(r"\b{name}\b"))
             .unwrap()
-            .replace_all(&merged, format!("_we_{name}").as_str())
+            .replace_all(&merged, inlined_local(name).as_str())
             .into_owned();
     }
     Some((
@@ -4334,6 +4401,46 @@ fn eval_condition_ignores_trailing_comments() {
     assert!(!eval_condition("TYPE == 4 // Cutout square + 45° cut", &vals));
     assert!(eval_condition("TYPE == 0 // round", &vals));
     assert!(!eval_condition("TYPE == 1 // 45° cut", &vals));
+}
+
+#[test]
+fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
+    let vertex = "attribute vec2 a_TexCoord;\nvarying vec3 v_TexCoord;\nvoid main() {\nv_TexCoord = vec3(a_TexCoord, 2.0);\n}\n";
+    let aspect = "varying vec3 v_TexCoord;\nvoid main() {\ngl_FragColor = texture2D(g_Texture0, v_TexCoord.xy * v_TexCoord.z);\n}\n";
+    assert!(inline_vertex_varyings(aspect, vertex, &HashMap::new()).is_none());
+    let projective = "varying vec3 v_TexCoord;\nvoid main() {\ngl_FragColor = texture2D(g_Texture0, v_TexCoord.xy / v_TexCoord.z);\n}\n";
+    let (out, _) = inline_vertex_varyings(projective, vertex, &HashMap::new()).expect("inlined");
+    assert!(
+        out.contains("_we_texCoord.y = _we_texCoord.z - _we_texCoord.y;"),
+        "{out}"
+    );
+}
+
+#[test]
+fn moved_texcoord_is_inlined_top_down_with_layer_sizes() {
+    let vertex = "uniform vec4 g_Texture0Resolution;\nuniform vec4 g_Texture1Resolution;\nattribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvoid main() {\nv_TexCoord.xy = a_TexCoord;\nv_TexCoord.zw = a_TexCoord;\nv_TexCoord.zw -= vec2(10.0) / g_Texture0Resolution.zw;\n}\n";
+    let frag = "varying vec4 v_TexCoord;\nvoid main() {\ngl_FragColor = texture2D(g_Texture0, v_TexCoord.xy) + texture2D(g_Texture1, v_TexCoord.zw);\n}\n";
+    let (out, names) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+    assert_eq!(names, vec!["v_TexCoord".to_string()]);
+    assert!(
+        out.contains("vec2 a_TexCoord = vec2(vUv.x, 1.0 - vUv.y);"),
+        "{out}"
+    );
+    assert!(
+        out.contains("_we_texCoord.zw -= vec2(10.0) / _we_layerSize0.xy;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("_we_texCoord.yw = 1.0 - _we_texCoord.yw;"),
+        "{out}"
+    );
+    assert!(
+        out.contains("texture2D(g_Texture1, _we_texCoord.zw)"),
+        "{out}"
+    );
+    // A plain copy keeps the vUv path.
+    let plain = "attribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvoid main() {\nv_TexCoord.xy = a_TexCoord;\nv_TexCoord.zw = a_TexCoord;\n}\n";
+    assert!(inline_vertex_varyings(frag, plain, &HashMap::new()).is_none());
 }
 
 #[test]

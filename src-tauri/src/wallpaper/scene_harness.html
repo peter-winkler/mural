@@ -583,6 +583,10 @@
       "uniform vec2 g_Texture1Resolution;",
       "uniform vec2 g_Texture2Resolution;",
       "uniform vec2 g_Texture3Resolution;",
+      "uniform vec2 _we_layerSize0;",
+      "uniform vec2 _we_layerSize1;",
+      "uniform vec2 _we_layerSize2;",
+      "uniform vec2 _we_layerSize3;",
       // WE global opacity / user alpha.
       "uniform float g_Alpha;",
       "uniform float g_UserAlpha;",
@@ -629,6 +633,7 @@
         gl.getUniformLocation(p, "g_Texture2Resolution"),
         gl.getUniformLocation(p, "g_Texture3Resolution"),
       ],
+      uLayerSize: [0, 1, 2, 3].map(function (n) { return gl.getUniformLocation(p, "_we_layerSize" + n); }),
       uAlpha:     gl.getUniformLocation(p, "g_Alpha"),
       uUserAlpha: gl.getUniformLocation(p, "g_UserAlpha"),
       uDaytime:   gl.getUniformLocation(p, "g_Daytime"),
@@ -687,6 +692,10 @@
       "uniform vec2 g_Texture1Resolution;",
       "uniform vec2 g_Texture2Resolution;",
       "uniform vec2 g_Texture3Resolution;",
+      "uniform vec2 _we_layerSize0;",
+      "uniform vec2 _we_layerSize1;",
+      "uniform vec2 _we_layerSize2;",
+      "uniform vec2 _we_layerSize3;",
       "uniform float g_Alpha;",
       "uniform float g_UserAlpha;",
       "uniform float g_Daytime;",
@@ -727,6 +736,7 @@
         gl.getUniformLocation(p, "g_Texture2Resolution"),
         gl.getUniformLocation(p, "g_Texture3Resolution"),
       ],
+      uLayerSize: [0, 1, 2, 3].map(function (n) { return gl.getUniformLocation(p, "_we_layerSize" + n); }),
       uAlpha:     gl.getUniformLocation(p, "g_Alpha"),
       uUserAlpha: gl.getUniformLocation(p, "g_UserAlpha"),
       uDaytime:   gl.getUniformLocation(p, "g_Daytime"),
@@ -969,6 +979,7 @@
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
           gl.generateMipmap(gl.TEXTURE_2D);
           gl.bindTexture(gl.TEXTURE_2D, null);
+          mediaTex[layer.id]._w = img.naturalWidth; mediaTex[layer.id]._h = img.naturalHeight;
         }
         if (img.complete && img.naturalWidth) uploadImage();
         else img.addEventListener("load", uploadImage);
@@ -2274,7 +2285,22 @@
     // Never leave g_TextureNResolution at (0,0): shaders divide by it.
     for (var _dr = 0; _dr < 4; _dr++) {
       if (info.uTexRes[_dr] != null) gl.uniform2f(info.uTexRes[_dr], W, H);
+      if (info.uLayerSize && info.uLayerSize[_dr] != null) gl.uniform2f(info.uLayerSize[_dr], W, H);
     }
+  }
+
+  // A layer's own image size (WE's g_TextureNResolution for a layer input:
+  // its texture, not the screen-sized buffer Mural renders it into). Effect
+  // outputs resolve through their channel-0 source to the image beneath.
+  function _layerNaturalSize(id) {
+    for (var _d = 0; id && _d < 32; _d++) {
+      var _t = mediaTex[id];
+      if (_t && _t._w) return [_t._w, _t._h];
+      var _l = _layerById[id];
+      var _in = _l && _l.inputs;
+      id = _in && (_in[0] || _in["0"]);
+    }
+    return [W, H];
   }
 
   function _bindChannelInputs(info, layer, explicitInputs) {
@@ -2288,6 +2314,10 @@
           gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_sid].tex);
           _applyInputConfig(layer, String(_ch2));
           if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], W, H);
+          if (info.uLayerSize && info.uLayerSize[_ch2] != null) {
+            var _ns = _layerNaturalSize(_sid);
+            gl.uniform2f(info.uLayerSize[_ch2], _ns[0], _ns[1]);
+          }
           gl.uniform1i(info.uChannel[_ch2], 2 + _ch2);
         }
       }
@@ -2301,6 +2331,7 @@
           gl.bindTexture(gl.TEXTURE_2D, _cst2[_cch]);
           _applyInputConfig(layer, String(_ci));
           if (info.uTexRes[_ci] != null) gl.uniform2f(info.uTexRes[_ci], _cst2[_cch]._w || W, _cst2[_cch]._h || H);
+          if (info.uLayerSize && info.uLayerSize[_ci] != null) gl.uniform2f(info.uLayerSize[_ci], _cst2[_cch]._w || W, _cst2[_cch]._h || H);
           gl.uniform1i(info.uChannel[_ci], 2 + _ci);
         }
       }

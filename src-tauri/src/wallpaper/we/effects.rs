@@ -293,6 +293,50 @@ pub fn extract_effect_pipeline(
             }
         }
 
+        // The harness binds four channels. A shader that samples a higher
+        // slot with a real texture (blend's opacity mask in slot 7) gets it in
+        // a low slot the shader does not sample; otherwise iChannel7 degrades
+        // to iChannel3 and the mask is ignored (3409898821's eye overlay).
+        let texture_at = |slot: usize| -> Option<String> {
+            let sv = scene_textures.get(slot).unwrap_or(&serde_json::Value::Null);
+            let v = if sv.is_null() {
+                mat_textures.get(slot).unwrap_or(&serde_json::Value::Null)
+            } else {
+                sv
+            };
+            v.as_str().map(str::to_string)
+        };
+        let mut remapped = converted.clone();
+        for high in 4..8u8 {
+            if !samples_channel(&remapped, high) {
+                continue;
+            }
+            let Some(tex_ref) = texture_at(high as usize) else {
+                continue;
+            };
+            if super::scene::image_layer_composite_object_id(&tex_ref).is_some() {
+                continue;
+            }
+            let Some(low) = (1..4u8).find(|&c| !samples_channel(&remapped, c)) else {
+                continue;
+            };
+            if let Ok(Some((filename, cfg))) =
+                super::scene::extract_effect_texture(pkg, dest, &pass_id, low, &tex_ref, warnings)
+            {
+                remapped = move_channel(&remapped, high, low);
+                inputs.insert(low, filename);
+                input_configs.insert(low, cfg);
+            }
+        }
+        if remapped != converted {
+            if let Err(e) = std::fs::write(dest.join(&glsl_filename), &remapped) {
+                warnings.push(format!(
+                    "Effect '{}' pass {}: write failed: {}",
+                    display_name, pass_idx, e
+                ));
+            }
+        }
+
         // Blend mode: only the final pass gets the effect's blend mode
         let blend = if pass_idx + 1 == num_passes {
             object_blend_mode
@@ -617,5 +661,50 @@ mod tests {
 
         assert!(passes.is_empty());
         assert!(warnings.iter().any(|w| w.contains("not found in pkg")));
+    }
+}
+
+/// Whether converted GLSL samples `iChannel{n}` outside the preamble's
+/// `#define iChannel4 iChannel3` fallbacks.
+fn samples_channel(glsl: &str, n: u8) -> bool {
+    let word = regex::Regex::new(&format!(r"\biChannel{n}\b")).unwrap();
+    glsl.lines()
+        .filter(|l| !l.trim_start().starts_with("#define iChannel"))
+        .any(|l| word.is_match(l))
+}
+
+/// Point a shader's uses of slot `from` (sampler and its resolution) at `to`,
+/// leaving the preamble's fallback defines alone.
+fn move_channel(glsl: &str, from: u8, to: u8) -> String {
+    let sampler = regex::Regex::new(&format!(r"\biChannel{from}\b")).unwrap();
+    let res = regex::Regex::new(&format!(r"\bg_Texture{from}Resolution\b")).unwrap();
+    let mut out = String::with_capacity(glsl.len());
+    for line in glsl.split_inclusive('\n') {
+        if line.trim_start().starts_with("#define iChannel") {
+            out.push_str(line);
+        } else {
+            let l = sampler.replace_all(line, format!("iChannel{to}").as_str());
+            out.push_str(&res.replace_all(&l, format!("g_Texture{to}Resolution").as_str()));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod channel_remap_tests {
+    use super::*;
+
+    #[test]
+    fn high_channel_moves_to_a_free_low_slot() {
+        let glsl = "#define iChannel7 iChannel3\nvoid main() {\nvec4 a = texture2D(iChannel0, vUv) * texture2D(iChannel1, vUv);\nfloat m = texture2D(iChannel7, vUv * g_Texture7Resolution / g_Texture7Resolution).r;\n}\n";
+        assert!(samples_channel(glsl, 7));
+        assert!(!samples_channel(glsl, 2));
+        assert!(!samples_channel(glsl, 3));
+        let out = move_channel(glsl, 7, 2);
+        assert!(out.starts_with("#define iChannel7 iChannel3\n"));
+        assert!(
+            out.contains("texture2D(iChannel2, vUv * g_Texture2Resolution / g_Texture2Resolution)")
+        );
+        assert!(!samples_channel(&out, 7));
     }
 }
