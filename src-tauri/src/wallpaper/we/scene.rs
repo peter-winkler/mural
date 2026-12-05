@@ -117,6 +117,20 @@ fn solid_composite_context(obj: &WeObject) -> bool {
 /// WE built-in models that sample the scene composite beneath them (the input of
 /// their effects) instead of an image. `projectlayer.json` is the editor's "Full
 /// Composition Layer": the compose material, autosized to the project.
+/// An explicit WE `size` with a zero (or negative) axis.
+fn has_zero_size(size: &serde_json::Value) -> bool {
+    let v = size.get("value").unwrap_or(size);
+    let parts: Vec<f64> = match v {
+        serde_json::Value::String(s) => s
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect(),
+        serde_json::Value::Array(a) => a.iter().filter_map(|x| x.as_f64()).collect(),
+        _ => return false,
+    };
+    parts.len() >= 2 && (parts[0] <= 0.0 || parts[1] <= 0.0)
+}
+
 /// A model that declares `"solidlayer": true` is a solid colour layer, even
 /// under a workshop path (3319542538's solid_instance_model, whose material
 /// is one of WE's built-in assets and not in the package).
@@ -501,6 +515,10 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                     let solid = image_path == "models/util/solidlayer.json"
                         || model_is_solid(&mut pkg, we_dir, image_path);
                     let resolved = match image_path.as_str() {
+                        // A solid layer sized 0 in either axis draws nothing
+                        // (3357402729's "Player Options" is 0x0 and would
+                        // otherwise fill the canvas white).
+                        _ if solid && has_zero_size(&obj.size) => Ok(None),
                         _ if solid => {
                             let hex = we_value_str(&obj.color)
                                 .and_then(super::shader::we_rgb_to_hex)
@@ -2098,6 +2116,14 @@ mod tests {
         assert!((p.influence - 0.75).abs() < 1e-12);
         assert_eq!(p.delay, 2.0);
         assert!(convert_we_parallax(scene.general.as_ref(), &serde_json::Value::Null).is_none());
+    }
+
+    #[test]
+    fn zero_sized_solid_layers_are_detected() {
+        assert!(has_zero_size(&serde_json::json!("0.00000 0.00000")));
+        assert!(has_zero_size(&serde_json::json!({"value": "100 0"})));
+        assert!(!has_zero_size(&serde_json::json!("70 100")));
+        assert!(!has_zero_size(&serde_json::Value::Null));
     }
 
     #[test]
