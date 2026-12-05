@@ -37,6 +37,18 @@ fn convert_legacy_bloom(general: Option<&WeSceneGeneral>) -> Option<LegacyBloom>
 }
 
 /// WE camera shake, when enabled with a non-zero amplitude and speed.
+fn convert_camera_zoom(
+    general: Option<&super::types::WeSceneGeneral>,
+) -> Option<crate::wallpaper::manifest::CameraZoom> {
+    let zoom = &general?.zoom;
+    let anim = super::animation::parse_we_animation(zoom);
+    let value = super::types::we_value_to_f64(zoom)
+        .filter(|z| *z > 0.0)
+        .unwrap_or(1.0);
+    (anim.is_some() || value != 1.0)
+        .then_some(crate::wallpaper::manifest::CameraZoom { value, anim })
+}
+
 fn convert_camera_shake(
     general: Option<&WeSceneGeneral>,
     warnings: &mut Vec<String>,
@@ -896,6 +908,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         scene_size: Some([canvas_w, canvas_h]),
         legacy_bloom: convert_legacy_bloom(scene_general),
         camera_shake: convert_camera_shake(scene_general, &mut warnings),
+        camera_zoom: convert_camera_zoom(scene_general),
         media: false,
         disable_dmabuf: false,
         script_layers,
@@ -1867,6 +1880,25 @@ mod tests {
         let bound: WeSceneGeneral =
             serde_json::from_str(r#"{"clearcolor": {"user": "bg", "value": "1 1 1"}}"#).unwrap();
         assert_eq!(clear_color_layer(&bound).unwrap().color.as_deref(), Some("#ffffff"));
+    }
+
+    #[test]
+    fn camera_zoom_keeps_static_and_animated_values() {
+        let general = |zoom: serde_json::Value| -> super::super::types::WeSceneGeneral {
+            serde_json::from_value(serde_json::json!({ "zoom": zoom })).unwrap()
+        };
+        assert_eq!(
+            convert_camera_zoom(Some(&general(serde_json::json!(1.0)))),
+            None
+        );
+        assert_eq!(convert_camera_zoom(None), None);
+        let z = convert_camera_zoom(Some(&general(serde_json::json!(1.16)))).unwrap();
+        assert_eq!((z.value, z.anim.is_some()), (1.16, false));
+        let animated = serde_json::json!({"animation": {"c0": [
+            {"frame": 0, "value": 1.58}, {"frame": 60, "value": 1.0}],
+            "options": {"fps": 1, "length": 60, "mode": "single"}}, "value": 1.0});
+        let z = convert_camera_zoom(Some(&general(animated))).unwrap();
+        assert!(z.anim.is_some());
     }
 
     #[test]

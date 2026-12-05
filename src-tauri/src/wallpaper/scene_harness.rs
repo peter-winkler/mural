@@ -52,6 +52,7 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
+        .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
         .replace("{{SHOW_ERRORS}}", "false");
 
     Ok(html)
@@ -94,6 +95,14 @@ fn legacy_bloom_json(manifest: &MuralManifest) -> String {
         .unwrap_or_else(|| "null".into())
 }
 
+fn camera_zoom_json(manifest: &MuralManifest) -> String {
+    manifest
+        .camera_zoom
+        .as_ref()
+        .map(|zoom| serde_json::to_string(zoom).expect("CameraZoom is serializable"))
+        .unwrap_or_else(|| "null".into())
+}
+
 fn camera_shake_json(manifest: &MuralManifest) -> String {
     manifest
         .camera_shake
@@ -126,6 +135,7 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
+        .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
         .replace("{{SHOW_ERRORS}}", "true");
 
     Ok(html)
@@ -935,6 +945,7 @@ mod tests {
             scene_size: None,
             legacy_bloom: None,
             camera_shake: None,
+            camera_zoom: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -1621,6 +1632,7 @@ void main() {
             scene_size: None,
             legacy_bloom: None,
             camera_shake: None,
+            camera_zoom: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -1855,6 +1867,7 @@ void main() {
             scene_size: None,
             legacy_bloom: None,
             camera_shake: None,
+            camera_zoom: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -2006,6 +2019,7 @@ void main() {
             scene_size: None,
             legacy_bloom: None,
             camera_shake: None,
+            camera_zoom: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),

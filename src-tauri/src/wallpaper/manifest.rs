@@ -765,6 +765,16 @@ pub struct LegacyBloom {
     pub threshold: f64,
 }
 
+/// Wallpaper Engine orthographic camera zoom (`general.zoom`): the camera
+/// shows the scene size divided by the zoom, about the scene centre.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraZoom {
+    pub value: f64,
+    /// Keyframe track when the zoom is animated (e.g. an intro push-out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim: Option<KeyframeTrack>,
+}
+
 /// Wallpaper Engine camera shake (`general.camerashake*`): a whole-scene
 /// camera offset the harness adds to every transformed layer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -807,6 +817,9 @@ pub struct MuralManifest {
     /// Camera shake for WE scenes that enable it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_shake: Option<CameraShake>,
+    /// Wallpaper Engine camera zoom for scenes that set one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_zoom: Option<CameraZoom>,
     /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
     /// uniforms): MPRIS metadata, album art, and synced lyrics.
     #[serde(default)]

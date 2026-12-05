@@ -44,6 +44,8 @@
   var LEGACY_BLOOM = {{LEGACY_BLOOM_JSON}};
   // WE camera shake ({amplitude, speed, roughness}) or null.
   var CAMERA_SHAKE = {{CAMERA_SHAKE_JSON}};
+  // WE camera zoom ({value, anim?}) or null: the view spans scene size / zoom.
+  var CAMERA_ZOOM = {{CAMERA_ZOOM_JSON}};
   function sceneUvScale(w, h) {
     if (!SCENE_SIZE || !SCENE_SIZE[0] || !SCENE_SIZE[1] || !w || !h) return [1, 1];
     var r = (w / h) / (SCENE_SIZE[0] / SCENE_SIZE[1]);
@@ -3266,6 +3268,10 @@
     // Final post-process/blit. The ordinary path remains unchanged when bloom
     // metadata is absent, disabled at conversion, or authored for HDR.
     var _uvs = sceneUvScale(W, H);
+    if (CAMERA_ZOOM) {
+      var _z = CAMERA_ZOOM.anim ? KeyframeTracks.evaluate(CAMERA_ZOOM.anim, t)[0] : CAMERA_ZOOM.value;
+      if (_z > 0) _uvs = [_uvs[0] / _z, _uvs[1] / _z];
+    }
     if (!renderLegacyBloom(readTex, _uvs)) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, W, H);

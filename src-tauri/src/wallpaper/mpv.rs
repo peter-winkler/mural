@@ -237,6 +237,7 @@ mod tests {
             scene_size: None,
             legacy_bloom: None,
             camera_shake: None,
+            camera_zoom: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),

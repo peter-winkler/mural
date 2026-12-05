@@ -188,6 +188,9 @@ pub struct WeSceneGeneral {
     pub camera_shake_speed: serde_json::Value,
     #[serde(default, rename = "camerashakeroughness")]
     pub camera_shake_roughness: serde_json::Value,
+    /// Orthographic camera zoom: the view spans the scene size / zoom.
+    #[serde(default)]
+    pub zoom: serde_json::Value,
 }
 
 /// One entry of an object's `animationlayers`: a puppet animation playing.
