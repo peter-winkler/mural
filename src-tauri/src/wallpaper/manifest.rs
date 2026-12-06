@@ -837,6 +837,11 @@ pub struct MuralManifest {
     /// Wallpaper Engine camera zoom for scenes that set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_zoom: Option<CameraZoom>,
+    /// Wallpaper Engine HDR scene (`general.hdr`): render targets keep values
+    /// outside 0-1. Without it WE renders through 8-bit targets that clamp
+    /// every pass, which some effects rely on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
     /// Wallpaper Engine camera paths (`camera.paths`) for scenes that set them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_path: Option<Vec<CameraPathSegment>>,

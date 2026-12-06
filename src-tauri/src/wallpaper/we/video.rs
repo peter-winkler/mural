@@ -53,6 +53,7 @@ pub fn convert_video(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         camera_shake: None,
         camera_zoom: None,
         camera_path: None,
+        hdr: false,
         media: false,
         disable_dmabuf: false,
         script_layers: Vec::new(),

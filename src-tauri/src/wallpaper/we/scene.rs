@@ -986,6 +986,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         legacy_bloom: convert_legacy_bloom(scene_general),
         camera_shake: convert_camera_shake(scene_general, &mut warnings),
         camera_zoom: convert_camera_zoom(scene_general),
+        hdr: scene_general
+            .and_then(|g| super::types::we_value_to_bool(&g.hdr))
+            .unwrap_or(false),
         camera_path: convert_camera_paths(&scene.camera, &mut |p| {
             read_text_from_pkg_or_fs(&mut pkg, we_dir, p).ok()
         }),

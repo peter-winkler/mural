@@ -839,10 +839,13 @@
     return fbo;
   }
 
-  // Enable RGBA16F FBOs for HDR compositing (requires EXT_color_buffer_float in WebGL2).
-  // Falls back to RGBA8 (UNSIGNED_BYTE) when the extension is unavailable.
-  var _extCBF = gl.getExtension("EXT_color_buffer_float");
-  var FBO_INTERNAL = _extCBF ? gl.RGBA16F : gl.RGBA;
+  // WE renders non-HDR scenes through 8-bit targets, which clamp every pass
+  // to 0-1 (effects such as crt_scan_line add 1.0 to alpha and subtract a
+  // vignette below 0, relying on it). HDR scenes get RGBA16F FBOs when
+  // EXT_color_buffer_float is available.
+  var SCENE_HDR = {{SCENE_HDR}};
+  var _extCBF = SCENE_HDR ? gl.getExtension("EXT_color_buffer_float") : null;
+  var FBO_INTERNAL = _extCBF ? gl.RGBA16F : gl.RGBA8;
   var FBO_FORMAT   = gl.RGBA;
   var FBO_TYPE     = _extCBF ? gl.FLOAT   : gl.UNSIGNED_BYTE;
 

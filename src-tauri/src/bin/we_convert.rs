@@ -13,11 +13,27 @@
 //! per input on stdout:
 //!   {"source": "...", "ok": true, "path": "...", "type": "scene", "warnings": [...]}
 //!   {"source": "...", "ok": false, "error": "..."}
+//!
+//!   we_convert --prepare <mural_dir>...
+//!
+//! Re-prepares the runtime harness of already converted wallpapers from their
+//! (possibly hand-edited) `mural.json`, for A/B experiments on one layer.
 
 use std::path::{Path, PathBuf};
 
 use mural_lib::wallpaper::manifest::{MuralManifest, WallpaperType};
 use mural_lib::wallpaper::{scene_harness, shader_harness, we::convert_wallpaper};
+
+fn prepare(manifest: &MuralManifest, dir: &Path) -> anyhow::Result<()> {
+    match manifest.wallpaper_type {
+        WallpaperType::Scene => scene_harness::prepare_scene_wallpaper(manifest, dir).map(|_| ()),
+        WallpaperType::Shader => {
+            shader_harness::prepare_shader_wallpaper(manifest, dir).map(|_| ())
+        }
+        WallpaperType::Web => shader_harness::prepare_web_wallpaper(manifest, dir).map(|_| ()),
+        WallpaperType::Video => Ok(()),
+    }
+}
 
 fn convert_one(we_dir: &Path) -> serde_json::Value {
     let source = we_dir.display().to_string();
@@ -26,18 +42,7 @@ fn convert_one(we_dir: &Path) -> serde_json::Value {
         let conv = convert_wallpaper(we_dir)?;
         let dir = PathBuf::from(&conv.path);
         let manifest = MuralManifest::load(&dir)?;
-        let prepared = match manifest.wallpaper_type {
-            WallpaperType::Scene => {
-                scene_harness::prepare_scene_wallpaper(&manifest, &dir).map(|_| ())
-            }
-            WallpaperType::Shader => {
-                shader_harness::prepare_shader_wallpaper(&manifest, &dir).map(|_| ())
-            }
-            WallpaperType::Web => {
-                shader_harness::prepare_web_wallpaper(&manifest, &dir).map(|_| ())
-            }
-            WallpaperType::Video => Ok(()),
-        };
+        let prepared = prepare(&manifest, &dir);
         let mut warnings = conv.warnings;
         if let Err(e) = prepared {
             warnings.push(format!("harness preparation failed: {e:#}"));
@@ -65,8 +70,19 @@ fn convert_one(we_dir: &Path) -> serde_json::Value {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--prepare" {
+        let mut failed = false;
+        for dir in &args[2..] {
+            let dir = Path::new(dir);
+            if let Err(e) = MuralManifest::load(dir).and_then(|m| prepare(&m, dir)) {
+                eprintln!("{}: {e:#}", dir.display());
+                failed = true;
+            }
+        }
+        std::process::exit(i32::from(failed));
+    }
     if args.len() < 3 {
-        eprintln!("Usage: we_convert <out_base> <we_dir>...");
+        eprintln!("Usage: we_convert <out_base> <we_dir>... | we_convert --prepare <mural_dir>...");
         std::process::exit(2);
     }
     let out_base = PathBuf::from(&args[1]);

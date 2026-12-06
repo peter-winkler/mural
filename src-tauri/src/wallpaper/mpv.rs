@@ -239,6 +239,7 @@ mod tests {
             camera_shake: None,
             camera_zoom: None,
             camera_path: None,
+            hdr: false,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),

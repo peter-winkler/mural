@@ -54,6 +54,7 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
         .replace("{{CAMERA_PATH_JSON}}", &camera_path_json(manifest))
+        .replace("{{SCENE_HDR}}", if manifest.hdr { "true" } else { "false" })
         .replace("{{SHOW_ERRORS}}", "false");
 
     Ok(html)
@@ -146,6 +147,7 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
         .replace("{{CAMERA_PATH_JSON}}", &camera_path_json(manifest))
+        .replace("{{SCENE_HDR}}", if manifest.hdr { "true" } else { "false" })
         .replace("{{SHOW_ERRORS}}", "true");
 
     Ok(html)
@@ -957,6 +959,7 @@ mod tests {
             camera_shake: None,
             camera_zoom: None,
             camera_path: None,
+            hdr: false,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -986,6 +989,18 @@ mod tests {
         let bloom = generate_scene_harness(&active, dir).unwrap();
         assert!(bloom.contains("var LEGACY_BLOOM = {\"strength\":0.58,\"threshold\":0.24};"));
         assert!(bloom.contains("if (!renderLegacyBloom(readTex, _uvs, _uvo))"));
+    }
+
+    #[test]
+    fn harness_uses_float_targets_only_for_hdr_scenes() {
+        let dir = std::path::Path::new(".");
+        let ordinary = generate_scene_harness(&empty_scene(), dir).unwrap();
+        assert!(ordinary.contains("var SCENE_HDR = false;"));
+        let mut hdr = empty_scene();
+        hdr.hdr = true;
+        let html = generate_scene_harness(&hdr, dir).unwrap();
+        assert!(html.contains("var SCENE_HDR = true;"));
+        assert!(!html.contains("{{SCENE_HDR}}"));
     }
 
     #[test]
@@ -1645,6 +1660,7 @@ void main() {
             camera_shake: None,
             camera_zoom: None,
             camera_path: None,
+            hdr: false,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -1881,6 +1897,7 @@ void main() {
             camera_shake: None,
             camera_zoom: None,
             camera_path: None,
+            hdr: false,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -2034,6 +2051,7 @@ void main() {
             camera_shake: None,
             camera_zoom: None,
             camera_path: None,
+            hdr: false,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
