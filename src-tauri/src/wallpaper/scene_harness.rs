@@ -53,6 +53,7 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
+        .replace("{{CAMERA_PATH_JSON}}", &camera_path_json(manifest))
         .replace("{{SHOW_ERRORS}}", "false");
 
     Ok(html)
@@ -103,6 +104,14 @@ fn camera_zoom_json(manifest: &MuralManifest) -> String {
         .unwrap_or_else(|| "null".into())
 }
 
+fn camera_path_json(manifest: &MuralManifest) -> String {
+    manifest
+        .camera_path
+        .as_ref()
+        .map(|path| serde_json::to_string(path).expect("CameraPath is serializable"))
+        .unwrap_or_else(|| "null".into())
+}
+
 fn camera_shake_json(manifest: &MuralManifest) -> String {
     manifest
         .camera_shake
@@ -136,6 +145,7 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
         .replace("{{CAMERA_ZOOM_JSON}}", &camera_zoom_json(manifest))
+        .replace("{{CAMERA_PATH_JSON}}", &camera_path_json(manifest))
         .replace("{{SHOW_ERRORS}}", "true");
 
     Ok(html)
@@ -946,6 +956,7 @@ mod tests {
             legacy_bloom: None,
             camera_shake: None,
             camera_zoom: None,
+            camera_path: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -974,7 +985,7 @@ mod tests {
         });
         let bloom = generate_scene_harness(&active, dir).unwrap();
         assert!(bloom.contains("var LEGACY_BLOOM = {\"strength\":0.58,\"threshold\":0.24};"));
-        assert!(bloom.contains("if (!renderLegacyBloom(readTex, _uvs))"));
+        assert!(bloom.contains("if (!renderLegacyBloom(readTex, _uvs, _uvo))"));
     }
 
     #[test]
@@ -1633,6 +1644,7 @@ void main() {
             legacy_bloom: None,
             camera_shake: None,
             camera_zoom: None,
+            camera_path: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -1868,6 +1880,7 @@ void main() {
             legacy_bloom: None,
             camera_shake: None,
             camera_zoom: None,
+            camera_path: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
@@ -2020,6 +2033,7 @@ void main() {
             legacy_bloom: None,
             camera_shake: None,
             camera_zoom: None,
+            camera_path: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),

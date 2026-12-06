@@ -238,6 +238,7 @@ mod tests {
             legacy_bloom: None,
             camera_shake: None,
             camera_zoom: None,
+            camera_path: None,
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),

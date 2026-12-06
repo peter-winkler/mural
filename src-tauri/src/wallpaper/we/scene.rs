@@ -49,6 +49,65 @@ fn convert_camera_zoom(
         .then_some(crate::wallpaper::manifest::CameraZoom { value, anim })
 }
 
+/// WE camera paths: `camera.paths` names JSON files of `{"paths": [{duration,
+/// transforms: [{timestamp, center, zoom}]}]}`. A path with one keyframe
+/// holds the camera there (1355758095 parks its view 85 px below centre).
+fn convert_camera_paths(
+    camera: &serde_json::Value,
+    read: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<Vec<crate::wallpaper::manifest::CameraPathSegment>> {
+    use crate::wallpaper::manifest::{CameraPathKey, CameraPathSegment};
+    let mut segments = Vec::new();
+    for file in camera
+        .get("paths")?
+        .as_array()?
+        .iter()
+        .filter_map(|f| f.as_str())
+    {
+        let Some(json) =
+            read(file).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        for path in json
+            .get("paths")
+            .and_then(|p| p.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let duration = path.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0);
+            let mut keys: Vec<CameraPathKey> = path
+                .get("transforms")
+                .and_then(|t| t.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|k| {
+                    let c = super::transform::parse_we_vec3(k.get("center")?)?;
+                    Some(CameraPathKey {
+                        t: k.get("timestamp").and_then(|t| t.as_f64()).unwrap_or(0.0),
+                        center: [c[0], c[1]],
+                        zoom: k
+                            .get("zoom")
+                            .and_then(|z| z.as_f64())
+                            .filter(|z| *z > 0.0)
+                            .unwrap_or(1.0),
+                    })
+                })
+                .collect();
+            keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+            if !keys.is_empty() {
+                segments.push(CameraPathSegment { duration, keys });
+            }
+        }
+    }
+    let idle = segments.iter().all(|s| {
+        s.keys
+            .iter()
+            .all(|k| k.center == [0.0, 0.0] && k.zoom == 1.0)
+    });
+    (!idle).then_some(segments)
+}
+
 fn convert_camera_shake(
     general: Option<&WeSceneGeneral>,
     warnings: &mut Vec<String>,
@@ -927,6 +986,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         legacy_bloom: convert_legacy_bloom(scene_general),
         camera_shake: convert_camera_shake(scene_general, &mut warnings),
         camera_zoom: convert_camera_zoom(scene_general),
+        camera_path: convert_camera_paths(&scene.camera, &mut |p| {
+            read_text_from_pkg_or_fs(&mut pkg, we_dir, p).ok()
+        }),
         media: false,
         disable_dmabuf: false,
         script_layers,
@@ -1898,6 +1960,25 @@ mod tests {
         let bound: WeSceneGeneral =
             serde_json::from_str(r#"{"clearcolor": {"user": "bg", "value": "1 1 1"}}"#).unwrap();
         assert_eq!(clear_color_layer(&bound).unwrap().color.as_deref(), Some("#ffffff"));
+    }
+
+    #[test]
+    fn camera_paths_are_read_from_their_files() {
+        let paths = ["scripts/camera_00.json", "missing.json"];
+        let camera = serde_json::json!({"center": "0 0 0", "paths": paths});
+        let file = r#"{"paths": [{"duration": 60.0, "transforms": [
+            {"center": "10 20 0", "timestamp": 5.0, "zoom": 1.5},
+            {"center": "0.688 -85.435 0.000", "eye": "0.688 -85.435 1.000", "timestamp": 0.0, "zoom": 1.0}]}]}"#;
+        let mut read = |p: &str| (p == "scripts/camera_00.json").then(|| file.to_string());
+        let segs = convert_camera_paths(&camera, &mut read).unwrap();
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].duration, 60.0);
+        assert_eq!(segs[0].keys[0].center, [0.688, -85.435]);
+        assert_eq!(segs[0].keys[1].zoom, 1.5);
+        assert!(convert_camera_paths(&serde_json::json!({"center": "0 0 0"}), &mut read).is_none());
+        let idle = r#"{"paths": [{"duration": 1.0, "transforms": [{"center": "0 0 0", "timestamp": 0.0, "zoom": 1.0}]}]}"#;
+        let mut read_idle = |_: &str| Some(idle.to_string());
+        assert!(convert_camera_paths(&camera, &mut read_idle).is_none());
     }
 
     #[test]

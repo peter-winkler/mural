@@ -775,6 +775,23 @@ pub struct CameraZoom {
     pub anim: Option<KeyframeTrack>,
 }
 
+/// One Wallpaper Engine camera path (`camera.paths` file entry): keyframes
+/// over `duration` seconds; paths play in sequence and loop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraPathSegment {
+    pub duration: f64,
+    pub keys: Vec<CameraPathKey>,
+}
+
+/// A camera path keyframe: the view centre offset from the scene centre
+/// (scene pixels, y up) and the zoom, at `t` seconds into its path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraPathKey {
+    pub t: f64,
+    pub center: [f64; 2],
+    pub zoom: f64,
+}
+
 /// Wallpaper Engine camera shake (`general.camerashake*`): a whole-scene
 /// camera offset the harness adds to every transformed layer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -820,6 +837,9 @@ pub struct MuralManifest {
     /// Wallpaper Engine camera zoom for scenes that set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_zoom: Option<CameraZoom>,
+    /// Wallpaper Engine camera paths (`camera.paths`) for scenes that set them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_path: Option<Vec<CameraPathSegment>>,
     /// Opt into now-playing media injection (`window.MuralMedia` + iMedia* shader
     /// uniforms): MPRIS metadata, album art, and synced lyrics.
     #[serde(default)]

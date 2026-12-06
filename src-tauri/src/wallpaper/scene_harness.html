@@ -46,6 +46,32 @@
   var CAMERA_SHAKE = {{CAMERA_SHAKE_JSON}};
   // WE camera zoom ({value, anim?}) or null: the view spans scene size / zoom.
   var CAMERA_ZOOM = {{CAMERA_ZOOM_JSON}};
+  // WE camera paths ([{duration, keys: [{t, center: [x, y], zoom}]}]) or null:
+  // the view centre (scene px from the scene centre, y up) and zoom over time.
+  var CAMERA_PATH = {{CAMERA_PATH_JSON}};
+  function cameraPathView(t) {
+    if (!CAMERA_PATH || !CAMERA_PATH.length) return null;
+    var total = 0;
+    for (var i = 0; i < CAMERA_PATH.length; i++) total += Math.max(CAMERA_PATH[i].duration || 0, 0);
+    var tt = total > 0 ? ((t % total) + total) % total : 0;
+    var seg = CAMERA_PATH[CAMERA_PATH.length - 1];
+    for (var j = 0; j < CAMERA_PATH.length; j++) {
+      var d = Math.max(CAMERA_PATH[j].duration || 0, 0);
+      if (tt < d || j === CAMERA_PATH.length - 1) { seg = CAMERA_PATH[j]; break; }
+      tt -= d;
+    }
+    var k = seg.keys, a = k[0], b = k[0];
+    for (var n = 0; n < k.length; n++) {
+      if (k[n].t <= tt) { a = k[n]; b = k[Math.min(n + 1, k.length - 1)]; }
+    }
+    if (tt < k[0].t) { a = b = k[0]; }
+    var f = b.t > a.t ? Math.min(Math.max((tt - a.t) / (b.t - a.t), 0), 1) : 0;
+    return {
+      x: a.center[0] + (b.center[0] - a.center[0]) * f,
+      y: a.center[1] + (b.center[1] - a.center[1]) * f,
+      zoom: a.zoom + (b.zoom - a.zoom) * f,
+    };
+  }
   function sceneUvScale(w, h) {
     if (!SCENE_SIZE || !SCENE_SIZE[0] || !SCENE_SIZE[1] || !w || !h) return [1, 1];
     var r = (w / h) / (SCENE_SIZE[0] / SCENE_SIZE[1]);
@@ -220,9 +246,10 @@
     "precision mediump float;",
     "uniform sampler2D uTex;",
     "uniform vec2 uUvScale;",  // scene-aspect cover crop (1,1 = none)
+    "uniform vec2 uUvOffset;", // camera path view offset (uv units)
     "in vec2 vUv;",
     "out vec4 fragColor;",
-    "void main(){vec4 c=texture(uTex,(vUv-0.5)*uUvScale+0.5);fragColor=vec4(c.rgb,1.0);}"
+    "void main(){vec4 c=texture(uTex,(vUv-0.5)*uUvScale+0.5+uUvOffset);fragColor=vec4(c.rgb,1.0);}"
   ].join("\n");
 
   // Independent legacy SDR bloom: bright-pass downsample, separable Gaussian
@@ -251,8 +278,8 @@
   ].join("\n");
   var FRAG_BLOOM_COMBINE = [
     "#version 300 es", "precision highp float;", "uniform sampler2D uBase;",
-    "uniform sampler2D uBloom;", "uniform vec2 uUvScale;", "uniform float uStrength;",
-    "in vec2 vUv;", "out vec4 fragColor;", "void main(){vec2 uv=(vUv-0.5)*uUvScale+0.5;",
+    "uniform sampler2D uBloom;", "uniform vec2 uUvScale;", "uniform vec2 uUvOffset;", "uniform float uStrength;",
+    "in vec2 vUv;", "out vec4 fragColor;", "void main(){vec2 uv=(vUv-0.5)*uUvScale+0.5+uUvOffset;",
     "vec3 base=texture(uBase,uv).rgb;vec3 bloom=texture(uBloom,uv).rgb;fragColor=vec4(base+bloom*uStrength,1.0);}",
   ].join("\n");
 
@@ -454,10 +481,10 @@
   // ── Fixed programs ───────────────────────────────────────────────────────────
 
   var compProg  = makeFixed(FRAG_COMP,  ["uBase","uLayer","uMask","uOpacity","uBlend","uHasMask"]);
-  var blitProg  = makeFixed(FRAG_BLIT,  ["uTex","uUvScale"]);
+  var blitProg  = makeFixed(FRAG_BLIT,  ["uTex","uUvScale","uUvOffset"]);
   var bloomExtractProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_EXTRACT, ["uTex","uTexel","uThreshold"]) : null;
   var bloomBlurProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_BLUR, ["uTex","uStep"]) : null;
-  var bloomCombineProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_COMBINE, ["uBase","uBloom","uUvScale","uStrength"]) : null;
+  var bloomCombineProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_COMBINE, ["uBase","uBloom","uUvScale","uUvOffset","uStrength"]) : null;
   var backdropProg = makeFixed(FRAG_BACKDROP, ["uTex","uRegion"]);
   var colorProg = makeLayer(FRAG_COLOR, ["uColor"]);
   var texProg   = makeLayer(FRAG_TEX,   ["uTex","uSrcAspect","uCanAspect","uFitMode","uSprCols","uSprRows","uSprFrame","uTint"]);
@@ -3058,7 +3085,7 @@
     }
   }
 
-  function renderLegacyBloom(baseTex, uvScale) {
+  function renderLegacyBloom(baseTex, uvScale, uvOffset) {
     if (!bloomQuarter || !bloomEighth || !bloomBlurred) return false;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, bloomQuarter.fbo);
@@ -3095,6 +3122,7 @@
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bloomBlurred.tex);
     gl.uniform1i(bloomCombineProg.uBase, 0); gl.uniform1i(bloomCombineProg.uBloom, 1);
     gl.uniform2f(bloomCombineProg.uUvScale, uvScale[0], uvScale[1]);
+    gl.uniform2f(bloomCombineProg.uUvOffset, uvOffset[0], uvOffset[1]);
     gl.uniform1f(bloomCombineProg.uStrength, LEGACY_BLOOM.strength);
     drawQuad();
     return true;
@@ -3272,7 +3300,13 @@
       var _z = CAMERA_ZOOM.anim ? KeyframeTracks.evaluate(CAMERA_ZOOM.anim, t)[0] : CAMERA_ZOOM.value;
       if (_z > 0) _uvs = [_uvs[0] / _z, _uvs[1] / _z];
     }
-    if (!renderLegacyBloom(readTex, _uvs)) {
+    var _uvo = [0, 0];
+    var _cam = cameraPathView(t);
+    if (_cam && SCENE_SIZE && SCENE_SIZE[0] && SCENE_SIZE[1]) {
+      if (_cam.zoom > 0) _uvs = [_uvs[0] / _cam.zoom, _uvs[1] / _cam.zoom];
+      _uvo = [_cam.x / SCENE_SIZE[0], _cam.y / SCENE_SIZE[1]];
+    }
+    if (!renderLegacyBloom(readTex, _uvs, _uvo)) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, W, H);
       gl.useProgram(blitProg.prog);
@@ -3281,6 +3315,7 @@
       gl.bindTexture(gl.TEXTURE_2D, readTex);
       gl.uniform1i(blitProg.uTex, 0);
       gl.uniform2f(blitProg.uUvScale, _uvs[0], _uvs[1]);
+      gl.uniform2f(blitProg.uUvOffset, _uvo[0], _uvo[1]);
       drawQuad();
     }
 

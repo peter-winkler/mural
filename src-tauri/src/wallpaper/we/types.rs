@@ -155,6 +155,9 @@ pub struct WeComboOption {
 pub struct WeScene {
     pub objects: Option<Vec<WeObject>>,
     pub general: Option<WeSceneGeneral>,
+    /// The scene camera (`center`, `eye`, `paths`, ...), kept raw.
+    #[serde(default)]
+    pub camera: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
