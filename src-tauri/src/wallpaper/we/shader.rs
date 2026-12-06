@@ -3454,6 +3454,9 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
 
     let re_float_lit = Regex::new(r"\d\.\d").unwrap();
     let re_int_over_uniform = Regex::new(r"(^|[^.\w])(\d+)(\s*/\s*[ug]_)").unwrap();
+    // An int literal divided by a WE math constant (`M_PI_2` and friends are
+    // all float): `#define M_D_PI_2 1 / M_PI_2` (3351163962).
+    let re_int_over_math_const = Regex::new(r"(^|[^.\w])(\d+)(\s*/\s*M_[A-Z0-9_]+\b)").unwrap();
     let mut out = String::with_capacity(body.len() + 64);
     for line in body.lines() {
         let t = line.trim();
@@ -3461,7 +3464,11 @@ pub(super) fn fix_int_float_arithmetic(body: &str) -> String {
         // literals (`uint b = (a+1)%N` → `a+1.0`) cannot compile. The AST pass
         // gives those literals the `u` suffix instead.
         let uint_decl = t.starts_with("uint ") || t.starts_with("uvec");
-        let processed = if t.starts_with("#define ") && re_float_lit.is_match(t) {
+        let processed = if t.starts_with("#define ") && re_int_over_math_const.is_match(t) {
+            re_int_over_math_const
+                .replace_all(line, "${1}${2}.0${3}")
+                .into_owned()
+        } else if t.starts_with("#define ") && re_float_lit.is_match(t) {
             // A macro body in float arithmetic dividing an int literal by a
             // material uniform: `pow(380 / u_wavelengths.r, 4.0)` (3011126896).
             re_int_over_uniform.replace_all(line, "${1}${2}.0${3}").into_owned()
@@ -4626,6 +4633,8 @@ fn macro_int_over_uniform_becomes_float() {
     let out = fix_int_float_arithmetic("#define c (vec3(pow(380 / u_w.r, 4.0)) * 2)\n#define N 4 / u_k\n");
     assert!(out.contains("pow(380.0 / u_w.r, 4.0)"), "{out}");
     assert!(out.contains("#define N 4 / u_k"), "{out}");
+    let out = fix_int_float_arithmetic("#define M_D_PI_2 1 / M_PI_2\n");
+    assert!(out.contains("#define M_D_PI_2 1.0 / M_PI_2"), "{out}");
 }
 
 #[test]

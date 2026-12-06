@@ -159,6 +159,16 @@ def park_cursor(env: dict) -> None:
         pass
 
 
+def output_centre(env: dict) -> tuple[int, int] | None:
+    try:
+        o = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], env=env,
+                                      capture_output=True, text=True, timeout=10).stdout)[0]
+        r = o["rect"]
+        return r["x"] + r["width"] // 2, r["y"] + r["height"] // 2
+    except Exception:
+        return None
+
+
 def rss_kb(pid: int) -> int:
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
@@ -267,8 +277,16 @@ class Wallpiperd:
         self.starts += 1
         log = self.out / f"wallpiperd-{self.starts}.log"
         self.log = open(log, "w")
+        # WE reads the cursor through the portal, not the compositor's pointer;
+        # the sway portal reports none unless pinned, leaving WE with whatever
+        # Xwayland last had (a bottom-right cursor skewed parallax references:
+        # 2862403717 scored .51 centred vs .997 with Mural's cursor there).
+        env = dict(self.env)
+        centre = output_centre(env)
+        if centre and "WALLPIPER_CURSOR_FIXED" not in env:
+            env["WALLPIPER_CURSOR_FIXED"] = f"{centre[0]} {centre[1]}"
         self.proc = subprocess.Popen(["wallpiperd"], stdout=self.log, stderr=subprocess.STDOUT,
-                                     env=self.env, start_new_session=True)
+                                     env=env, start_new_session=True)
         t0 = time.monotonic()
         while time.monotonic() - t0 < 120:
             if "tracking new renderer" in log.read_text(errors="replace"):
