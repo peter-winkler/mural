@@ -388,6 +388,10 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
             }
         }
 
+        if let Some(size) = layer.texture_size {
+            entry["textureSize"] = serde_json::json!(size);
+        }
+
         // Alpha mask (any layer type)
         if let Some(ref mask_id) = layer.mask_id {
             entry["maskId"] = serde_json::json!(mask_id);
@@ -1001,6 +1005,17 @@ mod tests {
     }
 
     #[test]
+    fn compose_layer_texture_size_reaches_the_harness() {
+        let mut scene = empty_scene();
+        let mut layer = shader_layer("compose", "c.glsl");
+        layer.layer_type = crate::wallpaper::manifest::LayerType::Backdrop;
+        layer.texture_size = Some([512.0, 256.0]);
+        scene.layers.push(layer);
+        let html = generate_scene_harness(&scene, std::path::Path::new(".")).unwrap();
+        assert!(html.contains("\"textureSize\":[512.0,256.0]"));
+    }
+
+    #[test]
     fn harness_uses_float_targets_only_for_hdr_scenes() {
         let dir = std::path::Path::new(".");
         let ordinary = generate_scene_harness(&empty_scene(), dir).unwrap();
@@ -1044,6 +1059,7 @@ mod tests {
 
     fn shader_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -1076,6 +1092,7 @@ mod tests {
 
     fn color_layer(id: &str, hex: &str) -> LayerDef {
         LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -1108,6 +1125,7 @@ mod tests {
 
     fn image_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -1140,6 +1158,7 @@ mod tests {
 
     fn video_layer(id: &str, src: &str) -> LayerDef {
         LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -1371,6 +1390,7 @@ mod tests {
     fn test_image_layer_emits_fit_mode() {
         let mut manifest = empty_scene();
         let mut layer = LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -1955,6 +1975,7 @@ void main() {
 
         // Clock text layer — dynamic (re-renders every frame for live time)
         let mut clock_layer = LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
@@ -2000,6 +2021,7 @@ void main() {
 
         // Date + weekday below the clock
         let date_layer = LayerDef {
+            texture_size: None,
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,

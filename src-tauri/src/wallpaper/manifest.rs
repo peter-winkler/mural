@@ -472,6 +472,12 @@ fn default_text_color() -> String {
 /// A single layer in a Scene wallpaper.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayerDef {
+    /// Pixel size of the texture a WE effect chain on this layer reads, when
+    /// it is not the layer's image: a compose layer's object `size`. WE's
+    /// `g_Texture0Resolution` is that size, so texel-stepped kernels (blur)
+    /// spread by the layer's scale on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_size: Option<[f64; 2]>,
     /// Unique identifier (alphanumeric + hyphens).
     pub id: String,
     /// Display name shown in the layer stack.

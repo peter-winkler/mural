@@ -65,11 +65,30 @@ pub fn extract_effect_pipeline(
     // Effect fbos some later pass reads by name (see NAMED_FBO_INPUT).
     let mut named_fbos: std::collections::HashSet<String> = std::collections::HashSet::new();
     let scene_passes = effect.passes.as_deref().unwrap_or(&[]);
+    // The fbo each emitted pass writes, in `passes` order.
+    let mut pass_targets: Vec<Option<&str>> = Vec::new();
 
     for (pass_idx, effect_pass) in effect_json.passes.iter().enumerate() {
         let material_path = match &effect_pass.material {
             Some(m) => m.clone(),
-            None => continue,
+            None => {
+                // `copy` keeps a buffer for the next frame: motionblur copies
+                // this frame's accumulation into `_rt_FullCompoBuffer1`, which
+                // its first pass mixes in on the next. Without it the trail
+                // read black and halved the scene (1444077782).
+                if let Some(copy) = copy_command_pass(
+                    effect_pass,
+                    &effect_json.fbos,
+                    dest,
+                    &format!("{}-pass{}", base_layer_id, pass_idx),
+                    warnings,
+                ) {
+                    named_fbos.insert(effect_pass.source.clone().unwrap_or_default());
+                    passes.push(copy);
+                    pass_targets.push(effect_pass.target.as_deref());
+                }
+                continue;
+            }
         };
 
         // Read material
@@ -357,7 +376,9 @@ pub fn extract_effect_pipeline(
         // is not the previous pass's output (bokeh_blur 2798319181 reads its
         // `_coc` buffer in four passes, `_downscaled1` two passes later).
         // Named in `inputs`; the writing pass gets a `target` below.
-        if pass_idx > 0 {
+        // Pass 0 binding one of the effect's own buffers reads what a later
+        // pass left there on the previous frame (motionblur, cursorripple).
+        {
             for (slot, name) in out_of_order_fbo_inputs(
                 &effect_pass.bind,
                 &effect_json.fbos,
@@ -384,14 +405,10 @@ pub fn extract_effect_pipeline(
             property_scripts,
             property_animations,
         });
+        pass_targets.push(effect_pass.target.as_deref());
     }
 
-    let targets: Vec<Option<&str>> = effect_json
-        .passes
-        .iter()
-        .map(|p| p.target.as_deref())
-        .collect();
-    assign_named_targets(&mut passes, &targets, &effect_json.fbos, &named_fbos);
+    assign_named_targets(&mut passes, &pass_targets, &effect_json.fbos, &named_fbos);
 
     passes
 }
@@ -410,6 +427,48 @@ fn out_of_order_fbo_inputs(
         .filter(|b| fbos.iter().any(|f| f.name == b.name))
         .map(|b| (b.index, b.name.clone()))
         .collect()
+}
+
+/// A `copy` command between two of the effect's own buffers, as a pass that
+/// samples `source` and writes `target` (target assigned with the others).
+fn copy_command_pass(
+    pass: &super::types::WeEffectFilePass,
+    fbos: &[super::types::WeEffectFbo],
+    dest: &Path,
+    pass_id: &str,
+    warnings: &mut Vec<String>,
+) -> Option<ShaderPass> {
+    if pass.command.as_deref() != Some("copy") {
+        return None;
+    }
+    let source = pass.source.as_deref()?;
+    let target = pass.target.as_deref()?;
+    if ![source, target]
+        .iter()
+        .all(|n| fbos.iter().any(|f| f.name == *n))
+    {
+        return None;
+    }
+    let src = format!("{pass_id}.glsl");
+    let glsl = "out vec4 fragColor;\nvoid main() { fragColor = texture(iChannel0, vUv); }\n";
+    if let Err(e) = std::fs::write(dest.join(&src), glsl) {
+        warnings.push(format!("copy pass '{pass_id}': write failed: {e}"));
+        return None;
+    }
+    Some(ShaderPass {
+        src,
+        input_scales: HashMap::new(),
+        target: None,
+        target_scale: None,
+        source_target: None,
+        source_target_scale: None,
+        blend_mode: BlendMode::Normal,
+        inputs: HashMap::from([(0u8, format!("{NAMED_FBO_INPUT}{source}"))]),
+        input_configs: HashMap::new(),
+        properties: HashMap::new(),
+        property_scripts: Default::default(),
+        property_animations: Default::default(),
+    })
 }
 
 /// Marks the pass writing each named fbo with `target` (and the fbo's scale).
@@ -597,6 +656,62 @@ mod tests {
         assert_eq!(passes[1].target_scale, None);
         // `_full1` is only read in order: no named buffer.
         assert_eq!(passes[2].target, None);
+    }
+
+    #[test]
+    fn copy_command_becomes_a_pass_between_effect_buffers() {
+        let effect: super::super::types::WeEffectFile = serde_json::from_str(
+            r#"{"passes": [
+                  {"material": "a", "target": "_rt_B2", "bind": [{"name": "previous", "index": 0}, {"name": "_rt_B1", "index": 1}]},
+                  {"command": "copy", "target": "_rt_B1", "source": "_rt_B2"},
+                  {"command": "copy", "target": "_rt_X", "source": "_rt_B2"}
+                ],
+                "fbos": [{"name": "_rt_B1"}, {"name": "_rt_B2"}]}"#,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("mural-copy-pass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Dir(dir);
+        let mut w = Vec::new();
+        let copy = copy_command_pass(
+            &effect.passes[1],
+            &effect.fbos,
+            dir.path(),
+            "l-pass1",
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(
+            copy.inputs.get(&0).map(String::as_str),
+            Some("__fbo:_rt_B2")
+        );
+        assert!(std::fs::read_to_string(dir.path().join(&copy.src))
+            .unwrap()
+            .contains("texture(iChannel0, vUv)"));
+        // Not one of the effect's buffers; and a material pass is not a copy.
+        assert!(
+            copy_command_pass(&effect.passes[2], &effect.fbos, dir.path(), "x", &mut w).is_none()
+        );
+        assert!(
+            copy_command_pass(&effect.passes[0], &effect.fbos, dir.path(), "y", &mut w).is_none()
+        );
+        // The first pass reads last frame's copy by name.
+        assert_eq!(
+            out_of_order_fbo_inputs(&effect.passes[0].bind, &effect.fbos, None),
+            vec![(1, "_rt_B1".to_string())]
+        );
+    }
+
+    struct Dir(std::path::PathBuf);
+    impl Dir {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

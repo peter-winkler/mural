@@ -658,7 +658,13 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                             } else {
                                 None
                             };
+                            // A compose layer's effects read a texture of its
+                            // object size, not the screen.
+                            let texture_size = (layer_type == LayerType::Backdrop)
+                                .then(|| super::transform::parse_we_size(&obj.size))
+                                .flatten();
                             let layer = LayerDef {
+                                texture_size,
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
                                 opacity_animation: obj.alpha.animation.clone(),
@@ -784,6 +790,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 // Build a single shader layer from the passes.
                                 // Pass 0 → LayerDef.src / inputs; passes[1..] → LayerDef.passes.
                                 let eff_layer = LayerDef {
+                                    texture_size: None,
                                     id: eff_id.clone(),
                                     name: effect
                                         .name
@@ -1523,6 +1530,7 @@ pub fn extract_shader_layer(
     }
 
     let layer = LayerDef {
+        texture_size: None,
         id: layer_id.to_string(),
         name: effect
             .name
@@ -1684,6 +1692,7 @@ pub fn convert_text_object(
     let transform = we_transform_to_mural(&obj.origin, &obj.scale, &obj.angles, canvas_w, canvas_h);
 
     Some(LayerDef {
+        texture_size: None,
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: None,
@@ -1733,6 +1742,7 @@ fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
         return None;
     }
     Some(LayerDef {
+        texture_size: None,
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: None,
@@ -1820,6 +1830,7 @@ mod tests {
 
     fn composite_test_layer(id: &str, visible: bool) -> LayerDef {
         LayerDef {
+            texture_size: None,
             id: id.into(),
             name: id.into(),
             layer_type: LayerType::Shader,

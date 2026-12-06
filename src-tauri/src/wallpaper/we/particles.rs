@@ -759,6 +759,7 @@ pub fn convert_particle_object(
     ));
 
     Some(LayerDef {
+        texture_size: None,
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: obj.alpha.animation.clone(),

@@ -515,6 +515,7 @@ pub async fn add_scene_layer(
     };
 
     let layer = LayerDef {
+        texture_size: None,
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: None,

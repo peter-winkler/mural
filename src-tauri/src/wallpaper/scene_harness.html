@@ -2945,6 +2945,21 @@
   // A layer's own image size (WE's g_TextureNResolution for a layer input:
   // its texture, not the screen-sized buffer Mural renders it into). Effect
   // outputs resolve through their channel-0 source to the image beneath.
+  // The texture size a WE effect chain reads (its g_Texture0Resolution): a
+  // compose layer's object size in screen pixels (WE sizes its buffer by the
+  // screen-to-scene ratio, so a scene-sized one is screen-sized), found up the
+  // chain's slot-0 inputs. Other chains keep the screen size their buffers have.
+  function _chainTexSize(id) {
+    for (var _d = 0; id && _d < 32; _d++) {
+      var _l = _layerById[id];
+      if (!_l) break;
+      if (_l.textureSize) return [_l.textureSize[0] * W / SCENE_SIZE[0], _l.textureSize[1] * H / SCENE_SIZE[1]];
+      var _in = _l.inputs;
+      id = _in && (_in[0] || _in["0"]);
+    }
+    return [W, H];
+  }
+
   function _layerNaturalSize(id) {
     for (var _d = 0; id && _d < 32; _d++) {
       var _t = mediaTex[id];
@@ -2962,11 +2977,23 @@
     if (inp) {
       for (var _ch2 = 0; _ch2 < 4; _ch2++) {
         var _sid = inp[_ch2] || inp[String(_ch2)];
+        // One of the layer's own effect buffers, as a later pass left it on
+        // the previous frame (motion blur's accumulation); unset until then.
+        var _nft = namedFboTex(layer.id, _sid);
+        if (_nft && info.uChannel[_ch2] != null) {
+          gl.activeTexture(gl.TEXTURE2 + _ch2);
+          gl.bindTexture(gl.TEXTURE_2D, _nft);
+          var _nfs = _chainTexSize(layer.id);
+          if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], _nfs[0], _nfs[1]);
+          gl.uniform1i(info.uChannel[_ch2], 2 + _ch2);
+          continue;
+        }
         if (_sid && perLayerFbos[_sid] && _layerRenderStateById[_sid] === 2 && info.uChannel[_ch2] != null) {
           gl.activeTexture(gl.TEXTURE2 + _ch2);
           gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_sid].tex);
           _applyInputConfig(layer, String(_ch2));
-          if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], W, H);
+          var _lfs = _chainTexSize(_sid);
+          if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], _lfs[0], _lfs[1]);
           if (info.uLayerSize && info.uLayerSize[_ch2] != null) {
             var _ns = _layerNaturalSize(_sid);
             gl.uniform2f(info.uLayerSize[_ch2], _ns[0], _ns[1]);
@@ -3046,13 +3073,14 @@
       // Auto-wire previous pass output as iChannel0, unless the pass names
       // its slot 0 (an effect whose later pass re-reads the chain input).
       var _in0 = pass.inputs && (pass.inputs[0] || pass.inputs["0"]);
+      var _cts = _chainTexSize(layer.id);
       if (pinfo.uChannel[0] != null) {
         var _t0 = (_in0 && _in0 !== "__prev_pass" && perLayerFbos[_in0] && _layerRenderStateById[_in0] === 2)
           ? perLayerFbos[_in0].tex : (namedFboTex(layer.id, _in0) || srcFbo.tex);
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, _t0);
         var _isc0 = (pass.input_scales && (pass.input_scales[0] || pass.input_scales["0"])) || 1;
-        if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], W / _isc0, H / _isc0);
+        if (pinfo.uTexRes[0] != null) gl.uniform2f(pinfo.uTexRes[0], _cts[0] / _isc0, _cts[1] / _isc0);
         gl.uniform1i(pinfo.uChannel[0], 2);
       }
       // Additional explicit inputs (channels 1-3) from the pass config;
@@ -3064,18 +3092,19 @@
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, srcFbo.tex);
             var _iscp = (pass.input_scales && (pass.input_scales[_pch] || pass.input_scales[String(_pch)])) || 1;
-            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W / _iscp, H / _iscp);
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], _cts[0] / _iscp, _cts[1] / _iscp);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           } else if (_psid && perLayerFbos[_psid] && _layerRenderStateById[_psid] === 2 && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_psid].tex);
-            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W, H);
+            var _pls = _chainTexSize(_psid);
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], _pls[0], _pls[1]);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           } else if (namedFboTex(layer.id, _psid) && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, namedFboTex(layer.id, _psid));
             var _iscn = (pass.input_scales && (pass.input_scales[_pch] || pass.input_scales[String(_pch)])) || 1;
-            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], W / _iscn, H / _iscn);
+            if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], _cts[0] / _iscn, _cts[1] / _iscn);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           }
         }

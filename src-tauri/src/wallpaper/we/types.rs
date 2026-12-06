@@ -331,6 +331,9 @@ pub struct WeEffectFilePass {
     /// The effect-owned render target this pass writes (`_rt_GlitterTiles`).
     #[serde(default)]
     pub target: Option<String>,
+    /// The buffer a `copy` command reads.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
