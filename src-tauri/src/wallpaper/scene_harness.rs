@@ -992,6 +992,15 @@ mod tests {
     }
 
     #[test]
+    fn additive_composite_weights_straight_alpha_layers_by_alpha() {
+        let html = generate_scene_harness(&empty_scene(), std::path::Path::new(".")).unwrap();
+        assert!(html.contains("float addOp=uOpacity*(uLayPremul==1?1.0:lay.a);"));
+        assert!(html.contains(
+            "gl.uniform1i(compProg.uLayPremul, layer.type === \"particle\" || PUPPETS[layer.id] ? 1 : 0);"
+        ));
+    }
+
+    #[test]
     fn harness_uses_float_targets_only_for_hdr_scenes() {
         let dir = std::path::Path::new(".");
         let ordinary = generate_scene_harness(&empty_scene(), dir).unwrap();

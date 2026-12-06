@@ -155,6 +155,7 @@
     "uniform sampler2D uMask;",
     "uniform float uOpacity;",
     "uniform int uBlend;",
+    "uniform int uLayPremul;", // 1: layer rgb is premultiplied (particles, puppets)
     "uniform int uHasMask;",
     "in vec2 vUv;",
     "out vec4 fragColor;",
@@ -190,12 +191,13 @@
     "void main(){",
     "  vec4 base=texture(uBase,vUv);",
     "  vec4 lay=texture(uLayer,vUv);",
-    // Additive blend is special-cased: lay.rgb is already alpha-premultiplied from the
-    // per-layer FBO (particles use SRC_ALPHA/ONE_MINUS_SRC_ALPHA into transparent FBO),
-    // so we add lay.rgb * uOpacity directly without the extra lay.a factor that would
-    // otherwise double-count the alpha (causing faint outer rings to be nearly invisible).
+    // Additive blend is special-cased. Particle and puppet layers are drawn with
+    // SRC_ALPHA blending into a transparent FBO, so their rgb is already
+    // premultiplied and is added directly (another lay.a factor would make faint
+    // outer rings nearly invisible). Image and shader layers keep straight alpha:
+    // WE adds them as rgb * a, so an opacity mask on an additive layer fades it.
     "  if(uBlend==1){",
-    "    float addOp=uOpacity;",
+    "    float addOp=uOpacity*(uLayPremul==1?1.0:lay.a);",
     "    if(uHasMask==1){vec3 m=texture(uMask,vUv).rgb;addOp*=dot(m,vec3(0.299,0.587,0.114));}",
     "    fragColor=vec4(clamp(base.rgb+lay.rgb*addOp,0.0,1.0),max(base.a,addOp));",
     "    return;",
@@ -480,7 +482,7 @@
 
   // ── Fixed programs ───────────────────────────────────────────────────────────
 
-  var compProg  = makeFixed(FRAG_COMP,  ["uBase","uLayer","uMask","uOpacity","uBlend","uHasMask"]);
+  var compProg  = makeFixed(FRAG_COMP,  ["uBase","uLayer","uMask","uOpacity","uBlend","uHasMask","uLayPremul"]);
   var blitProg  = makeFixed(FRAG_BLIT,  ["uTex","uUvScale","uUvOffset"]);
   var bloomExtractProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_EXTRACT, ["uTex","uTexel","uThreshold"]) : null;
   var bloomBlurProg = LEGACY_BLOOM ? makeFixed(FRAG_BLOOM_BLUR, ["uTex","uStep"]) : null;
@@ -3151,6 +3153,7 @@
     }
     gl.uniform1f(compProg.uOpacity, layer.opacity);
     gl.uniform1i(compProg.uBlend, layer.blend);
+    gl.uniform1i(compProg.uLayPremul, layer.type === "particle" || PUPPETS[layer.id] ? 1 : 0);
     drawQuad();
   }
 
