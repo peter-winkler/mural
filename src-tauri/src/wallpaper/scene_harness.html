@@ -1157,7 +1157,8 @@
     var ov = def.override || {};
     this.ov = {
       alpha: _weNum(ov.alpha, 1), size: _weNum(ov.size, 1), speed: _weNum(ov.speed, 1),
-      lifetime: _weNum(ov.lifetime, 1), rate: _weNum(ov.rate, 1), brightness: _weNum(ov.brightness, 1),
+      lifetime: _weNum(ov.lifetime, 1), count: _weNum(ov.count, 1), rate: Math.max(_weNum(ov.rate, 1), 0),
+      brightness: _weNum(ov.brightness, 1),
       color: ov.color != null ? _weVec(ov.color, [255, 255, 255]).map(function (c) { return c / 255; })
            : (ov.colorn != null ? _weVec(ov.colorn, [1, 1, 1]) : null)
     };
@@ -1192,7 +1193,9 @@
       var dmin = _weVec(e.distancemin, [0, 0, 0]), dmax = _weVec(e.distancemax, [256, 256, 256]);
       return {
         box: e.name === "boxrandom",
-        rate: _weNum(e.rate, 5) * this.ov.rate,
+        // instanceoverride `count` scales the emission rate; its `rate` is
+        // the simulation clock (see update), not an emission multiplier.
+        rate: _weNum(e.rate, 5) * this.ov.count,
         origin: _weVec(e.origin, [0, 0, 0]),
         dirs: _weVec(e.directions, [1, 1, 0]),
         sign: _weVec(e.sign, [0, 0, 0]),
@@ -1232,9 +1235,11 @@
       if (id < 0 || id > 7) return;
       this.cps[id] = { off: _weVec(c.offset, [0, 0, 0]), mouse: (_weNum(c.flags, 0) & 1) === 1 };
     }, this);
-    // Warm up to a steady state (plus the authored start time).
-    var warm = Math.min(_weNum(def.starttime, 0) + 5, 12);
-    for (var t = 0; t < warm; t += 1 / 30) this.update(1 / 30);
+    // WE pre-simulates only the authored start time; the rest of the
+    // history is wall clock since load, which the simulation-rate factor
+    // scales, so a slow system (rate < 1) is still filling up.
+    var warm = Math.min(_weNum(def.starttime, 0), 12);
+    for (var t = 0; t < warm; t += 1 / 30) this._step(1 / 30);
   }
 
   // A control point in local units, or null when it follows a pointer that
@@ -1374,9 +1379,16 @@
     }
   };
 
+  // instanceoverride `rate` is WE's simulation-rate factor (SceneScript
+  // IParticleSystemInstance: "count: emission rate, rate: simulation rate"):
+  // it scales the system's clock, not its emission alone.
   WeParticleSim.prototype.update = function (dt) {
     if (!(dt > 0)) return;
-    dt = Math.min(dt, 0.1);
+    this._step(Math.min(dt, 0.1) * this.ov.rate);
+  };
+
+  WeParticleSim.prototype._step = function (dt) {
+    if (!(dt > 0)) return;
     this.time += dt;
     this._emit(dt);
     var ops = this.ops, cap = this.cap, ov = this.ov;

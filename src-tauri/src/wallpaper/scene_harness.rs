@@ -1016,6 +1016,13 @@ mod tests {
     }
 
     #[test]
+    fn particle_count_override_scales_emission_and_rate_scales_the_clock() {
+        let html = generate_scene_harness(&empty_scene(), std::path::Path::new(".")).unwrap();
+        assert!(html.contains("rate: _weNum(e.rate, 5) * this.ov.count,"));
+        assert!(html.contains("this._step(Math.min(dt, 0.1) * this.ov.rate);"));
+    }
+
+    #[test]
     fn harness_uses_float_targets_only_for_hdr_scenes() {
         let dir = std::path::Path::new(".");
         let ordinary = generate_scene_harness(&empty_scene(), dir).unwrap();
