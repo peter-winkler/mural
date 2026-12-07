@@ -1577,6 +1577,86 @@ fn inlined_local(name: &str) -> String {
 ///
 /// Returns the merged source and the inlined varying names, or `None` when the
 /// fragment uses none of the vertex shader's non-array varyings.
+/// The vec2 varyings, other than v_TexCoord, that the vertex shader derives
+/// from `a_TexCoord` and the fragment uses only as a sampling coordinate
+/// (directly or through one local copy). Empty unless every varying the
+/// fragment reads that derives from `a_TexCoord` is such a coordinate, so
+/// flipping `a_TexCoord` cannot reach fragment maths.
+fn sampled_texcoord_varyings(
+    vsrc: &str,
+    frag_code: &str,
+    varyings: &[(String, String, bool)],
+) -> Vec<String> {
+    let re_assign =
+        Regex::new(r"(?m)(?:^|[;{}])\s*(?:\w+\s+)?(\w+)(?:\s*\.\s*\w+)?\s*[-+*/]?=([^=;][^;]*);")
+            .unwrap();
+    let re_ident = Regex::new(r"\b[A-Za-z_]\w*\b").unwrap();
+    let mut deps: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    for c in re_assign.captures_iter(vsrc) {
+        let e = deps.entry(c[1].to_string()).or_default();
+        for m in re_ident.find_iter(&c[2]) {
+            e.insert(m.as_str().to_string());
+        }
+    }
+    let from_texcoord = |name: &str| {
+        let mut stack = vec![name.to_string()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if n == "a_TexCoord" {
+                return true;
+            }
+            if seen.insert(n.clone()) {
+                stack.extend(deps.get(&n).into_iter().flatten().cloned());
+            }
+        }
+        false
+    };
+    let sampled_only = |name: &str| {
+        let sample = Regex::new(&format!(
+            r"\b(?:texSample2D|texture2D|texture)\s*\(\s*\w+\s*,\s*{name}\s*\)"
+        ))
+        .unwrap();
+        let rest = sample.replace_all(frag_code, "");
+        let copy = Regex::new(&format!(r"\b(\w+)\s*=\s*{name}\s*;")).unwrap();
+        let aliases: Vec<String> = copy
+            .captures_iter(&rest)
+            .map(|c| c[1].to_string())
+            .collect();
+        let rest = copy.replace_all(&rest, "");
+        if Regex::new(&format!(r"\b{name}\b")).unwrap().is_match(&rest) {
+            return false;
+        }
+        aliases.iter().all(|a| {
+            let sample = Regex::new(&format!(
+                r"\b(?:texSample2D|texture2D|texture)\s*\(\s*\w+\s*,\s*{a}\s*\)"
+            ))
+            .unwrap();
+            let r = sample.replace_all(&rest, "");
+            let decl = Regex::new(&format!(r"\bvec2\s+{a}\s*;")).unwrap();
+            !Regex::new(&format!(r"\b{a}\b"))
+                .unwrap()
+                .is_match(&decl.replace_all(&r, ""))
+        })
+    };
+    let mut out = Vec::new();
+    for (ty, name, is_array) in varyings {
+        if *is_array
+            || name == "v_TexCoord"
+            || !Regex::new(&format!(r"\b{name}\b"))
+                .unwrap()
+                .is_match(frag_code)
+            || !from_texcoord(name)
+        {
+            continue;
+        }
+        if ty != "vec2" || !sampled_only(name) {
+            return Vec::new();
+        }
+        out.push(name.clone());
+    }
+    out
+}
+
 fn inline_vertex_varyings(
     frag: &str,
     vertex_src: &str,
@@ -1647,6 +1727,16 @@ fn inline_vertex_varyings(
                     .is_match(&frag_code)
             })
             .collect();
+    // A varying the vertex shader derives from a_TexCoord and the fragment
+    // only samples with is a texture coordinate in WE's top-down orientation:
+    // computed from bottom-up vUv, reflection's mirrored `v_ReflectedCoord`
+    // lands on the wrong side (1670028096's lake reflected the sky). Those
+    // are computed top-down and flipped back to vUv's orientation.
+    let mut sampled_tc: Vec<String> = if texcoord_moved || !top_down_fx.is_empty() {
+        Vec::new()
+    } else {
+        sampled_texcoord_varyings(&vsrc, &frag_code, &all_varyings)
+    };
     if !all_varyings
         .iter()
         .any(|(_, name, is_array)| !is_array && inlinable(name) && used_in_frag(name))
@@ -1818,6 +1908,12 @@ fn inline_vertex_varyings(
     if texcoord_moved {
         fn_body = layer_sized_resolutions(&fn_body);
     }
+    // Vertex macros may already have rewritten a coordinate's a_TexCoord to
+    // vUv (blend's opacity-mask scale, 1937987818); only coordinates still
+    // computed from a_TexCoord in the inlined body are flipped back.
+    if !sampled_tc.is_empty() {
+        sampled_tc = sampled_texcoord_varyings(&fn_body, &frag_code, &all_varyings);
+    }
 
     // A vertex shader that projects through g_ModelViewProjectionMatrix gets
     // its quad in texture pixels, centred (3141421197 ray-marches from
@@ -1832,7 +1928,9 @@ fn inline_vertex_varyings(
             }
             // WE texture coordinates run top-down; vUv runs bottom-up. Code
             // that moves v_TexCoord by pixel offsets needs WE's orientation.
-            ("a_TexCoord", "vec2") if texcoord_moved || !top_down_fx.is_empty() => {
+            ("a_TexCoord", "vec2")
+                if texcoord_moved || !top_down_fx.is_empty() || !sampled_tc.is_empty() =>
+            {
                 "vec2(vUv.x, 1.0 - vUv.y)".to_string()
             }
             ("a_TexCoord", "vec2") => "vUv".to_string(),
@@ -1867,6 +1965,9 @@ fn inline_vertex_varyings(
                 _ => {}
             }
         }
+    }
+    for name in &sampled_tc {
+        snippet.push_str(&format!("    {name}.y = 1.0 - {name}.y;\n"));
     }
     snippet.push_str("}\n");
     snippet.push('\n');
@@ -4494,6 +4595,27 @@ fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
         out.contains("_we_texCoord.y = _we_texCoord.z - _we_texCoord.y;"),
         "{out}"
     );
+}
+
+#[test]
+fn mirrored_sampling_coordinate_is_computed_top_down() {
+    let vsrc = "attribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvarying vec2 v_ReflectedCoord;\nuniform float g_ReflectionOffset;\nvoid main() {\n\tv_TexCoord = a_TexCoord.xyxy;\n\tvec2 center = vec2(0.5, 0.5);\n\tvec2 delta = a_TexCoord - center;\n\tdelta.y += g_ReflectionOffset;\n\tdelta.y = -delta.y;\n\tv_ReflectedCoord = center + delta;\n}\n";
+    let varyings = vec![
+        ("vec4".to_string(), "v_TexCoord".to_string(), false),
+        ("vec2".to_string(), "v_ReflectedCoord".to_string(), false),
+    ];
+    let frag = "void main() {\n\tvec4 a = texSample2D(g_Texture0, v_TexCoord.xy);\n\tvec2 r;\n\tr = v_ReflectedCoord;\n\tgl_FragColor = a + texSample2D(g_Texture0, r);\n}";
+    assert_eq!(
+        sampled_texcoord_varyings(vsrc, frag, &varyings),
+        vec!["v_ReflectedCoord"]
+    );
+    // Used in fragment maths rather than sampled: left alone.
+    let frag = "void main() { gl_FragColor = vec4(v_ReflectedCoord, 0.0, 1.0); }";
+    assert!(sampled_texcoord_varyings(vsrc, frag, &varyings).is_empty());
+    // A body whose macros already read vUv is not flipped (1937987818).
+    let body = "v_ReflectedCoord = vec2(vUv.x * 2.0, vUv.y);\n";
+    let frag = "void main() { gl_FragColor = texSample2D(g_Texture0, v_ReflectedCoord); }";
+    assert!(sampled_texcoord_varyings(body, frag, &varyings).is_empty());
 }
 
 #[test]
