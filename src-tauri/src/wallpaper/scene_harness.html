@@ -1603,15 +1603,25 @@
     var inst = ps.instanceData;
     var m = this.m, pc = this.pc, k = this.def.sizeK, oa = this.def.objAngle || 0;
     var totalFrames = pc.sprCols * pc.sprRows, n = 0;
+    // WE's perspective particle camera sits 1000 units in front of the scene
+    // with a field of view that makes the z=0 plane match the 2D view, so a
+    // particle at depth z is scaled by 1000 / (1000 - z) about the centre.
+    var persp = !!this.def.perspective, dz = this.def.depth || [0, 1];
     for (var i = 0; i < this.cap; i++) {
       if (!this.alive[i]) continue;
       var x = this.px[i], y = this.py[i];
       var life = this.age[i] / this.life[i];
       var ib = n * 15;
+      var pf = 1;
+      if (persp) {
+        var dd = 1000 - (dz[0] + this.pz[i] * dz[1]);
+        if (dd <= 1) continue; // behind the camera
+        pf = 1000 / dd;
+      }
       inst[ib + 13] = 0; inst[ib + 14] = 1;
-      inst[ib + 0] = (m[0] * x + m[1] * y + m[4]) * 2.0 - 1.0;
-      inst[ib + 1] = 1.0 - (m[2] * x + m[3] * y + m[5]) * 2.0;
-      inst[ib + 2] = this.size[i] * k;
+      inst[ib + 0] = ((m[0] * x + m[1] * y + m[4]) * 2.0 - 1.0) * pf;
+      inst[ib + 1] = (1.0 - (m[2] * x + m[3] * y + m[5]) * 2.0) * pf;
+      inst[ib + 2] = this.size[i] * k * pf;
       inst[ib + 3] = Math.min(Math.max(this.alpha[i], 0), 1);
       inst[ib + 4] = this.r[i]; inst[ib + 5] = this.g[i]; inst[ib + 6] = this.b[i];
       inst[ib + 7] = (pc.isSequence && totalFrames > 1)
@@ -1628,6 +1638,7 @@
         var lsz = 0.5 * this.size[i];
         var px_ = -vy / spd * lsz, py_ = vx / spd * lsz;
         var uk = lsz * tl * tRatio / spd;
+        if (pf !== 1) { px_ *= pf; py_ *= pf; uk *= pf; }
         inst[ib + 9]  = (m[0] * px_ + m[1] * py_) * 2.0;
         inst[ib + 10] = -(m[2] * px_ + m[3] * py_) * 2.0;
         inst[ib + 11] = (m[0] * vx + m[1] * vy) * uk * 2.0;

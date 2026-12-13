@@ -96,7 +96,7 @@ pub fn convert_particle_object(
     let inst_rate = inst.get("rate").and_then(|v| v.as_f64()).unwrap_or(1.0);
     // The object's scale is WE's model matrix for the whole system: it scales
     // emitter offsets, velocities and the particle quads alike.
-    let [obj_sx, obj_sy, _] = parse_we_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
+    let [obj_sx, obj_sy, obj_sz] = parse_we_vec3(&obj.scale).unwrap_or([1.0, 1.0, 1.0]);
     let obj_size_scale = (obj_sx * obj_sy).abs().sqrt();
     let inst_size = inst.get("size").and_then(|v| v.as_f64()).unwrap_or(1.0);
     let inst_speed = inst.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
@@ -624,8 +624,14 @@ pub fn convert_particle_object(
         });
     // The definition the harness simulates natively, in object-local units.
     let we_sim = {
-        let [ox, oy, _] =
+        let [ox, oy, oz] =
             parse_we_vec3(&obj.origin).unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
+        // Flag 4 draws the system through WE's perspective camera, so depth
+        // (from 3D velocities and emitters) changes a particle's size and place.
+        let perspective = particle_json
+            .get("flags")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|f| f & 4 != 0);
         let list = |k: &str| {
             particle_json
                 .get(k)
@@ -654,6 +660,8 @@ pub fn convert_particle_object(
             "starttime": particle_json.get("starttime").and_then(|v| v.as_f64()).unwrap_or(0.0),
             "refract": refract,
             "overbright": overbright,
+            "perspective": perspective,
+            "depth": [oz, obj_sz],
         })
     };
     let turb_speed: Option<[f64; 2]> = find_init("turbulentvelocityrandom").and_then(|e| {
