@@ -2913,7 +2913,11 @@
       if (info.uSpectrum != null) gl.uniform1fv(info.uSpectrum, window.MuralAudio.bands);
     }
     if (info.uAlpha     != null) gl.uniform1f(info.uAlpha,     layer.opacity);
-    if (info.uUserAlpha != null) gl.uniform1f(info.uUserAlpha, layer.opacity);
+    // An effect's g_UserAlpha is its own material alpha (g_MaterialAlpha
+    // carries a scene-set value); the object's alpha is applied once, by the
+    // composite. Feeding layer.opacity here too squared it (2582757782's moon
+    // at alpha 0.25 drew at 0.06).
+    if (info.uUserAlpha != null) gl.uniform1f(info.uUserAlpha, 1.0);
     if (info.uDaytime   != null) {
       var _n2 = new Date();
       gl.uniform1f(info.uDaytime, (_n2.getHours()*3600+_n2.getMinutes()*60+_n2.getSeconds())/86400.0);
