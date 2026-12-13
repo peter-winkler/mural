@@ -15,7 +15,7 @@ use super::shader::{convert_we_glsl_ctx, WeGlslContext};
 use super::transform::we_transform_to_mural;
 use super::types::{
     classify_we_object, ConversionResult, WeEffect, WeEffectFile, WeMaterialFile, WeObject,
-    WeObjectType, WeProject, WeScene, WeSceneGeneral,
+    WeObjectType, WeProject, WeProperty, WeScene, WeSceneGeneral,
 };
 use crate::wallpaper::manifest::{
     BlendMode, LayerDef, LayerGroup, LayerTransform, LayerType, CameraShake, LegacyBloom, MuralManifest, PuppetConfig,
@@ -143,6 +143,75 @@ fn image_color_tint(color: &serde_json::Value) -> Option<String> {
     we_value_str(color)
         .and_then(super::shader::we_rgb_to_hex)
         .filter(|h| h != "#ffffff")
+}
+
+/// Rewrite the `value` of every user-bound `{"user": .., "value": ..}` in the
+/// scene to the bound project property's value, as WE does when it loads a
+/// wallpaper. A conditional binding (`"user": {"name", "condition"}`) is
+/// true when the property equals the condition (2582757782's scene combo
+/// shows only the layers of the selected scene). The snapshot's type is
+/// kept: a colour stays a string, a visibility flag a bool.
+fn resolve_user_bindings(v: &mut serde_json::Value, props: &HashMap<String, WeProperty>) {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|x| resolve_user_bindings(x, props)),
+        Value::Object(o) => {
+            let resolved = match (o.get("user"), o.get("value")) {
+                (Some(user), Some(snapshot)) => {
+                    let (name, condition) = match user {
+                        Value::String(n) => (Some(n.as_str()), None),
+                        Value::Object(u) => {
+                            (u.get("name").and_then(|n| n.as_str()), u.get("condition"))
+                        }
+                        _ => (None, None),
+                    };
+                    let prop = name
+                        .and_then(|n| props.get(n))
+                        .and_then(|p| p.value.as_ref());
+                    let as_text = |x: &Value| match x {
+                        Value::String(s) => s.trim().to_string(),
+                        other => other.to_string(),
+                    };
+                    match (prop, condition) {
+                        (Some(p), Some(c)) => Some(Value::Bool(as_text(p) == as_text(c))),
+                        (Some(p), None) => Some(match (snapshot, p) {
+                            // A slider bound to a vector fills every component
+                            // (2866924725's blur scale "3 3" from one slider).
+                            (Value::String(t), Value::Number(n)) => Value::String(
+                                vec![n.to_string(); t.split_whitespace().count().max(1)].join(" "),
+                            ),
+                            (Value::Number(_), Value::String(s)) => s
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .and_then(serde_json::Number::from_f64)
+                                .map(Value::Number)
+                                .unwrap_or_else(|| snapshot.clone()),
+                            (Value::Bool(_), Value::Number(n)) => {
+                                Value::Bool(n.as_f64().unwrap_or(0.0) != 0.0)
+                            }
+                            (Value::Number(_), Value::Bool(b)) => Value::from(*b as i32),
+                            (Value::String(_), Value::String(_))
+                            | (Value::Number(_), Value::Number(_))
+                            | (Value::Bool(_), Value::Bool(_)) => p.clone(),
+                            _ => snapshot.clone(),
+                        }),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(r) = resolved {
+                o.insert("value".into(), r);
+            }
+            for (k, x) in o.iter_mut() {
+                if k != "user" {
+                    resolve_user_bindings(x, props);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A plain string, or the `value` of a user-bound `{"user": ..., "value": ...}`
@@ -493,6 +562,19 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             .with_context(|| format!("{scene_file} not found inside {}", pkg_path.display()))?,
     };
     let scene_json = String::from_utf8_lossy(&scene_bytes);
+    // User-bound values start from the wallpaper's property values, not the
+    // snapshot each binding carries (2582757782's water tint is bound to
+    // "coloring", blue, but its snapshot says red).
+    let scene_json = match (
+        project.general.as_ref().and_then(|g| g.properties.as_ref()),
+        serde_json::from_str::<serde_json::Value>(&scene_json),
+    ) {
+        (Some(props), Ok(mut v)) if !props.is_empty() => {
+            resolve_user_bindings(&mut v, props);
+            v.to_string()
+        }
+        _ => scene_json.into_owned(),
+    };
     // Objects whose composite another object samples
     // (`_rt_imageLayerComposite_<id>_a` in a pass texture).
     let composite_referenced: std::collections::HashSet<u64> =
@@ -2090,6 +2172,38 @@ mod tests {
                 threshold: 0.24
             })
         );
+    }
+
+    #[test]
+    fn user_bindings_take_the_project_property_value() {
+        let props: HashMap<String, WeProperty> = serde_json::from_value(serde_json::json!({
+            "coloring": {"type": "color", "value": "0 0.47 1"},
+            "reflection": {"type": "combo", "value": "4"},
+            "paddles": {"type": "bool", "value": false},
+            "strength": {"type": "slider", "value": 0.5},
+        }))
+        .unwrap();
+        let mut scene = serde_json::json!({"objects": [
+            {"visible": {"user": {"name": "reflection", "condition": "4"}, "value": false}},
+            {"visible": {"user": {"name": "reflection", "condition": "1"}, "value": true}},
+            {"visible": {"user": "paddles", "value": true},
+             "effects": [{"passes": [{"constantshadervalues": {
+                "color": {"user": "coloring", "value": "1 0 0"},
+                "alpha": {"user": "strength", "value": 0.25},
+                "other": {"user": "missing", "value": 3}}}]}]},
+        ]});
+        resolve_user_bindings(&mut scene, &props);
+        let o = &scene["objects"];
+        assert_eq!(o[0]["visible"]["value"], true);
+        assert_eq!(o[1]["visible"]["value"], false);
+        assert_eq!(o[2]["visible"]["value"], false);
+        let c = &o[2]["effects"][0]["passes"][0]["constantshadervalues"];
+        assert_eq!(c["color"]["value"], "0 0.47 1");
+        assert_eq!(c["alpha"]["value"], 0.5);
+        assert_eq!(c["other"]["value"], 3);
+        let mut v = serde_json::json!({"user": "strength", "value": "1 1"});
+        resolve_user_bindings(&mut v, &props);
+        assert_eq!(v["value"], "0.5 0.5");
     }
 
     #[test]

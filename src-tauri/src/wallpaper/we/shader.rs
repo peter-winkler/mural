@@ -252,7 +252,8 @@ pub fn convert_we_glsl_ctx(
             Some(MaterialUniformResult::Property(name, mat_key, prop)) => {
                 let prop = if let Some(mat_key) = &mat_key {
                     if let Some(scene_val) = ctx.const_shader_values.get(mat_key) {
-                        apply_const_shader_value(prop, scene_val)
+                        let scene_val = user_value_in_shader_units(t, scene_val);
+                        apply_const_shader_value(prop, &scene_val)
                     } else {
                         prop
                     }
@@ -2669,6 +2670,22 @@ fn derive_texture_combos(src: &str, assigned_slots: &[bool], combos: &mut HashMa
     }
 }
 
+/// A user property bound to an angle uniform (`"conversion":"rad2deg"`)
+/// holds the degrees its slider shows; the shader takes radians
+/// (2866924725's ripple direction is 90, the snapshot 1.5707963).
+fn user_value_in_shader_units(decl: &str, scene_val: &serde_json::Value) -> serde_json::Value {
+    let rad2deg = Regex::new(r#""conversion"\s*:\s*"rad2deg""#).unwrap();
+    match (
+        scene_val.get("user"),
+        scene_val.get("value").and_then(|v| v.as_f64()),
+    ) {
+        (Some(_), Some(deg)) if rad2deg.is_match(decl) => {
+            serde_json::json!(deg.to_radians())
+        }
+        _ => scene_val.clone(),
+    }
+}
+
 fn apply_const_shader_value(mut prop: PropertyDef, scene_val: &serde_json::Value) -> PropertyDef {
     // Scripted ({"script": ..., "value": v}) and user-bound ({"user": ...,
     // "value": v}) values carry their starting value in "value".
@@ -4595,6 +4612,17 @@ fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
         out.contains("_we_texCoord.y = _we_texCoord.z - _we_texCoord.y;"),
         "{out}"
     );
+}
+
+#[test]
+fn user_bound_angle_is_converted_to_radians() {
+    let decl = r#"uniform float g_Direction; // {"material":"scrolldirection","default":0,"conversion":"rad2deg"}"#;
+    let bound = serde_json::json!({"user": "dir", "value": 90});
+    let v = user_value_in_shader_units(decl, &bound);
+    assert!((v.as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    // An authored value is already in radians.
+    let fixed = serde_json::json!(1.5);
+    assert_eq!(user_value_in_shader_units(decl, &fixed), fixed);
 }
 
 #[test]
