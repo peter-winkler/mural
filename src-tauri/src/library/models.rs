@@ -48,15 +48,89 @@ pub struct Wallpaper {
     pub native_fidelity: Option<crate::wallpaper::we::fidelity::Fidelity>,
 }
 
-/// Fill in `native_path` from the converted wallpapers on disk.
+/// Fill in `native_path` from the converted wallpapers on disk. Blocking
+/// (reads the conversions' manifests); call it off the async runtime.
 pub fn attach_native_paths(wallpapers: &mut [Wallpaper]) {
-    let Ok(base) = crate::wallpaper::we::helpers::conversion_base_dir() else { return };
-    let conversions = crate::wallpaper::we::conversions_by_workshop_id(&base);
+    let Ok(base) = crate::wallpaper::we::helpers::conversion_base_dir() else {
+        return;
+    };
+    let conversions = conversions_by_workshop_id_cached(&base);
     for w in wallpapers.iter_mut() {
         let native = conversions.get(&w.workshop_id);
-        w.native_path = native.map(|p| p.to_string_lossy().into_owned());
-        w.native_fidelity = native.and_then(|p| crate::wallpaper::we::fidelity::of_conversion(p));
+        w.native_path = native.map(|c| c.dir.to_string_lossy().into_owned());
+        w.native_fidelity = native.and_then(|c| c.fidelity.clone());
     }
+}
+
+/// A conversion directory as its `mural.json` described it.
+#[derive(Clone)]
+struct ConversionManifest {
+    /// Size and modification time of `mural.json` when it was read.
+    stamp: (u64, std::time::SystemTime),
+    workshop_id: Option<String>,
+    fidelity: Option<crate::wallpaper::we::fidelity::Fidelity>,
+}
+
+struct NativeVersion {
+    dir: std::path::PathBuf,
+    fidelity: Option<crate::wallpaper::we::fidelity::Fidelity>,
+}
+
+/// Conversion manifests by directory, re-read only when `mural.json` changes.
+static CONVERSION_MANIFESTS: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ConversionManifest>>,
+> = once_cell::sync::Lazy::new(Default::default);
+
+/// Same answer as `we::conversions_by_workshop_id` plus each conversion's
+/// fidelity, without parsing every manifest on every Library listing.
+fn conversions_by_workshop_id_cached(
+    base: &std::path::Path,
+) -> std::collections::HashMap<String, NativeVersion> {
+    let mut found = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return found;
+    };
+    let mut cache = CONVERSION_MANIFESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut present = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(meta) = std::fs::metadata(dir.join("mural.json")) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let stamp = (meta.len(), modified);
+        let manifest = match cache.get(&dir) {
+            Some(m) if m.stamp == stamp => m.clone(),
+            _ => {
+                let source = crate::wallpaper::manifest::MuralManifest::load(&dir)
+                    .ok()
+                    .and_then(|m| m.source);
+                let m = ConversionManifest {
+                    stamp,
+                    workshop_id: source.as_ref().and_then(|s| s.workshop_id.clone()),
+                    fidelity: source.and_then(|s| s.fidelity),
+                };
+                cache.insert(dir.clone(), m.clone());
+                m
+            }
+        };
+        present.insert(dir.clone());
+        if let Some(id) = manifest.workshop_id {
+            found.insert(
+                id,
+                NativeVersion {
+                    dir,
+                    fidelity: manifest.fidelity,
+                },
+            );
+        }
+    }
+    cache.retain(|dir, _| present.contains(dir));
+    found
 }
 
 fn default_source() -> String {
@@ -121,5 +195,43 @@ impl Default for WallpaperFilter {
             sort_by: LibrarySortBy::default(),
             source: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod conversion_cache_tests {
+    use super::*;
+
+    fn write_conversion(dir: &std::path::Path, workshop_id: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("mural.json"),
+            format!(
+                r#"{{"version":"1","type":"web","title":"s","entry":"index.html",
+                   "source":{{"kind":"steam_workshop","workshop_id":"{workshop_id}","original_path":"/w","converted_at":"t","converter":"0"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn cached_conversions_follow_manifest_changes() {
+        let base = std::env::temp_dir().join(format!("mural-conv-cache-{}", std::process::id()));
+        let conv = base.join("scene");
+        write_conversion(&conv, "111");
+        let found = conversions_by_workshop_id_cached(&base);
+        assert_eq!(found.get("111").map(|c| c.dir.clone()), Some(conv.clone()));
+
+        // A rewritten manifest (different size) is read again.
+        write_conversion(&conv, "22222");
+        let found = conversions_by_workshop_id_cached(&base);
+        assert!(!found.contains_key("111"));
+        assert!(found.contains_key("22222"));
+
+        // A removed conversion is forgotten.
+        std::fs::remove_dir_all(&conv).unwrap();
+        assert!(conversions_by_workshop_id_cached(&base).is_empty());
+        assert!(!CONVERSION_MANIFESTS.lock().unwrap().contains_key(&conv));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -50,6 +50,7 @@ import {
 import { toast } from "sonner";
 import { publishProject } from "@/lib/publish";
 import { useStableHandlers } from "@/hooks/useStableHandlers";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 
 function libraryWallpaperToWallpaperData(
   wallpaper: Wallpaper
@@ -183,6 +184,8 @@ interface LibraryViewProps {
 export const LibraryView = memo(function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps) {
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
+  // Typing filters once the query settles, not on every keystroke
+  const query = useDebouncedValue(searchQuery, 180);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState<LibrarySortBy>("recently_added");
@@ -215,7 +218,7 @@ export const LibraryView = memo(function LibraryView({ isActive = true, onOpenSt
     setError("");
     try {
       const filter: WallpaperFilter = {
-        query: searchQuery || undefined,
+        query: query || undefined,
         favorite_only: showFavoritesOnly,
         collection_id: selectedCollection || undefined,
         sort_by: sortBy,
@@ -228,7 +231,7 @@ export const LibraryView = memo(function LibraryView({ isActive = true, onOpenSt
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, showFavoritesOnly, selectedCollection, sortBy]);
+  }, [query, showFavoritesOnly, selectedCollection, sortBy]);
 
   const loadCollections = async () => {
     try {
@@ -415,15 +418,16 @@ export const LibraryView = memo(function LibraryView({ isActive = true, onOpenSt
   const PAGE_SIZE = 48;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Reset pagination when wallpapers list changes (filter/sort change)
+  // Back to the first page when the filters or sort change; reloads of the
+  // same list (favourites, conversions, returning to the view) keep the place.
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [wallpapers, creatorWallpapers, originFilter, engineFilter]);
+  }, [query, showFavoritesOnly, selectedCollection, sortBy, originFilter, engineFilter]);
 
   const allWallpaperData: WallpaperData[] = useMemo(
     () =>
       mergeLibrary(wallpapers, creatorWallpapers, {
-        query: searchQuery,
+        query,
         favoritesOnly: showFavoritesOnly,
         collection: selectedCollection,
         sortBy,
@@ -431,7 +435,7 @@ export const LibraryView = memo(function LibraryView({ isActive = true, onOpenSt
         engine: engineFilter,
         marks: pathMarks,
       }),
-    [wallpapers, creatorWallpapers, searchQuery, showFavoritesOnly, selectedCollection, sortBy, originFilter, engineFilter, pathMarks],
+    [wallpapers, creatorWallpapers, query, showFavoritesOnly, selectedCollection, sortBy, originFilter, engineFilter, pathMarks],
   );
   const wallpaperData = useMemo(() => allWallpaperData.slice(0, visibleCount), [allWallpaperData, visibleCount]);
 

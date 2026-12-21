@@ -187,8 +187,13 @@ pub async fn list_library(
         .list_wallpapers(filter)
         .await
         .map_cmd_err("Failed to list library")?;
-    crate::library::models::attach_native_paths(&mut wallpapers);
-    Ok(wallpapers)
+    // Reading the conversions' manifests is file I/O; keep it off the async workers.
+    tokio::task::spawn_blocking(move || {
+        crate::library::models::attach_native_paths(&mut wallpapers);
+        wallpapers
+    })
+    .await
+    .map_cmd_err("Failed to find native versions")
 }
 
 /// Which directory plays a Workshop wallpaper: its native version, unless
