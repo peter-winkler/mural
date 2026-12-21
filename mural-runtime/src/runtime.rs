@@ -199,6 +199,8 @@ struct PauseInner {
     fps: u32,
     /// The render-driver timer source, present while rendering (not paused).
     driver: Option<glib::SourceId>,
+    /// Told each paused state pushed to the page (audio capture follows it).
+    pause_listeners: Vec<Box<dyn Fn(bool)>>,
 }
 
 impl PauseInner {
@@ -210,6 +212,7 @@ impl PauseInner {
             drive_frames,
             fps: fps.clamp(1, 240),
             driver: None,
+            pause_listeners: Vec::new(),
         }
     }
 
@@ -265,6 +268,12 @@ impl PauseController {
         self.apply();
     }
 
+    /// Call `listener` with every paused state pushed to the page.
+    fn on_pause_change(&self, listener: impl Fn(bool) + 'static) {
+        let mut inner = self.inner.borrow_mut();
+        inner.pause_listeners.push(Box::new(listener));
+    }
+
     /// Render-driver: ticks `webview.queue_draw()` at the target fps so WebKit's
     /// GdkFrameClock keeps producing AND committing frames. On Hyprland a covered
     /// background layer surface stops receiving compositor frame callbacks, so
@@ -308,6 +317,9 @@ impl PauseController {
             self.stop_driver();
         } else {
             self.start_driver();
+        }
+        for listener in &self.inner.borrow().pause_listeners {
+            listener(want);
         }
         log::info!("[pause] render {}", if want { "paused" } else { "resumed" });
     }
@@ -728,12 +740,19 @@ pub fn run(
     // that would cause the smoothed audio values to ratchet upward over time.
     let audio_handle = if audio_enabled {
         let (snapshot, handle) = crate::audio::start(None);
+        {
+            let handle = handle.clone();
+            controller.on_pause_change(move |paused| handle.set_paused(paused));
+        }
         let audio_gain = read_manifest_audio_gain(&wallpaper_dir);
         log::info!("[audio] gain mode: {}", audio_gain.as_str());
         let webview_audio = webview.clone();
         let audio_ctl = controller.clone();
         let log_tick = std::rc::Rc::new(std::cell::Cell::new(0u32));
         glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+            if audio_ctl.is_paused() {
+                return glib::ControlFlow::Continue;
+            }
             let snap = snapshot.lock().unwrap().clone();
             let tick = log_tick.get();
             if tick % 150 == 0 {
@@ -744,9 +763,6 @@ pub fn run(
                 );
             }
             log_tick.set(tick.wrapping_add(1));
-            if audio_ctl.is_paused() {
-                return glib::ControlFlow::Continue;
-            }
             // Fire-and-forget: no result callback (see run_js) so the UI process
             // never marshals a JSCValue and can't deadlock on the JSC heap.
             run_js(&webview_audio, &build_audio_js(&snap, audio_gain));

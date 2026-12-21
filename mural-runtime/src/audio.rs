@@ -17,14 +17,32 @@ const SAMPLE_RATE: f32 = 48_000.0;
 /// GTK render loop. `normalized` is the auto-gain set, `raw` the fixed-gain set.
 pub type AudioSnapshot = mural_audio::Analysis;
 
-/// Handle that stops audio capture when dropped or when `stop()` is called.
+/// Requests from the runtime to the capture thread.
+enum Control {
+    Stop,
+    Pause,
+    Resume,
+}
+
+/// Controls the capture thread. Capture stops when `stop()` is called or every
+/// handle is dropped.
+#[derive(Clone)]
 pub struct AudioHandle {
-    stop_tx: std::sync::mpsc::SyncSender<()>,
+    control: std::sync::mpsc::Sender<Control>,
 }
 
 impl AudioHandle {
-    pub fn stop(self) {
-        let _ = self.stop_tx.send(());
+    pub fn stop(&self) {
+        let _ = self.control.send(Control::Stop);
+    }
+
+    /// While paused, `parec` is ended and `pactl` is not polled; resuming
+    /// starts capture again from a fresh source lookup.
+    pub fn set_paused(&self, paused: bool) {
+        let _ = self.control.send(match paused {
+            true => Control::Pause,
+            false => Control::Resume,
+        });
     }
 }
 
@@ -35,7 +53,7 @@ impl AudioHandle {
 /// is auto-selected; if no monitor source is found, capture is skipped.
 pub fn start(device_name: Option<String>) -> (Arc<Mutex<AudioSnapshot>>, AudioHandle) {
     let snapshot = Arc::new(Mutex::new(AudioSnapshot::default()));
-    let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (tx, rx) = std::sync::mpsc::channel::<Control>();
 
     let snap_clone = Arc::clone(&snapshot);
     std::thread::spawn(move || {
@@ -58,6 +76,12 @@ pub fn start(device_name: Option<String>) -> (Arc<Mutex<AudioSnapshot>>, AudioHa
             };
             match run_parec_loop(&snap_clone, &rx, &source, follow_default) {
                 CaptureExit::Stopped => return,
+                CaptureExit::Paused => {
+                    if !wait_for_resume(&rx) {
+                        return;
+                    }
+                    backoff = std::time::Duration::from_secs(1);
+                }
                 CaptureExit::SourceChanged => backoff = std::time::Duration::from_secs(1),
                 CaptureExit::Died => {
                     log::warn!("[audio] parec exited; restarting in {:?}", backoff);
@@ -70,7 +94,7 @@ pub fn start(device_name: Option<String>) -> (Arc<Mutex<AudioSnapshot>>, AudioHa
         }
     });
 
-    (snapshot, AudioHandle { stop_tx: tx })
+    (snapshot, AudioHandle { control: tx })
 }
 
 // ── Monitor source detection ──────────────────────────────────────────────────
@@ -131,25 +155,58 @@ mod pick_tests {
     }
 }
 
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn pause_holds_capture_until_resume_or_stop() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for c in [Control::Pause, Control::Pause, Control::Resume] {
+            tx.send(c).unwrap();
+        }
+        assert!(!wait_or_stop(&rx, Duration::from_secs(5)), "resumed");
+        tx.send(Control::Stop).unwrap();
+        assert!(!wait_for_resume(&rx), "a stop ends the pause");
+        drop(tx);
+        assert!(wait_or_stop(&rx, Duration::from_secs(5)), "dropped = stop");
+    }
+}
+
 // ── parec capture loop ────────────────────────────────────────────────────────
 
 enum CaptureExit {
     Stopped,
+    Paused,
     Died,
     SourceChanged,
 }
 
-/// Sleep up to `d`, returning true if a stop was requested meanwhile.
-fn wait_or_stop(stop_rx: &std::sync::mpsc::Receiver<()>, d: std::time::Duration) -> bool {
-    !matches!(
-        stop_rx.recv_timeout(d),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-    )
+/// Sleep up to `d`, returning true if a stop was requested meanwhile. A pause
+/// that arrives first is held until resume or stop.
+fn wait_or_stop(control: &std::sync::mpsc::Receiver<Control>, d: std::time::Duration) -> bool {
+    match control.recv_timeout(d) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) | Ok(Control::Resume) => false,
+        Ok(Control::Pause) => !wait_for_resume(control),
+        Ok(Control::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+    }
+}
+
+/// Block while paused: true once resumed, false if stopped instead.
+fn wait_for_resume(control: &std::sync::mpsc::Receiver<Control>) -> bool {
+    loop {
+        match control.recv() {
+            Ok(Control::Resume) => return true,
+            Ok(Control::Pause) => {}
+            Ok(Control::Stop) | Err(_) => return false,
+        }
+    }
 }
 
 fn run_parec_loop(
     snapshot: &Arc<Mutex<AudioSnapshot>>,
-    stop_rx: &std::sync::mpsc::Receiver<()>,
+    control: &std::sync::mpsc::Receiver<Control>,
     source: &str,
     follow_default: bool,
 ) -> CaptureExit {
@@ -233,8 +290,12 @@ fn run_parec_loop(
 
     let mut last_source_check = std::time::Instant::now();
     let exit = loop {
-        if stop_rx.try_recv().is_ok() {
-            break CaptureExit::Stopped;
+        match control.try_recv() {
+            Ok(Control::Stop) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                break CaptureExit::Stopped
+            }
+            Ok(Control::Pause) => break CaptureExit::Paused,
+            Ok(Control::Resume) | Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
         if eof.load(std::sync::atomic::Ordering::Relaxed) {
             break CaptureExit::Died;
