@@ -120,18 +120,32 @@ const SIGTERM: i32 = 15;
 /// scheduled, halting the harness's `frame(){ ...; raf(frame); }` loop; on
 /// resume the original rAF is restored and the stashed callbacks re-queued —
 /// they fire as soon as the compositor reveals the surface. Harness-agnostic.
+///
+/// Playing `<video>`/`<audio>` elements (scene video layers, web wallpapers)
+/// and running CSS/Web Animations make WebKit decode and composite frames
+/// without rAF, so the ones running are paused too and played again on
+/// resume; media that starts playing while paused is held as well.
 const PAUSE_SHIM_JS: &str = r#"(function(){
   if (window.__muralCtl) return;
   var origRAF = window.requestAnimationFrame;
   var pending = [];
+  var held = [];
+  function hold(x){ x.pause(); if (held.indexOf(x) < 0) held.push(x); }
+  document.addEventListener('play', function(e){
+    if (window.requestAnimationFrame !== origRAF && e.target && e.target.pause) hold(e.target);
+  }, true);
   window.__muralCtl = {
     setPaused: function(p){
       if (p) {
         if (window.requestAnimationFrame !== origRAF) return; // already paused
         window.requestAnimationFrame = function(cb){ pending.push(cb); return 0; };
+        document.querySelectorAll('video,audio').forEach(function(m){ if (!m.paused) hold(m); });
+        if (document.getAnimations) document.getAnimations().forEach(function(a){ if (a.playState === 'running') hold(a); });
       } else {
         if (window.requestAnimationFrame === origRAF) return; // already running
         window.requestAnimationFrame = origRAF;
+        var resume = held; held = [];
+        resume.forEach(function(x){ try { var r = x.play(); if (r && r.catch) r.catch(function(){}); } catch (e) {} });
         if (pending.length) { var cbs = pending; pending = []; for (var i=0;i<cbs.length;i++) origRAF.call(window, cbs[i]); }
       }
     }
@@ -331,6 +345,34 @@ mod pause_tests {
         assert_eq!(inner.take_transition(), None);
         inner.reasons.clear();
         assert_eq!(inner.take_transition(), Some(false));
+    }
+
+    // The page shim: rAF, playing media and running animations stop on pause
+    // and come back on resume; media started while paused is held.
+    #[test]
+    #[ignore = "requires Node.js"]
+    fn pause_shim_holds_raf_media_and_animations() {
+        let setup = r#"
+            const assert=require('node:assert/strict');
+            let rafs=0, onPlay;
+            const item=(paused,state)=>({paused,playState:state,pause(){this.paused=true;this.playState='paused'},play(){this.paused=false;this.playState='running'}});
+            const video=item(false,'running'), idle=item(true,'idle'), anim=item(false,'running'), late=item(true,'idle');
+            global.window=global; window.requestAnimationFrame=()=>++rafs;
+            global.document={querySelectorAll:()=>[video,idle],getAnimations:()=>[anim],addEventListener:(n,f)=>{if(n==='play')onPlay=f}};
+        "#;
+        let check = r#"
+            const native=window.requestAnimationFrame;
+            __muralCtl.setPaused(true);
+            window.requestAnimationFrame(()=>{}); assert.equal(rafs,0);
+            assert.ok(video.paused && anim.playState==='paused' && idle.paused);
+            late.play(); onPlay({target:late}); assert.ok(late.paused, 'media started while paused is held');
+            __muralCtl.setPaused(false);
+            assert.equal(window.requestAnimationFrame,native); assert.equal(rafs,1, 'stashed callback re-queued');
+            assert.ok(!video.paused && anim.playState==='running' && !late.paused);
+            assert.ok(idle.paused, 'media paused by the page stays paused');
+        "#;
+        assert!(std::process::Command::new("node").arg("-e")
+            .arg(format!("{setup}{PAUSE_SHIM_JS}{check}")).status().unwrap().success());
     }
 
     #[test]

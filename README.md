@@ -225,9 +225,11 @@ Sockets are found at `/run/user/$UID/app/com.mural.app/mural-runtime.sock`
 `3` Mural not running, `4` the runtime refused or the token is unknown.
 
 While paused, the runtime stops its frame driver and the page's
-`requestAnimationFrame` loop, so no new frames are drawn; GPU memory stays
-allocated (the WebGL context is kept for an instant resume). Video wallpapers
-played by mpv do not go through `mural-runtime` and are not paused.
+`requestAnimationFrame` loop, and pauses playing `<video>`/`<audio>` elements
+and running CSS animations, so the wallpaper draws no new frames. GPU memory
+stays allocated (the WebGL context is kept for an instant resume). Not
+covered: pages that draw from `setTimeout`/`setInterval`, animated GIFs, and
+video wallpapers played by mpv (they do not go through `mural-runtime`).
 
 ### Wallpaper Engine renderer (wallpiper) prerequisites
 
