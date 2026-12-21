@@ -1709,6 +1709,19 @@ fn inline_vertex_varyings(
             && Regex::new(r"\bv_TexCoord\s*\.\s*xy\s*/\s*v_TexCoord\s*\.\s*z\b")
                 .unwrap()
                 .is_match(&frag_code));
+    // A vertex shader that computes a value into a single spare component
+    // (twirl and swing: the layer's aspect ratio in .z and the animated angle
+    // in .w) which the fragment reads on its own. On the vUv path .z/.w would
+    // alias vUv.x/.y, so the angle was a static gradient across the layer.
+    // Only .xy is a coordinate then; .z/.w must not be flipped back.
+    let texcoord_spare = !texcoord_moved
+        && Regex::new(r"(?m)^\s*v_TexCoord\s*\.\s*[zw]\s*=[^=]")
+            .unwrap()
+            .is_match(&vsrc)
+        && Regex::new(r"\bv_TexCoord\s*\.\s*[zw]\b")
+            .unwrap()
+            .is_match(&frag_code);
+    let texcoord_moved = texcoord_moved || texcoord_spare;
     let inlinable = |name: &str| name != "v_TexCoord" || texcoord_moved;
     // A projective effect coordinate (lightshafts' `v_TexCoordFx`) maps the
     // layer through a quad whose corners WE gives top-down, and the fragment
@@ -1959,6 +1972,9 @@ fn inline_vertex_varyings(
         // ...and its texture-coordinate outputs back to vUv's orientation.
         for (ty, name) in &inlined {
             match ty.as_str() {
+                _ if texcoord_spare && name == "v_TexCoord" => {
+                    snippet.push_str(&format!("    {name}.y = 1.0 - {name}.y;\n"))
+                }
                 "vec2" => snippet.push_str(&format!("    {name}.y = 1.0 - {name}.y;\n")),
                 // Projective: (z - y) / z = 1 - y / z.
                 "vec3" => snippet.push_str(&format!("    {name}.y = {name}.z - {name}.y;\n")),
@@ -4612,6 +4628,22 @@ fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
         out.contains("_we_texCoord.y = _we_texCoord.z - _we_texCoord.y;"),
         "{out}"
     );
+}
+
+#[test]
+fn texcoord_spare_components_are_inlined_without_projective_flip() {
+    // twirl (2932899046): aspect ratio in .z, animated angle in .w.
+    let vertex = "uniform vec4 g_Texture0Resolution;\nuniform float g_Time;\nattribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvoid main() {\nv_TexCoord.xy = a_TexCoord.xy;\nv_TexCoord.z = g_Texture0Resolution.z / g_Texture0Resolution.w;\nv_TexCoord.w = sin(g_Time);\n}\n";
+    let frag = "varying vec4 v_TexCoord;\nvoid main() {\nvec2 t = v_TexCoord.xy * v_TexCoord.z * v_TexCoord.w;\ngl_FragColor = texture2D(g_Texture0, t);\n}\n";
+    let (out, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+    assert!(
+        out.contains("_we_texCoord.y = 1.0 - _we_texCoord.y;"),
+        "{out}"
+    );
+    assert!(!out.contains("_we_texCoord.yw"), "{out}");
+    // A .z the fragment never reads on its own keeps the vUv path.
+    let sampled = "varying vec4 v_TexCoord;\nvoid main() {\ngl_FragColor = texture2D(g_Texture0, v_TexCoord.xy);\n}\n";
+    assert!(inline_vertex_varyings(sampled, vertex, &HashMap::new()).is_none());
 }
 
 #[test]
