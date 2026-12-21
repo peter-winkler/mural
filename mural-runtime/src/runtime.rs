@@ -97,7 +97,8 @@ use webkit2gtk::WebViewExt;
 use crate::audio::AudioSnapshot;
 use crate::media::MediaSnapshot;
 use crate::desktop;
-use crate::ipc::{self, IpcRequest};
+use crate::ipc::{self, IpcCall, IpcRequest, IpcResponse, LeaseGrant, RuntimeStatus};
+use crate::lease::LeaseTable;
 use crate::settings::Settings;
 
 // Linux signal numbers used to drive pause/resume from a shell watcher
@@ -146,6 +147,22 @@ pub enum PauseReason {
     Fullscreen,
     /// Running on battery below the configured threshold.
     Battery,
+    /// At least one render-inhibit lease (IPC `inhibit`) is live.
+    Lease,
+}
+
+impl PauseReason {
+    /// Every reason, in the order `status` lists them.
+    const ALL: [PauseReason; 4] = [Self::Manual, Self::Fullscreen, Self::Battery, Self::Lease];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Fullscreen => "fullscreen",
+            Self::Battery => "battery",
+            Self::Lease => "lease",
+        }
+    }
 }
 
 /// Arbitrates pause requests from several sources (fullscreen watcher, battery
@@ -206,6 +223,16 @@ impl PauseController {
     /// the page is not rendering, so pushing data into it is wasted work.
     fn is_paused(&self) -> bool {
         !self.inner.borrow().reasons.is_empty()
+    }
+
+    /// Whether the pause has been pushed to the page (false until it loads).
+    fn is_applied(&self) -> bool {
+        self.inner.borrow().applied
+    }
+
+    fn active_reasons(&self) -> Vec<&'static str> {
+        let inner = self.inner.borrow();
+        PauseReason::ALL.into_iter().filter(|r| inner.reasons.contains(r)).map(PauseReason::as_str).collect()
     }
 
     /// Add or remove a pause reason, then reconcile the WebView.
@@ -305,6 +332,137 @@ mod pause_tests {
         inner.reasons.clear();
         assert_eq!(inner.take_transition(), Some(false));
     }
+
+    #[test]
+    fn ending_a_lease_keeps_a_manual_pause() {
+        let mut inner = PauseInner::new(60, true);
+        inner.loaded = true;
+        inner.reasons.insert(PauseReason::Manual);
+        assert_eq!(inner.take_transition(), Some(true));
+        inner.reasons.insert(PauseReason::Lease);
+        inner.reasons.remove(&PauseReason::Lease);
+        assert_eq!(inner.take_transition(), None, "still paused for Manual");
+        inner.reasons.insert(PauseReason::Lease);
+        inner.reasons.remove(&PauseReason::Manual);
+        assert_eq!(inner.take_transition(), None, "still paused for the lease");
+    }
+}
+
+/// Render-inhibit leases taken over IPC: holds [`PauseReason::Lease`] while any
+/// lease is live and ends leases at their deadline with a one-shot glib timer,
+/// re-armed for the next deadline after every change.
+#[derive(Clone)]
+struct RenderInhibit {
+    controller: PauseController,
+    state: std::rc::Rc<std::cell::RefCell<InhibitState>>,
+}
+
+struct InhibitState {
+    leases: LeaseTable,
+    expiry_timer: Option<glib::SourceId>,
+}
+
+impl RenderInhibit {
+    fn new(controller: PauseController) -> Self {
+        Self {
+            controller,
+            state: std::rc::Rc::new(std::cell::RefCell::new(InhibitState {
+                leases: LeaseTable::new(),
+                expiry_timer: None,
+            })),
+        }
+    }
+
+    fn acquire(&self, reason: &str, ttl: u64) -> IpcResponse {
+        let taken = self.state.borrow_mut().leases.acquire(reason, ttl, std::time::Instant::now());
+        let response = match taken {
+            Ok(lease) => {
+                log::info!("[lease] {} taken for {}s: {}", lease.token, lease.expires_in, lease.reason);
+                IpcResponse::lease(LeaseGrant { token: lease.token, expires_in: lease.expires_in })
+            }
+            Err(e) => IpcResponse::err(e),
+        };
+        self.sync();
+        response
+    }
+
+    fn renew(&self, token: &str, ttl: u64) -> IpcResponse {
+        let renewed = self.state.borrow_mut().leases.renew(token, ttl, std::time::Instant::now());
+        let response = match renewed {
+            Ok(lease) => {
+                log::info!("[lease] {} renewed for {}s", lease.token, lease.expires_in);
+                IpcResponse::lease(LeaseGrant { token: lease.token, expires_in: lease.expires_in })
+            }
+            Err(e) => IpcResponse::err(e),
+        };
+        self.sync();
+        response
+    }
+
+    fn release(&self, token: &str) -> IpcResponse {
+        let released = self.state.borrow_mut().leases.release(token, std::time::Instant::now());
+        let response = match released {
+            Some(lease) => {
+                log::info!("[lease] {} released: {}", lease.token, lease.reason);
+                IpcResponse::ok()
+            }
+            None => IpcResponse::err("unknown token"),
+        };
+        self.sync();
+        response
+    }
+
+    fn status(&self, wallpaper: &str, output: Option<&str>) -> RuntimeStatus {
+        self.sync();
+        RuntimeStatus {
+            paused: self.controller.is_applied(),
+            reasons: self.controller.active_reasons(),
+            leases: self.state.borrow_mut().leases.list(std::time::Instant::now()),
+            wallpaper: wallpaper.to_owned(),
+            output: output.map(str::to_owned),
+            pid: std::process::id(),
+        }
+    }
+
+    /// Drop expired leases, hold the Lease reason iff any remain, and re-arm
+    /// the expiry timer for the earliest remaining deadline.
+    fn sync(&self) {
+        let now = std::time::Instant::now();
+        let (held, next) = {
+            let mut state = self.state.borrow_mut();
+            for lease in state.leases.expire(now) {
+                log::info!("[lease] {} expired: {}", lease.token, lease.reason);
+            }
+            if let Some(timer) = state.expiry_timer.take() {
+                timer.remove();
+            }
+            (!state.leases.is_empty(), state.leases.next_expiry())
+        };
+        self.controller.set_reason(PauseReason::Lease, held);
+        if let Some(deadline) = next {
+            // +1ms: glib rounds the delay down to whole milliseconds.
+            let delay = deadline.saturating_duration_since(now) + std::time::Duration::from_millis(1);
+            let this = self.clone();
+            let timer = glib::timeout_add_local(delay, move || {
+                // This source ends by returning Break; sync must not remove it.
+                this.state.borrow_mut().expiry_timer = None;
+                this.sync();
+                glib::ControlFlow::Break
+            });
+            self.state.borrow_mut().expiry_timer = Some(timer);
+        }
+    }
+}
+
+/// Answer an IPC request that carries a data reply (see `ipc::IpcCall`).
+fn answer_call(inhibit: &RenderInhibit, wallpaper: &str, output: Option<&str>, request: IpcRequest) -> IpcResponse {
+    match request {
+        IpcRequest::Inhibit { reason, ttl } => inhibit.acquire(&reason, ttl),
+        IpcRequest::Renew { token, ttl } => inhibit.renew(&token, ttl),
+        IpcRequest::Uninhibit { token } => inhibit.release(&token),
+        IpcRequest::Status => IpcResponse::status(inhibit.status(wallpaper, output)),
+        other => IpcResponse::err(format!("{other:?} takes no reply")),
+    }
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -351,6 +509,9 @@ pub fn run(
     // Channel for IPC thread → GTK main thread communication.
     #[allow(deprecated)]
     let (ipc_tx, ipc_rx) = glib::MainContext::channel::<IpcRequest>(Priority::DEFAULT);
+    // IPC requests answered on the GTK main thread (inhibit, status, ...).
+    #[allow(deprecated)]
+    let (call_tx, call_rx) = glib::MainContext::channel::<IpcCall>(Priority::DEFAULT);
 
     // Channel for runtime → IPC server shutdown.
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -366,7 +527,7 @@ pub fn run(
             .build()
             .expect("tokio runtime");
         rt.block_on(async move {
-            if let Err(e) = ipc::serve(&socket_path_clone, ipc_tx_clone, stop_rx).await {
+            if let Err(e) = ipc::serve(&socket_path_clone, ipc_tx_clone, call_tx, stop_rx).await {
                 log::error!("[ipc] Server error: {}", e);
             }
         });
@@ -435,6 +596,17 @@ pub fn run(
         handle_ipc(&webview_clone, &window_clone, &ipc_ctl, msg);
         glib::ControlFlow::Continue
     });
+    {
+        let inhibit = RenderInhibit::new(controller.clone());
+        let wallpaper = wallpaper_dir.display().to_string();
+        let output_name = output.as_ref().map(|o| o.name.clone());
+        #[allow(deprecated)]
+        call_rx.attach(None, move |call| {
+            let response = answer_call(&inhibit, &wallpaper, output_name.as_deref(), call.request);
+            let _ = call.reply.send(response);
+            glib::ControlFlow::Continue
+        });
+    }
 
     // The tray icon, filled in once its channels exist (below).
     let tray: std::rc::Rc<std::cell::RefCell<Option<ksni::blocking::Handle<crate::tray::MuralTray>>>> =
@@ -925,6 +1097,11 @@ fn handle_ipc(webview: &WebView, _window: &gtk::Window, controller: &PauseContro
 
         IpcRequest::Ping => {
             // No-op — response already sent by ipc::serve.
+        }
+
+        IpcRequest::Inhibit { .. } | IpcRequest::Renew { .. } | IpcRequest::Uninhibit { .. } | IpcRequest::Status => {
+            // These arrive as an IpcCall (answer_call); nothing sends them here.
+            log::warn!("[ipc] {msg:?} needs a reply channel; ignored");
         }
     }
 }

@@ -10,6 +10,7 @@
 mod audio;
 mod desktop;
 mod ipc;
+mod lease;
 mod media;
 mod media_http;
 mod occlusion;
