@@ -187,11 +187,17 @@ async fn serve(stream: &mut tokio::net::TcpStream) -> anyhow::Result<()> {
         stream.write_all(header.as_bytes()).await?;
         pipe_bytes(stream, &mut file, length).await?;
     } else {
+        let cache = if is_cached_thumbnail(&path) {
+            "Cache-Control: max-age=31536000, immutable\r\n"
+        } else {
+            ""
+        };
         let header = format!(
             "HTTP/1.1 200 OK\r\n\
              Content-Type: {mime}\r\n\
              Content-Length: {file_size}\r\n\
              Accept-Ranges: bytes\r\n\
+             {cache}\
              Access-Control-Allow-Origin: *\r\n\
              Connection: close\r\n\
              \r\n"
@@ -234,6 +240,14 @@ async fn write_status(stream: &mut tokio::net::TcpStream, code: u16) -> anyhow::
         .write_all(format!("HTTP/1.1 {msg}\r\nContent-Length: 0\r\n\r\n").as_bytes())
         .await?;
     Ok(())
+}
+
+/// A Library thumbnail from the preview cache: its picture never changes, so
+/// the web view may keep it instead of re-reading it on every scroll.
+fn is_cached_thumbnail(path: &Path) -> bool {
+    static DIR: once_cell::sync::Lazy<Option<PathBuf>> =
+        once_cell::sync::Lazy::new(crate::commands::preview_cache_dir);
+    DIR.as_deref().is_some_and(|dir| path.parent() == Some(dir))
 }
 
 fn is_allowed(path: &Path) -> bool {

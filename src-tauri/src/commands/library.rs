@@ -10,8 +10,68 @@ use tauri::State;
 
 use super::CommandResultExt;
 
-fn preview_cache_dir() -> Option<PathBuf> {
+/// Where Library thumbnails downloaded from Steam are cached. A file here is
+/// never rewritten with a different picture, so it may be cached for good.
+pub fn preview_cache_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|b| b.data_dir().join("mural").join("previews"))
+}
+
+/// Widest cached thumbnail; cards show them at roughly 280-480 px.
+const PREVIEW_MAX_WIDTH: u32 = 480;
+
+/// `bytes` re-encoded as a JPEG at most [`PREVIEW_MAX_WIDTH`] wide, or `None`
+/// when the image is already that narrow or is not a PNG or JPEG (animated
+/// GIFs are kept as they are).
+fn shrink_preview(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    if img.width() <= PREVIEW_MAX_WIDTH {
+        return None;
+    }
+    let height = (u64::from(img.height()) * u64::from(PREVIEW_MAX_WIDTH) / u64::from(img.width()))
+        .max(1) as u32;
+    let small = img.resize_exact(
+        PREVIEW_MAX_WIDTH,
+        height,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&small.to_rgb8())
+        .ok()?;
+    Some(out)
+}
+
+/// Shrink thumbnails cached at full size by earlier versions. Reads only the
+/// image headers of ones that are already small.
+fn shrink_cached_previews(dir: &std::path::Path) -> u32 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut shrunk = 0;
+    for path in entries.flatten().map(|e| e.path()) {
+        let is_still = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"));
+        if !is_still || image::image_dimensions(&path).map_or(true, |(w, _)| w <= PREVIEW_MAX_WIDTH)
+        {
+            continue;
+        }
+        let Some(small) = std::fs::read(&path).ok().and_then(|b| shrink_preview(&b)) else {
+            continue;
+        };
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, &small)
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .is_ok()
+        {
+            shrunk += 1;
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            log::warn!("Could not shrink cached preview {}", path.display());
+        }
+    }
+    shrunk
 }
 
 #[tauri::command]
@@ -256,6 +316,14 @@ pub async fn get_library_stats(state: State<'_, AppState>) -> Result<LibraryStat
 pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32, String> {
     log::info!("refresh_library_previews called");
 
+    if let Some(dir) = preview_cache_dir() {
+        match tokio::task::spawn_blocking(move || shrink_cached_previews(&dir)).await {
+            Ok(0) => {}
+            Ok(n) => log::info!("Shrank {n} cached previews to {PREVIEW_MAX_WIDTH} px wide"),
+            Err(e) => log::warn!("Shrinking cached previews failed: {e}"),
+        }
+    }
+
     let cdn_ids = state
         .db
         .get_cdn_preview_ids()
@@ -312,6 +380,23 @@ pub async fn refresh_library_previews(state: State<'_, AppState>) -> Result<u32,
             } else {
                 "jpg"
             };
+            let bytes = if ext == "jpg" {
+                match tokio::task::spawn_blocking(move || shrink_preview(&bytes).unwrap_or(bytes))
+                    .await
+                {
+                    Ok(b) => b,
+                    Err(e) => {
+                        log::warn!(
+                            "Failed to shrink preview for {}: {}",
+                            item.publishedfileid,
+                            e
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                bytes
+            };
             let local_path = cache_dir.join(format!("{}.{}", item.publishedfileid, ext));
 
             if let Err(e) = tokio::fs::write(&local_path, &bytes).await {
@@ -357,6 +442,36 @@ mod play_path_tests {
         assert_eq!(choose_play_path(native(), None, "/w/1".into()), "/c/cybering");
         assert_eq!(choose_play_path(native(), Some("wallpaper_engine"), "/w/1".into()), "/w/1");
         assert_eq!(choose_play_path(None, None, "/w/1".into()), "/w/1");
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(width, height, image::Rgb([10, 120, 200]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn wide_previews_shrink_to_max_width_keeping_aspect() {
+        let small = shrink_preview(&png(1920, 1080)).expect("shrunk");
+        let img = image::load_from_memory(&small).unwrap();
+        assert_eq!((img.width(), img.height()), (480, 270));
+        assert_eq!(
+            image::guess_format(&small).unwrap(),
+            image::ImageFormat::Jpeg
+        );
+    }
+
+    #[test]
+    fn narrow_or_undecodable_previews_are_kept() {
+        assert!(shrink_preview(&png(480, 480)).is_none());
+        assert!(shrink_preview(b"GIF89a not really").is_none());
     }
 }
 
