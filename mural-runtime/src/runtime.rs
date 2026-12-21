@@ -161,28 +161,44 @@ struct PauseInner {
     reasons: std::collections::HashSet<PauseReason>,
     applied: bool,
     loaded: bool,
-    /// Whether render management (driver + pause) is active. When false the
-    /// controller is inert and WebKit drives its own rendering (legacy
-    /// behaviour) — used to ship the wallpaper without the experimental pause.
-    enabled: bool,
+    /// Whether the render-driver ticks frames while unpaused. When false WebKit
+    /// drives its own rendering (legacy behaviour); pausing works either way.
+    drive_frames: bool,
     /// Target frame rate for the render-driver.
     fps: u32,
     /// The render-driver timer source, present while rendering (not paused).
     driver: Option<glib::SourceId>,
 }
 
+impl PauseInner {
+    fn new(fps: u32, drive_frames: bool) -> Self {
+        Self {
+            reasons: std::collections::HashSet::new(),
+            applied: false,
+            loaded: false,
+            drive_frames,
+            fps: fps.clamp(1, 240),
+            driver: None,
+        }
+    }
+
+    /// The paused state to push to the page, when it differs from the state last
+    /// pushed. `None` until the page has loaded the shim.
+    fn take_transition(&mut self) -> Option<bool> {
+        let want = !self.reasons.is_empty();
+        if !self.loaded || want == self.applied {
+            return None;
+        }
+        self.applied = want;
+        Some(want)
+    }
+}
+
 impl PauseController {
-    fn new(webview: WebView, fps: u32, enabled: bool) -> Self {
+    fn new(webview: WebView, fps: u32, drive_frames: bool) -> Self {
         Self {
             webview,
-            inner: std::rc::Rc::new(std::cell::RefCell::new(PauseInner {
-                reasons: std::collections::HashSet::new(),
-                applied: false,
-                loaded: false,
-                enabled,
-                fps: fps.clamp(1, 240),
-                driver: None,
-            })),
+            inner: std::rc::Rc::new(std::cell::RefCell::new(PauseInner::new(fps, drive_frames))),
         }
     }
 
@@ -216,7 +232,7 @@ impl PauseController {
     /// of occlusion, and stopping it on pause lets the GPU go idle.
     fn start_driver(&self) {
         let mut inner = self.inner.borrow_mut();
-        if !inner.enabled || inner.driver.is_some() {
+        if !inner.drive_frames || inner.driver.is_some() {
             return;
         }
         // Cap the driver well below the display refresh: queue_draw at ~165fps
@@ -242,20 +258,7 @@ impl PauseController {
     /// render-driver and halt the page's rAF loop when paused; restart both when
     /// resuming.
     fn apply(&self) {
-        let want = {
-            let inner = self.inner.borrow();
-            if !inner.enabled || !inner.loaded {
-                return; // disabled, or shim not installed yet.
-            }
-            !inner.reasons.is_empty()
-        };
-        {
-            let mut inner = self.inner.borrow_mut();
-            if want == inner.applied {
-                return;
-            }
-            inner.applied = want;
-        }
+        let Some(want) = self.inner.borrow_mut().take_transition() else { return };
         run_js(
             &self.webview,
             &format!("if(window.__muralCtl)window.__muralCtl.setPaused({want});"),
@@ -271,9 +274,6 @@ impl PauseController {
     /// Called when a page finishes loading: (re)install the shim, apply fps, and
     /// reconcile the pause state onto the fresh page.
     fn on_loaded(&self) {
-        if !self.inner.borrow().enabled {
-            return; // WebKit drives its own rendering when management is off.
-        }
         run_js(&self.webview, PAUSE_SHIM_JS);
         let paused = {
             let mut inner = self.inner.borrow_mut();
@@ -287,6 +287,23 @@ impl PauseController {
         } else {
             self.start_driver();
         }
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[test]
+    fn pause_applies_without_the_render_driver() {
+        let mut inner = PauseInner::new(60, false);
+        inner.reasons.insert(PauseReason::Manual);
+        assert_eq!(inner.take_transition(), None, "nothing to push before the shim loads");
+        inner.loaded = true;
+        assert_eq!(inner.take_transition(), Some(true));
+        assert_eq!(inner.take_transition(), None);
+        inner.reasons.clear();
+        assert_eq!(inner.take_transition(), Some(false));
     }
 }
 
@@ -397,6 +414,8 @@ pub fn run(
 
     // Pause arbitration: install the render-control shim once each page finishes
     // loading, then reconcile any pause state that accumulated before load.
+    // Pausing always works; the fullscreen setting gates only the render-driver
+    // (and the occlusion watcher below), so unpaused frames are unchanged.
     let controller = PauseController::new(webview.clone(), app_settings.fps, app_settings.auto_pause_on_fullscreen);
     {
         let ctl = controller.clone();
