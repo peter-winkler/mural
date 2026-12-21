@@ -52,34 +52,58 @@
     ""
   ].join("\n");
 
-  var FRAG = [
-    FRAG_PREFIX,
-    "// Standard Mural uniforms",
-    "uniform float iTime;",
-    "uniform vec2  iResolution;",
-    "uniform vec2  iMouse;",
-    "",
-    "// Audio uniforms (zero until audio reactivity is enabled)",
-    "uniform float iAudioBass;",
-    "uniform float iAudioMid;",
-    "uniform float iAudioHigh;",
-    "uniform float iAudioAmplitude;",
-    "uniform float iAudioBands[32];",
-    "// Now-playing media uniforms (zero until media is enabled)",
-    "uniform float iMediaPlaying;",
-    "uniform float iTrackPosition;",
-    "uniform float iTrackProgress;",
-    "// Album art texture (iAlbumArtReady is 1.0 once the artwork has loaded)",
-    "uniform sampler2D iAlbumArt;",
-    "uniform float iAlbumArtReady;",
-    "uniform vec2 iAlbumArtSize;",
-    "",
-    "// Property uniforms (generated from mural.json)",
-    "{{UNIFORM_DECLARATIONS}}",
-    "",
-    "// ── User shader ──────────────────────────────────────────────────────────",
-    "{{SHADER_SOURCE}}"
-  ].join("\n");
+  // ── Buffers ──────────────────────────────────────────────────────────────────
+  // Offscreen passes from mural.json "buffers": [{name, source, size, scale,
+  // float, linear}]. Each is a texture every pass can sample by its name, and
+  // which keeps its contents from one frame to the next.
+  var BUFFERS = {{BUFFERS_JSON}};
+  if (BUFFERS.length && !isWebGL2) {
+    console.error("[mural] shader buffers need WebGL2; ignoring them");
+    BUFFERS = [];
+  }
+  var BUFFER_DECLS = BUFFERS.map(function (b) {
+    return "uniform highp sampler2D " + b.name + ";\nuniform vec2 " + b.name + "Size;";
+  }).join("\n");
+
+  function fragSource(user) {
+    return [
+      FRAG_PREFIX,
+      "// Standard Mural uniforms",
+      "uniform float iTime;",
+      "uniform float iTimeDelta;",
+      "uniform float iFrame;",
+      "uniform vec2  iResolution;",
+      "uniform vec2  iScreenResolution;",
+      "uniform vec2  iMouse;",
+      "uniform vec3  iClick;",
+      "uniform vec4  iDrag;",
+      "uniform vec4  iDate;",
+      "",
+      "// Audio uniforms (zero until audio reactivity is enabled)",
+      "uniform float iAudioBass;",
+      "uniform float iAudioMid;",
+      "uniform float iAudioHigh;",
+      "uniform float iAudioAmplitude;",
+      "uniform float iAudioBands[32];",
+      "// Now-playing media uniforms (zero until media is enabled)",
+      "uniform float iMediaPlaying;",
+      "uniform float iTrackPosition;",
+      "uniform float iTrackProgress;",
+      "// Album art texture (iAlbumArtReady is 1.0 once the artwork has loaded)",
+      "uniform sampler2D iAlbumArt;",
+      "uniform float iAlbumArtReady;",
+      "uniform vec2 iAlbumArtSize;",
+      "",
+      "// Property uniforms (generated from mural.json)",
+      "{{UNIFORM_DECLARATIONS}}",
+      "",
+      "// Buffers (generated from mural.json)",
+      BUFFER_DECLS,
+      "",
+      "// ── User shader ──────────────────────────────────────────────────────────",
+      user
+    ].join("\n");
+  }
 
   // ── Compile & link ───────────────────────────────────────────────────────────
 
@@ -96,17 +120,36 @@
   }
 
   var vs = compile(gl.VERTEX_SHADER, VERT);
-  var fs = compile(gl.FRAGMENT_SHADER, FRAG);
-  if (!vs || !fs) { document.body.style.background = "#200"; return; }
 
-  var prog = gl.createProgram();
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    console.error("[mural] link error: " + gl.getProgramInfoLog(prog));
-    document.body.style.background = "#020";
-    return;
+  // One program per pass. Uniform locations are looked up once per name.
+  function makeProgram(label, user) {
+    var fs = vs && compile(gl.FRAGMENT_SHADER, fragSource(user));
+    if (!fs) { document.body.style.background = "#200"; return null; }
+    var p = gl.createProgram();
+    gl.attachShader(p, vs);
+    gl.attachShader(p, fs);
+    gl.bindAttribLocation(p, 0, "aPos");
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error("[mural] link error (" + label + "): " + gl.getProgramInfoLog(p));
+      document.body.style.background = "#020";
+      return null;
+    }
+    p._locs = {};
+    return p;
+  }
+  function loc(p, name) {
+    if (!(name in p._locs)) p._locs[name] = gl.getUniformLocation(p, name);
+    return p._locs[name];
+  }
+
+  var prog = makeProgram("main", "{{SHADER_SOURCE}}");
+  if (!prog) return;
+  var programs = [prog];
+  for (var bi = 0; bi < BUFFERS.length; bi++) {
+    BUFFERS[bi].prog = makeProgram(BUFFERS[bi].name, BUFFERS[bi].source);
+    if (!BUFFERS[bi].prog) return;
+    programs.push(BUFFERS[bi].prog);
   }
   gl.useProgram(prog);
 
@@ -118,26 +161,54 @@
   var buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
-  var aPos = gl.getAttribLocation(prog, "aPos");
+  var aPos = 0; // bound to location 0 in every program
   gl.enableVertexAttribArray(aPos);
   gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
   if (vao) gl.bindVertexArray(null);
 
-  // ── Standard uniform locations ─────────────────────────────────────────────────
+  // ── Buffer targets ─────────────────────────────────────────────────────────────
+  // Two textures per buffer: a pass reads the front one and renders into the
+  // back one, then they swap. A buffer sampling itself (or a later buffer)
+  // therefore sees the previous frame; sampling an earlier one sees this frame.
 
-  var uTime = gl.getUniformLocation(prog, "iTime");
-  var uRes  = gl.getUniformLocation(prog, "iResolution");
-  var uMou  = gl.getUniformLocation(prog, "iMouse");
-  var uBass = gl.getUniformLocation(prog, "iAudioBass");
-  var uMid  = gl.getUniformLocation(prog, "iAudioMid");
-  var uHigh = gl.getUniformLocation(prog, "iAudioHigh");
-  var uAmp  = gl.getUniformLocation(prog, "iAudioAmplitude");
-  var uMediaPlaying = gl.getUniformLocation(prog, "iMediaPlaying");
-  var uTrackPos     = gl.getUniformLocation(prog, "iTrackPosition");
-  var uTrackProg    = gl.getUniformLocation(prog, "iTrackProgress");
-  var uArt          = gl.getUniformLocation(prog, "iAlbumArt");
-  var uArtReady     = gl.getUniformLocation(prog, "iAlbumArtReady");
-  var uArtSize      = gl.getUniformLocation(prog, "iAlbumArtSize");
+  var BUFFER_UNIT = 8; // units 8.. ; 7 is the album art
+  var floatTargets = isWebGL2 && !!gl.getExtension("EXT_color_buffer_float");
+  var floatLinear = !!gl.getExtension("OES_texture_float_linear");
+
+  function makeTarget(b, w, h) {
+    var useFloat = b.float && floatTargets;
+    if (b.float && !floatTargets && !b._warned) {
+      b._warned = true;
+      console.warn("[mural] float buffers unsupported here; '" + b.name + "' falls back to 8-bit");
+    }
+    var filter = (b.linear && (!useFloat || floatLinear)) ? gl.LINEAR : gl.NEAREST;
+    var tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (useFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex: tex, fbo: fbo };
+  }
+
+  // (Re)allocate a buffer whose size no longer matches. A fixed "size" never
+  // changes; a "scale" buffer follows the canvas and restarts empty on resize.
+  function sizeBuffer(b) {
+    var w = b.size ? b.size[0] : Math.max(1, Math.round(canvas.width  * (b.scale || 1)));
+    var h = b.size ? b.size[1] : Math.max(1, Math.round(canvas.height * (b.scale || 1)));
+    if (b.w === w && b.h === h) return;
+    if (b.targets) b.targets.forEach(function (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); });
+    b.targets = [makeTarget(b, w, h), makeTarget(b, w, h)];
+    b.front = 0; b.w = w; b.h = h;
+  }
 
   // ── Property uniform descriptors (generated) ──────────────────────────────────
 
@@ -150,8 +221,6 @@
     var h = canvas.clientHeight || window.innerHeight || document.documentElement.clientHeight || 720;
     canvas.width  = w;
     canvas.height = h;
-    gl.viewport(0, 0, w, h);
-    gl.uniform2f(uRes, w, h);
   }
   window.addEventListener("resize", resize);
   resize();
@@ -161,6 +230,26 @@
   var mx = 0, my = 0;       // raw target (updated on every mousemove event)
   var smx = 0, smy = 0;     // smoothed position sent to the shader each frame
   window.addEventListener("mousemove", function (e) { mx = e.clientX; my = e.clientY; });
+  // Last press: canvas pixels from the bottom-left (as gl_FragCoord), and when.
+  var clickX = 0, clickY = 0, clickT = -1, clickPending = null;
+  var dragging = false, dragA = [0, 0], dragB = [0, 0];
+  window.addEventListener("mousedown", function (e) {
+    var r = canvas.getBoundingClientRect();
+    var kx = canvas.width / (r.width || 1), ky = canvas.height / (r.height || 1);
+    clickPending = [(e.clientX - r.left) * kx, canvas.height - (e.clientY - r.top) * ky];
+    if (e.button === 0) { held = true; dragNow = clickPending; dragPrev = null; }
+  });
+  // While the button is held: where the pointer is, and where it was a frame ago.
+  var held = false, dragNow = null, dragPrev = null;
+  window.addEventListener("mousemove", function (e) {
+    if (!held) return;
+    if (e.buttons !== undefined && !(e.buttons & 1)) { held = false; return; }
+    var r = canvas.getBoundingClientRect();
+    var kx = canvas.width / (r.width || 1), ky = canvas.height / (r.height || 1);
+    dragNow = [(e.clientX - r.left) * kx, canvas.height - (e.clientY - r.top) * ky];
+  });
+  window.addEventListener("mouseup", function (e) { if (e.button === 0) held = false; });
+  window.addEventListener("blur", function () { held = false; });
 
   // ── window.MuralConfig ────────────────────────────────────────────────────────
 
@@ -275,16 +364,21 @@
 
   function applyPropUniform(name, value) {
     var info = _propUniforms[name];
-    if (!info || !info.loc) return;
-    if (info.type === "vec3") {
-      var c = hexToRgb(String(value));
-      gl.uniform3f(info.loc, c[0], c[1], c[2]);
-    } else if (info.type === "float") {
-      gl.uniform1f(info.loc, typeof value === "boolean" ? (value ? 1.0 : 0.0) : +value);
-    } else if (info.type === "int") {
-      var idx = info.options ? info.options.indexOf(String(value)) : +value;
-      gl.uniform1i(info.loc, idx >= 0 ? idx : 0);
-    }
+    if (!info) return;
+    programs.forEach(function (p) {
+      var l = loc(p, info.name);
+      if (!l) return;
+      gl.useProgram(p);
+      if (info.type === "vec3") {
+        var c = hexToRgb(String(value));
+        gl.uniform3f(l, c[0], c[1], c[2]);
+      } else if (info.type === "float") {
+        gl.uniform1f(l, typeof value === "boolean" ? (value ? 1.0 : 0.0) : +value);
+      } else if (info.type === "int") {
+        var idx = info.options ? info.options.indexOf(String(value)) : +value;
+        gl.uniform1i(l, idx >= 0 ? idx : 0);
+      }
+    });
   }
 
   for (var k in _propVals) applyPropUniform(k, _propVals[k]);
@@ -299,9 +393,66 @@
 
   // ── Render loop ───────────────────────────────────────────────────────────────
 
-  var t0 = null, tPrev = null;
+  var t0 = null, tPrev = null, frameNo = 0, dateNow = [0, 0, 0, 0];
   // Smoothed audio values — interpolated each frame to bridge the ~30 Hz IPC update rate.
   var sBass = 0, sMid = 0, sHigh = 0, sAmp = 0;
+
+  function set1(p, name, v) { var l = loc(p, name); if (l != null) gl.uniform1f(l, v); }
+  function set2(p, name, x, y) { var l = loc(p, name); if (l != null) gl.uniform2f(l, x, y); }
+
+  // Draw one pass with program p into a w x h target (the bound framebuffer).
+  function drawPass(p, w, h, t, dt, sw, sh) {
+    gl.useProgram(p);
+    gl.viewport(0, 0, w, h);
+    set1(p, "iTime", t);
+    set1(p, "iTimeDelta", dt);
+    set1(p, "iFrame", frameNo);
+    set2(p, "iResolution", w, h);
+    set2(p, "iScreenResolution", sw, sh);
+    set2(p, "iMouse", smx, smy);
+    var lc = loc(p, "iClick");
+    if (lc != null) gl.uniform3f(lc, clickX, clickY, clickT);
+    var lg = loc(p, "iDrag");
+    if (lg != null) {
+      if (dragging) gl.uniform4f(lg, dragA[0], dragA[1], dragB[0], dragB[1]);
+      else gl.uniform4f(lg, -1, -1, -1, -1);
+    }
+    var ld = loc(p, "iDate");
+    if (ld != null) gl.uniform4f(ld, dateNow[0], dateNow[1], dateNow[2], dateNow[3]);
+    if (window.MuralAudio.enabled) {
+      set1(p, "iAudioBass", sBass);
+      set1(p, "iAudioMid", sMid);
+      set1(p, "iAudioHigh", sHigh);
+      set1(p, "iAudioAmplitude", sAmp);
+    }
+    if (window.MuralMedia) {
+      var mm = window.MuralMedia;
+      set1(p, "iMediaPlaying", mm.playing ? 1.0 : 0.0);
+      set1(p, "iTrackPosition", mm.position || 0.0);
+      set1(p, "iTrackProgress", (mm.duration > 0) ? ((mm.position || 0) / mm.duration) : 0.0);
+    }
+    var la = loc(p, "iAlbumArt");
+    if (la != null) {
+      gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, artTex);
+      gl.uniform1i(la, ART_UNIT);
+    }
+    set1(p, "iAlbumArtReady", artReady);
+    set2(p, "iAlbumArtSize", artW, artH);
+    for (var i = 0; i < BUFFERS.length; i++) {
+      var b = BUFFERS[i], lb = loc(p, b.name);
+      if (lb != null) {
+        gl.activeTexture(gl.TEXTURE0 + BUFFER_UNIT + i);
+        gl.bindTexture(gl.TEXTURE_2D, b.targets[b.front].tex);
+        gl.uniform1i(lb, BUFFER_UNIT + i);
+      }
+      set2(p, b.name + "Size", b.w, b.h);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    if (vao) gl.bindVertexArray(vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (vao) gl.bindVertexArray(null);
+  }
 
   function frame() {
     var now = performance.now();
@@ -309,15 +460,13 @@
     var t  = (now - t0) / 1000.0;
     var dt = tPrev !== null ? (now - tPrev) / 1000.0 : 0.016;
     tPrev = now;
-    gl.uniform1f(uTime, t);
     // Re-read canvas dimensions each frame — srcdoc iframes may have zero
     // dimensions when resize() first runs, before layout is complete.
-    gl.uniform2f(uRes, canvas.width || window.innerWidth, canvas.height || window.innerHeight);
+    var sw = canvas.width || window.innerWidth, sh = canvas.height || window.innerHeight;
     // Exponential smoothing: ~80ms time-constant gives smooth, responsive follow
     var alpha = 1.0 - Math.exp(-dt / 0.08);
     smx += (mx - smx) * alpha;
     smy += (my - smy) * alpha;
-    gl.uniform2f(uMou, smx, smy);
     if (window.MuralAudio.enabled) {
       // Asymmetric envelope: fast attack (30ms), slow decay (300ms).
       // Beats punch through immediately; lines drift back smoothly between hits.
@@ -330,29 +479,25 @@
       sMid  = envFollow(sMid,  window.MuralAudio.mid);
       sHigh = envFollow(sHigh, window.MuralAudio.high);
       sAmp  = envFollow(sAmp,  window.MuralAudio.amplitude);
-      gl.uniform1f(uBass, sBass);
-      gl.uniform1f(uMid,  sMid);
-      gl.uniform1f(uHigh, sHigh);
-      gl.uniform1f(uAmp,  sAmp);
     }
-    if (window.MuralMedia) {
-      var mm = window.MuralMedia;
-      if (uMediaPlaying != null) gl.uniform1f(uMediaPlaying, mm.playing ? 1.0 : 0.0);
-      if (uTrackPos     != null) gl.uniform1f(uTrackPos,  mm.position || 0.0);
-      if (uTrackProg    != null) gl.uniform1f(uTrackProg, (mm.duration > 0) ? ((mm.position || 0) / mm.duration) : 0.0);
-      if (mm.artUrl) loadAlbumArt(mm.artUrl);
+    if (window.MuralMedia && window.MuralMedia.artUrl) loadAlbumArt(window.MuralMedia.artUrl);
+    if (clickPending) { clickX = clickPending[0]; clickY = clickPending[1]; clickT = t; clickPending = null; }
+    dragging = held && !!dragNow;
+    if (dragging) { dragA = dragNow; dragB = dragPrev || dragNow; dragPrev = dragNow; }
+    var d = new Date();
+    dateNow = [d.getFullYear(), d.getMonth(), d.getDate(),
+               d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000];
+    var i;
+    for (i = 0; i < BUFFERS.length; i++) sizeBuffer(BUFFERS[i]);
+    for (i = 0; i < BUFFERS.length; i++) {
+      var b = BUFFERS[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, b.targets[1 - b.front].fbo);
+      drawPass(b.prog, b.w, b.h, t, dt, sw, sh);
+      b.front = 1 - b.front;
     }
-    if (uArt != null) {
-      gl.activeTexture(gl.TEXTURE0 + ART_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D, artTex);
-      gl.uniform1i(uArt, ART_UNIT);
-      gl.activeTexture(gl.TEXTURE0);
-    }
-    if (uArtReady != null) gl.uniform1f(uArtReady, artReady);
-    if (uArtSize  != null) gl.uniform2f(uArtSize, artW, artH);
-    if (vao) gl.bindVertexArray(vao);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (vao) gl.bindVertexArray(null);
+    if (BUFFERS.length) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    drawPass(prog, sw, sh, t, dt, sw, sh);
+    frameNo++;
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

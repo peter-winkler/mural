@@ -886,10 +886,41 @@ pub struct MuralManifest {
     /// Property groups for inspector display organization.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub property_groups: Vec<PropertyGroup>,
+    /// Offscreen passes of a shader wallpaper, rendered in order before the
+    /// entry shader each frame. See [`ShaderBuffer`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buffers: Vec<ShaderBuffer>,
     /// Where a converted wallpaper came from. `None` for wallpapers made in
     /// Studio; a remix drops it, becoming the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ManifestSource>,
+}
+
+/// An offscreen pass of a shader wallpaper: a fragment shader rendering into a
+/// texture that keeps its contents between frames.
+///
+/// Every pass (the buffers and the entry shader) can sample it as
+/// `uniform sampler2D <name>`, with its pixel size in `uniform vec2 <name>Size`.
+/// A buffer sampling itself, or one listed after it, reads the previous frame;
+/// that is what lets a shader carry state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ShaderBuffer {
+    /// Sampler name; a GLSL identifier.
+    pub name: String,
+    /// GLSL fragment shader file, relative to the wallpaper directory.
+    pub entry: String,
+    /// Fixed size in pixels. Absent = follow the screen (see `scale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[u32; 2]>,
+    /// Fraction of the screen size when `size` is absent (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// 32-bit float channels, for values outside 0-1 (positions, velocities).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub float: bool,
+    /// Sample with linear filtering instead of nearest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
 }
 
 /// The original a converted wallpaper was made from, linking the native

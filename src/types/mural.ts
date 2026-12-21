@@ -307,6 +307,8 @@ export interface MuralManifest {
   groups?: LayerGroup[];
   /** Property groups for inspector display organization. */
   property_groups?: PropertyGroup[];
+  /** Offscreen passes of a shader wallpaper (see docs/mural-format.md, Buffers). */
+  buffers?: { name: string; entry: string; size?: [number, number]; scale?: number; float?: boolean; linear?: boolean }[];
   /** Set on converted wallpapers; absent on ones made in Studio. */
   source?: import("./tauri").ManifestSource;
 }

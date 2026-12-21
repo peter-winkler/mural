@@ -1071,20 +1071,15 @@ impl WallpaperManager {
 
         match kind {
             WallpaperKind::MuralShader => {
-                // Generate the WebGL harness if it hasn't been created yet.
-                if !path.join("__mural_harness.html").exists() {
-                    match MuralManifest::load(path) {
-                        Ok(manifest) => {
-                            if let Err(e) =
-                                shader_harness::prepare_shader_wallpaper(&manifest, path)
-                            {
-                                return Err(
-                                    e.context("Failed to generate shader harness for preview")
-                                );
-                            }
+                // Regenerate the WebGL harness on every preview: one left by an
+                // older Mural, or from before the shader was edited, is stale.
+                match MuralManifest::load(path) {
+                    Ok(manifest) => {
+                        if let Err(e) = shader_harness::prepare_shader_wallpaper(&manifest, path) {
+                            return Err(e.context("Failed to generate shader harness for preview"));
                         }
-                        Err(e) => return Err(e.context("Failed to read mural.json")),
                     }
+                    Err(e) => return Err(e.context("Failed to read mural.json")),
                 }
                 return self.start_mural_preview(path);
             }

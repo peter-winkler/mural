@@ -250,6 +250,7 @@ mod tests {
             layers: vec![],
             groups: vec![],
             property_groups: vec![],
+            buffers: vec![],
             source: None,
         }
     }

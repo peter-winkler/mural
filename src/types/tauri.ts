@@ -806,6 +806,8 @@ export interface MuralManifest {
   layers?: LayerDef[];
   groups?: LayerGroup[];
   property_groups?: { label: string; properties: string[] }[];
+  /** Offscreen passes of a shader wallpaper (see docs/mural-format.md, Buffers). */
+  buffers?: { name: string; entry: string; size?: [number, number]; scale?: number; float?: boolean; linear?: boolean }[];
   /** Set on converted wallpapers; absent on ones made in Studio. */
   source?: ManifestSource;
 }

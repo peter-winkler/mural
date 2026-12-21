@@ -337,8 +337,14 @@ precision highp float;
 
 // Time and viewport — always available
 uniform float iTime;           // seconds elapsed since wallpaper started
-uniform vec2  iResolution;     // viewport size in pixels
+uniform float iTimeDelta;      // seconds since the previous frame
+uniform float iFrame;          // frames rendered so far (0 on the first)
+uniform vec2  iResolution;     // size in pixels of the target being drawn
+uniform vec2  iScreenResolution; // viewport size in pixels, in every pass
 uniform vec2  iMouse;          // mouse position in pixels (0,0 = bottom-left)
+uniform vec3  iClick;          // last mouse press: xy in pixels from the bottom-left, z = iTime then (-1 before any)
+uniform vec4  iDrag;           // while the left button is held: xy pointer now, zw pointer a frame ago (pixels from the bottom-left); all -1 otherwise
+uniform vec4  iDate;           // local date and time: year, month (0-11), day, seconds since midnight
 
 // Audio — only bound when audio: true; otherwise zero
 uniform float iAudioBass;      // 0.0–1.0
@@ -370,6 +376,58 @@ void main() {
     fragColor = vec4(uv, sin(iTime * uSpeed) * 0.5 + 0.5, 1.0);
 }
 ```
+
+### Buffers
+
+A fragment shader is a formula of position and time; it cannot remember
+anything. Buffers give it memory. Each entry in the top-level `buffers` list is
+another fragment shader that renders into a texture instead of the screen, and
+that texture keeps its contents from one frame to the next.
+
+`@json
+"buffers": [
+  { "name": "state", "entry": "state.glsl", "size": [64, 1], "float": true },
+  { "name": "trail", "entry": "trail.glsl", "scale": 0.5, "linear": true }
+]
+`@
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | string | — | GLSL identifier the texture is sampled by |
+| `entry` | string | — | Fragment shader file, relative to the wallpaper directory |
+| `size` | `[w, h]` | — | Fixed size in pixels (up to 8192) |
+| `scale` | number | `1` | Fraction of the screen size, when `size` is absent |
+| `float` | bool | `false` | 32-bit float channels, for values outside 0–1; falls back to 8-bit where the GPU cannot render to float |
+| `linear` | bool | `false` | Linear instead of nearest sampling |
+
+Every pass, buffers and entry shader alike, gets the same declarations as
+above, the property uniforms, and for each buffer:
+
+`@glsl
+uniform highp sampler2D state; // the buffer's texture (highp, so float buffers keep full precision)
+uniform vec2      stateSize;  // its size in pixels
+`@
+
+Each frame the buffers render in list order, then the entry shader renders to
+the screen. A buffer that samples itself, or a buffer listed after it, reads
+what was drawn on the previous frame; sampling one listed before it reads this
+frame's result. A buffer starts as zeros, and a `scale` buffer starts over when
+the screen is resized. `iResolution` is the size of the target being drawn, so
+`gl_FragCoord.xy / iResolution` covers a buffer exactly as it covers the screen.
+
+A buffer that integrates a position from its own previous value:
+
+`@glsl
+void main() {
+    vec4 p = texelFetch(state, ivec2(gl_FragCoord.xy), 0);   // last frame
+    if (iFrame < 1.0) p = vec4(0.5, 0.5, 0.1, 0.07);          // xy, velocity
+    p.xy = fract(p.xy + p.zw * iTimeDelta);
+    fragColor = p;
+}
+`@
+
+Buffers need WebGL 2, which the runtime provides; without it they are ignored
+and an error is logged.
 
 ---
 
