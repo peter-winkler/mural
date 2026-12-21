@@ -315,10 +315,13 @@ export const WorkshopView = memo(function WorkshopView() {
         try {
           const progress = await getDownloadProgress(workshopId);
           if (progress) {
-            setDownloadProgress((prev) => new Map(prev).set(workshopId, {
-              progress: -1,
-              message: progress.message || progress.status,
-            }));
+            const message = progress.message || progress.status;
+            // Unchanged progress keeps the same Map, so nothing re-renders
+            setDownloadProgress((prev) =>
+              prev.get(workshopId)?.message === message
+                ? prev
+                : new Map(prev).set(workshopId, { progress: -1, message }),
+            );
           }
         } catch (err) {
           console.error("Failed to get download progress:", err);
