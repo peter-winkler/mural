@@ -16,12 +16,13 @@ pub fn preview_cache_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|b| b.data_dir().join("mural").join("previews"))
 }
 
-/// Widest cached thumbnail; cards show them at roughly 280-480 px.
-const PREVIEW_MAX_WIDTH: u32 = 480;
+/// Widest cached thumbnail. Cards show them at roughly 280-480 CSS px, and the
+/// detail dialog larger, so this leaves room for HiDPI and the dialog.
+const PREVIEW_MAX_WIDTH: u32 = 960;
 
-/// `bytes` re-encoded as a JPEG at most [`PREVIEW_MAX_WIDTH`] wide, or `None`
-/// when the image is already that narrow or is not a PNG or JPEG (animated
-/// GIFs are kept as they are).
+/// `bytes` re-encoded at most [`PREVIEW_MAX_WIDTH`] wide, or `None` when the
+/// image is already that narrow or is not a PNG or JPEG (animated GIFs are
+/// kept as they are). Images with transparency stay PNG; the rest become JPEG.
 fn shrink_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
     if img.width() <= PREVIEW_MAX_WIDTH {
@@ -35,9 +36,15 @@ fn shrink_preview(bytes: &[u8]) -> Option<Vec<u8>> {
         image::imageops::FilterType::Triangle,
     );
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
-        .encode_image(&small.to_rgb8())
-        .ok()?;
+    if img.color().has_alpha() {
+        small
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&small.to_rgb8())
+            .ok()?;
+    }
     Some(out)
 }
 
@@ -466,7 +473,7 @@ mod preview_tests {
     fn wide_previews_shrink_to_max_width_keeping_aspect() {
         let small = shrink_preview(&png(1920, 1080)).expect("shrunk");
         let img = image::load_from_memory(&small).unwrap();
-        assert_eq!((img.width(), img.height()), (480, 270));
+        assert_eq!((img.width(), img.height()), (960, 540));
         assert_eq!(
             image::guess_format(&small).unwrap(),
             image::ImageFormat::Jpeg
@@ -474,8 +481,22 @@ mod preview_tests {
     }
 
     #[test]
+    fn transparent_previews_stay_png() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1920, 1080, image::Rgba([10, 120, 200, 0]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        let small = shrink_preview(&out.into_inner()).expect("shrunk");
+        assert_eq!(
+            image::guess_format(&small).unwrap(),
+            image::ImageFormat::Png
+        );
+        assert!(image::load_from_memory(&small).unwrap().color().has_alpha());
+    }
+
+    #[test]
     fn narrow_or_undecodable_previews_are_kept() {
-        assert!(shrink_preview(&png(480, 480)).is_none());
+        assert!(shrink_preview(&png(960, 960)).is_none());
         assert!(shrink_preview(b"GIF89a not really").is_none());
     }
 }

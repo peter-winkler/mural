@@ -5,7 +5,7 @@ function isSteamUgcImageHost(host: string): boolean {
 
 /**
  * A Workshop preview at card size. Steam's image service fits the image
- * within 480×270 (no bars, never upscaled); full-size previews run to a
+ * within 640×640, keeping its aspect (never upscaled); full-size previews run to a
  * megabyte. Other URLs, and ones already carrying a query, are left alone.
  */
 export function steamThumbnailUrl(url: string): string {
@@ -16,5 +16,5 @@ export function steamThumbnailUrl(url: string): string {
     return url;
   }
   if (!isSteamUgcImageHost(parsed.hostname) || parsed.search) return url;
-  return `${url}?imw=480&imh=270&ima=fit&impolicy=Letterbox`;
+  return `${url}?imw=640&imh=640&ima=fit`;
 }
