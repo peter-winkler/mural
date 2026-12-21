@@ -72,10 +72,12 @@
       zoom: a.zoom + (b.zoom - a.zoom) * f,
     };
   }
-  function sceneUvScale(w, h) {
-    if (!SCENE_SIZE || !SCENE_SIZE[0] || !SCENE_SIZE[1] || !w || !h) return [1, 1];
+  // The cover-crop UV scale of the scene on a w x h canvas, written to `out`.
+  function sceneUvScale(w, h, out) {
+    if (!SCENE_SIZE || !SCENE_SIZE[0] || !SCENE_SIZE[1] || !w || !h) { out[0] = 1; out[1] = 1; return out; }
     var r = (w / h) / (SCENE_SIZE[0] / SCENE_SIZE[1]);
-    return r > 1 ? [1, 1 / r] : [r, 1];
+    if (r > 1) { out[0] = 1; out[1] = 1 / r; } else { out[0] = r; out[1] = 1; }
+    return out;
   }
 
   // Property metadata: "layerId.key" -> { name: "uName", type: "float"|"vec3"|"int", options?: [...] }
@@ -898,8 +900,12 @@
   // pass's texel-sized kernel and bilinear upsampling match WE. iResolution
   // stays the screen size (WE's g_TexelSize is the screen texel); a pass that
   // needs its input's size reads g_Texture0Resolution.
+  var fullScratch = { a: null, b: null };
   function scaledScratch(scale) {
-    if (!(scale > 1)) return { a: passScratchA, b: passScratchB };
+    if (!(scale > 1)) {
+      fullScratch.a = passScratchA; fullScratch.b = passScratchB;
+      return fullScratch;
+    }
     var e = passScratchScaled[scale];
     if (!e) {
       var sw = Math.max(1, Math.round(W / scale)), sh = Math.max(1, Math.round(H / scale));
@@ -1138,13 +1144,15 @@
     if (life > et) return ev;
     return sv + (ev - sv) * (life - st) / Math.max(et - st, 1e-6);
   }
-  // A smooth divergence-free-ish flow field standing in for WE's curl noise.
-  function _weCurl(x, y, z) {
-    var a = Math.sin(y * 1.7 + Math.cos(z * 1.3)) + Math.sin(z * 0.9 + 2.1);
-    var b = Math.sin(z * 1.9 + Math.cos(x * 1.1)) + Math.sin(x * 0.7 + 4.3);
-    var c = Math.sin(x * 1.5 + Math.cos(y * 1.2)) + Math.sin(y * 0.8 + 1.7);
-    return [a, b, c];
+  // A smooth divergence-free-ish flow field standing in for WE's curl noise,
+  // written to `out` (called per particle per frame).
+  function _weCurl(x, y, z, out) {
+    out[0] = Math.sin(y * 1.7 + Math.cos(z * 1.3)) + Math.sin(z * 0.9 + 2.1);
+    out[1] = Math.sin(z * 1.9 + Math.cos(x * 1.1)) + Math.sin(x * 0.7 + 4.3);
+    out[2] = Math.sin(x * 1.5 + Math.cos(y * 1.2)) + Math.sin(y * 0.8 + 1.7);
+    return out;
   }
+  var _weCurlOut = [0, 0, 0];
 
   function WeParticleSim(def, cap, pc) {
     this.def = def;
@@ -1214,6 +1222,12 @@
       };
     }, this);
     this.inits = def.initializer || [];
+    // Each initializer's parsed constants, filled on first spawn (see _init).
+    this.initConsts = [];
+    this._cpMouse = [0, 0, 0];
+    this._order = [];
+    var born = this.born;
+    this._byBirth = function (a, b) { return born[a] - born[b]; };
     // Operators, with per-particle oscillator storage where they need it.
     this.ops = (def.operator || []).map(function (o) {
       var r = { name: o.name, o: o };
@@ -1255,8 +1269,9 @@
     var c = this.cps[(i | 0) & 7];
     if (!c.mouse) return c.off;
     if (!mouseSeen || !this.mi) return null;
-    var u = px / W - this.m[4], v = py / H - this.m[5];
-    return [this.mi[0] * u + this.mi[1] * v, this.mi[2] * u + this.mi[3] * v, 0];
+    var u = px / W - this.m[4], v = py / H - this.m[5], out = this._cpMouse;
+    out[0] = this.mi[0] * u + this.mi[1] * v; out[1] = this.mi[2] * u + this.mi[3] * v; out[2] = 0;
+    return out;
   };
 
   WeParticleSim.prototype._spawn = function (e) {
@@ -1269,11 +1284,9 @@
     this._next = (i + 1) % this.cap;
     var x, y, z;
     if (e.box) {
-      var p = [0, 0, 0];
-      for (var a = 0; a < 3; a++) {
-        p[a] = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[a], e.dmax[a]) * e.dirs[a];
-      }
-      x = p[0]; y = p[1]; z = p[2];
+      x = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[0], e.dmax[0]) * e.dirs[0];
+      y = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[1], e.dmax[1]) * e.dirs[1];
+      z = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[2], e.dmax[2]) * e.dirs[2];
     } else {
       var r = e.dmin[0] + Math.cbrt(Math.random()) * (e.dmax[0] - e.dmin[0]);
       var gx = e.dirs[0] > 0 ? _weGauss() * e.dirs[0] : 0;
@@ -1295,7 +1308,7 @@
     this.seed[i] = Math.random();
     this.born[i] = this.bornSeq++;
     if (this.hn) { this.hn[i] = 0; this.hh[i] = 0; }
-    for (var q = 0; q < this.inits.length; q++) this._init(this.inits[q], i);
+    for (var q = 0; q < this.inits.length; q++) this._init(this.inits[q], i, q);
     var ov = this.ov;
     this.life[i] *= ov.lifetime;
     this.alpha0[i] *= ov.alpha;
@@ -1318,12 +1331,42 @@
     return true;
   };
 
-  WeParticleSim.prototype._init = function (it, i) {
-    var r, mn, mx, ex, t;
+  // An initializer's authored values, parsed once instead of on every spawn.
+  function _weInitConsts(it) {
+    var mn, dd;
     switch (it.name) {
       case "colorrandom":
         mn = _weVec(it.min, [0, 0, 0]);
-        mx = it.max != null ? _weVec(it.max, [255, 255, 255]) : mn;
+        return { mn: mn, mx: it.max != null ? _weVec(it.max, [255, 255, 255]) : mn };
+      case "lifetimerandom":
+      case "sizerandom":
+      case "alpharandom":
+        dd = it.name === "lifetimerandom" ? [0, 1] : it.name === "sizerandom" ? [0, 20] : [0.05, 1];
+        return { mn: _weNum(it.min, dd[0]), mx: _weNum(it.max, dd[1]), ex: _weNum(it.exponent, 1) };
+      case "velocityrandom":
+        return { mn: _weVec(it.min, [-32, -32, 0]), mx: _weVec(it.max, [32, 32, 0]) };
+      case "rotationrandom":
+        return { mn: _weVec(it.min, [0, 0, 0], 2), mx: _weVec(it.max, [0, 0, 2 * Math.PI], 2) };
+      case "angularvelocityrandom":
+        return { mn: _weVec(it.min, [0, 0, -5], 2), mx: _weVec(it.max, [0, 0, 5], 2) };
+      case "turbulentvelocityrandom":
+        var fw = _weVec(it.forward, [0, 1, 0]);
+        return {
+          base: Math.atan2(fw[1], fw[0]) + _weNum(it.offset, 0),
+          spread: Math.min(Math.max(_weNum(it.scale, 1), 0), 2) * Math.PI * 0.5,
+          smin: _weNum(it.speedmin, 100), smax: _weNum(it.speedmax, 250)
+        };
+      case "positionoffsetrandom":
+        return { dist: _weNum(it.distance, 0) };
+    }
+    return {};
+  }
+
+  WeParticleSim.prototype._init = function (it, i, q) {
+    var c = this.initConsts[q] || (this.initConsts[q] = _weInitConsts(it));
+    var r, mn = c.mn, mx = c.mx, ex, t;
+    switch (it.name) {
+      case "colorrandom":
         t = Math.random();
         this.r0[i] = (mn[0] + (mx[0] - mn[0]) * t) / 255;
         this.g0[i] = (mn[1] + (mx[1] - mn[1]) * t) / 255;
@@ -1332,8 +1375,7 @@
       case "lifetimerandom":
       case "sizerandom":
       case "alpharandom":
-        var dd = it.name === "lifetimerandom" ? [0, 1] : it.name === "sizerandom" ? [0, 20] : [0.05, 1];
-        mn = _weNum(it.min, dd[0]); mx = _weNum(it.max, dd[1]); ex = _weNum(it.exponent, 1);
+        ex = c.ex;
         t = Math.random(); if (ex !== 1) t = Math.pow(t, ex);
         r = mn + (mx - mn) * t;
         if (it.name === "lifetimerandom") this.life[i] = r;
@@ -1341,29 +1383,23 @@
         else this.alpha0[i] = r;
         break;
       case "velocityrandom":
-        mn = _weVec(it.min, [-32, -32, 0]); mx = _weVec(it.max, [32, 32, 0]);
         this.vx[i] += _weRand(mn[0], mx[0]); this.vy[i] += _weRand(mn[1], mx[1]); this.vz[i] += _weRand(mn[2], mx[2]);
         break;
       case "rotationrandom":
-        mn = _weVec(it.min, [0, 0, 0], 2); mx = _weVec(it.max, [0, 0, 2 * Math.PI], 2);
         this.rot[i] += _weRand(mn[2], mx[2]);
         break;
       case "angularvelocityrandom":
-        mn = _weVec(it.min, [0, 0, -5], 2); mx = _weVec(it.max, [0, 0, 5], 2);
         this.av[i] += _weRand(mn[2], mx[2]);
         break;
       case "turbulentvelocityrandom":
         // A random direction within `scale` half-turns of `forward`,
         // turned by `offset`, at a random speed.
-        var fw = _weVec(it.forward, [0, 1, 0]);
-        var base = Math.atan2(fw[1], fw[0]) + _weNum(it.offset, 0);
-        var spread = Math.min(Math.max(_weNum(it.scale, 1), 0), 2) * Math.PI * 0.5;
-        var ang = base + _weRand(-spread, spread);
-        var s = _weRand(_weNum(it.speedmin, 100), _weNum(it.speedmax, 250));
+        var ang = c.base + _weRand(-c.spread, c.spread);
+        var s = _weRand(c.smin, c.smax);
         this.vx[i] += Math.cos(ang) * s; this.vy[i] += Math.sin(ang) * s;
         break;
       case "positionoffsetrandom":
-        var dist = _weNum(it.distance, 0) * Math.cbrt(Math.random()), pa = Math.random() * 2 * Math.PI;
+        var dist = c.dist * Math.cbrt(Math.random()), pa = Math.random() * 2 * Math.PI;
         this.px[i] += Math.cos(pa) * dist; this.py[i] += Math.sin(pa) * dist;
         break;
     }
@@ -1489,7 +1525,7 @@
           case "turbulence":
             if (!op.mask) { op.mask = _weVec(o.mask, [1, 1, 0]); op.scale = _weNum(o.scale, 0.01); op.ts = _weNum(o.timescale, 20); }
             var sc = op.scale * 2;
-            var cv = _weCurl((this.px[i] + op.phase + op.ts * this.time) * sc, this.py[i] * sc, this.pz[i] * sc);
+            var cv = _weCurl((this.px[i] + op.phase + op.ts * this.time) * sc, this.py[i] * sc, this.pz[i] * sc, _weCurlOut);
             var cx = cv[0] * op.mask[0], cy = cv[1] * op.mask[1], cz = cv[2] * op.mask[2];
             var cn = Math.sqrt(cx * cx + cy * cy + cz * cz);
             // WE's turbulence is closed source; at the authored speed the
@@ -1567,10 +1603,10 @@
     if (ps.instanceData.length < need * 15) ps.instanceData = new Float32Array(need * 15);
     var inst = ps.instanceData, n = 0, i, k;
     if (this.rope === "rope") {
-      var order = [];
+      var order = this._order;
+      order.length = 0;
       for (i = 0; i < this.cap; i++) if (this.alive[i]) order.push(i);
-      var born = this.born;
-      order.sort(function (a, b) { return born[a] - born[b]; });
+      order.sort(this._byBirth);
       var L = Math.max(order.length - 1, 1);
       for (k = 1; k < order.length; k++) {
         var a = order[k - 1], b = order[k];
@@ -1597,6 +1633,8 @@
     return n;
   };
 
+  var _WE_DEPTH_DEFAULT = [0, 1];
+
   // Writes the live particles as harness instances; returns how many.
   WeParticleSim.prototype.fill = function (ps, trail, tRatio) {
     if (this.rope) return this._fillRope(ps);
@@ -1606,7 +1644,7 @@
     // WE's perspective particle camera sits 1000 units in front of the scene
     // with a field of view that makes the z=0 plane match the 2D view, so a
     // particle at depth z is scaled by 1000 / (1000 - z) about the centre.
-    var persp = !!this.def.perspective, dz = this.def.depth || [0, 1];
+    var persp = !!this.def.perspective, dz = this.def.depth || _WE_DEPTH_DEFAULT;
     for (var i = 0; i < this.cap; i++) {
       if (!this.alive[i]) continue;
       var x = this.px[i], y = this.py[i];
@@ -1769,34 +1807,43 @@
     }
   };
 
-  ParticleSystem.prototype._gradientColor = function (normAge) {
-    var grad = this.pc.color_gradient;
-    if (!grad || grad.length === 0) return [1, 1, 1, 1];
+  // A gradient stop's colour as RGB, parsed once per colour string.
+  function _stopRgb(stop) {
+    if (stop._rgbOf !== stop.color) { stop._rgb = hexToRgb(stop.color); stop._rgbOf = stop.color; }
+    return stop._rgb;
+  }
+  function _setRgba(out, r, g, b, a) { out[0] = r; out[1] = g; out[2] = b; out[3] = a; return out; }
+
+  // The gradient's RGBA at normAge, written to `out` (called per particle per frame).
+  ParticleSystem.prototype._gradientColor = function (normAge, out) {
+    var grad = this.pc.color_gradient, c;
+    if (!grad || grad.length === 0) return _setRgba(out, 1, 1, 1, 1);
     if (grad.length === 1) {
-      var c = hexToRgb(grad[0].color);
-      return [c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0];
+      c = _stopRgb(grad[0]);
+      return _setRgba(out, c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0);
     }
     var t = normAge;
     if (t <= grad[0].t) {
-      var c = hexToRgb(grad[0].color);
-      return [c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0];
+      c = _stopRgb(grad[0]);
+      return _setRgba(out, c[0], c[1], c[2], grad[0].alpha != null ? grad[0].alpha : 1.0);
     }
     if (t >= grad[grad.length - 1].t) {
-      var c = hexToRgb(grad[grad.length - 1].color);
-      return [c[0], c[1], c[2], grad[grad.length - 1].alpha != null ? grad[grad.length - 1].alpha : 1.0];
+      c = _stopRgb(grad[grad.length - 1]);
+      return _setRgba(out, c[0], c[1], c[2], grad[grad.length - 1].alpha != null ? grad[grad.length - 1].alpha : 1.0);
     }
     for (var gi = 0; gi < grad.length - 1; gi++) {
       if (t >= grad[gi].t && t <= grad[gi + 1].t) {
         var f = (t - grad[gi].t) / (grad[gi + 1].t - grad[gi].t);
-        var c0 = hexToRgb(grad[gi].color);
-        var c1 = hexToRgb(grad[gi + 1].color);
+        var c0 = _stopRgb(grad[gi]);
+        var c1 = _stopRgb(grad[gi + 1]);
         var a0 = grad[gi].alpha != null ? grad[gi].alpha : 1.0;
         var a1 = grad[gi + 1].alpha != null ? grad[gi + 1].alpha : 1.0;
-        return [c0[0] + f*(c1[0]-c0[0]), c0[1] + f*(c1[1]-c0[1]), c0[2] + f*(c1[2]-c0[2]), a0 + f*(a1-a0)];
+        return _setRgba(out, c0[0] + f*(c1[0]-c0[0]), c0[1] + f*(c1[1]-c0[1]), c0[2] + f*(c1[2]-c0[2]), a0 + f*(a1-a0));
       }
     }
-    return [1, 1, 1, 1];
+    return _setRgba(out, 1, 1, 1, 1);
   };
+  var _gradOut = [0, 0, 0, 0];
 
   ParticleSystem.prototype.update = function (dt) {
     if (this.we) { this.we.update(dt); return; }
@@ -1835,7 +1882,8 @@
     if (trail) {
       var det = trail[3] * trail[6] - trail[4] * trail[5];
       if (Math.abs(det) < 1e-12) { trail = null; } else {
-        ti = [trail[6] / det, -trail[4] / det, -trail[5] / det, trail[3] / det];
+        ti = this._trailInv || (this._trailInv = [0, 0, 0, 0]);
+        ti[0] = trail[6] / det; ti[1] = -trail[4] / det; ti[2] = -trail[5] / det; ti[3] = trail[3] / det;
         var tsp = particleSpriteTex[this.layer.id];
         if (tsp && tsp._w) tRatio = (tsp._h / pc.sprRows) / (tsp._w / pc.sprCols);
       }
@@ -1847,12 +1895,13 @@
       if (age < 0 || age >= lt) continue;
       var normAge = age / lt;
       // Alpha: use fade_in/fade_out if set, else use gradient alpha
-      var gradCol = this._gradientColor(normAge);
+      var gradCol = this._gradientColor(normAge, _gradOut);
       var cc = pc.colorChange;
       if (cc) {
         var cf = cc[7] > cc[6] ? Math.min(Math.max((normAge - cc[6]) / (cc[7] - cc[6]), 0), 1) : (normAge < cc[6] ? 0 : 1);
-        gradCol = [gradCol[0] * (cc[0] + (cc[3] - cc[0]) * cf), gradCol[1] * (cc[1] + (cc[4] - cc[1]) * cf),
-                   gradCol[2] * (cc[2] + (cc[5] - cc[2]) * cf), gradCol[3]];
+        gradCol[0] *= cc[0] + (cc[3] - cc[0]) * cf;
+        gradCol[1] *= cc[1] + (cc[4] - cc[1]) * cf;
+        gradCol[2] *= cc[2] + (cc[5] - cc[2]) * cf;
       }
       var alpha = gradCol[3];
       if (pc.fadeIn != null && normAge < pc.fadeIn) {
@@ -1899,7 +1948,7 @@
     if (nAlive === 0) return;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, nAlive * 15), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW, 0, nAlive * 15);
 
     gl.useProgram(particleProg.prog);
     gl.uniform2f(particleProg.uViewport, W, H);
@@ -1916,8 +1965,8 @@
     var sprite = particleSpriteTex[this.layer.id];
     // Preserve WE sprite-cell aspect without changing nominal quad area.
     var ax = pc.birthAngle && sprite && sprite._h ? Math.sqrt(sprite._w * pc.sprRows / (sprite._h * pc.sprCols)) : 1;
-    var scale = pc.spriteScale || [1, 1];
-    gl.uniform2f(particleProg.uCellScale, ax * scale[0], scale[1] / ax);
+    var scale = pc.spriteScale;
+    gl.uniform2f(particleProg.uCellScale, ax * (scale ? scale[0] : 1), (scale ? scale[1] : 1) / ax);
     gl.uniform1i(particleProg.uHasSprite, particleSpriteTex[this.layer.id] ? 1 : 0);
     gl.uniform1i(particleProg.uSprCols, pc.sprCols);
     gl.uniform1i(particleProg.uSprRows, pc.sprRows);
@@ -1997,6 +2046,9 @@
       particleSystems[_psl.id] = new ParticleSystem(_psl);
     }
   }
+  // The systems in particleSystems' key order, for the per-frame update.
+  var particleSystemList = [];
+  for (var _psk in particleSystems) particleSystemList.push(particleSystems[_psk]);
 
   // ── Text layer canvases ──────────────────────────────────────────────────────
   //
@@ -2032,11 +2084,6 @@
     var ctx = textCtx2d[layer.id];
     if (!c || !ctx) return;
 
-    // Resize canvas if viewport changed
-    if (c.width !== W || c.height !== H) {
-      c.width = W; c.height = H;
-    }
-
     // Resolve dynamic tokens
     var text = tc.content;
     if (tc.dynamic) {
@@ -2045,6 +2092,17 @@
         .replace(/\{time\}/g,    now.toLocaleTimeString())
         .replace(/\{date\}/g,    now.toLocaleDateString())
         .replace(/\{weekday\}/g, now.toLocaleDateString(undefined, { weekday: "long" }));
+    }
+
+    // A dynamic layer comes here every frame, but its canvas only changes when
+    // the resolved text does ({time} once a second): skip the redraw and the
+    // full-canvas texture upload until then.
+    if (!textDirty[layer.id] && c.width === W && c.height === H && c._muralText === text) return;
+    c._muralText = text;
+
+    // Resize canvas if viewport changed
+    if (c.width !== W || c.height !== H) {
+      c.width = W; c.height = H;
     }
 
     // Scale font size proportionally (base: 1080p)
@@ -2205,11 +2263,13 @@
     var tx = -(c0x * ax) - (c1x * ay) + ox;
     var ty = -(c0y * ax) - (c1y * ay) + oy;
 
-    return new Float32Array([
-      c0x,  c0y,  0,
-      c1x,  c1y,  0,
-      tx,   ty,   1
-    ]);
+    // Each layer reuses its own matrix: it is consumed by uniformMatrix3fv
+    // before the next layer builds one.
+    var mat = layer._mat || (layer._mat = new Float32Array(9));
+    mat[0] = c0x; mat[1] = c0y; mat[2] = 0;
+    mat[3] = c1x; mat[4] = c1y; mat[5] = 0;
+    mat[6] = tx;  mat[7] = ty;  mat[8] = 1;
+    return mat;
   }
 
   // ── Property helpers ─────────────────────────────────────────────────────────
@@ -2228,8 +2288,10 @@
       else if (value.length === 3) gl.uniform3f(loc, value[0], value[1], value[2]);
       else gl.uniform4f(loc, value[0], value[1], value[2] || 0, value[3] || 0);
     } else if (meta.type === "vec3") {
-      var c = hexToRgb(String(value));
-      gl.uniform3f(loc, c[0], c[1], c[2]);
+      // Parsed once per value: the same colour is applied every frame.
+      var hex = String(value), rgb = info.propRgb || (info.propRgb = {}), e = rgb[key];
+      if (!e || e.hex !== hex) e = rgb[key] = { hex: hex, c: hexToRgb(hex) };
+      gl.uniform3f(loc, e.c[0], e.c[1], e.c[2]);
     } else if (meta.type === "int") {
       var idx = meta.options ? meta.options.indexOf(String(value)) : +value;
       gl.uniform1i(loc, idx >= 0 ? idx : 0);
@@ -2238,11 +2300,23 @@
     }
   }
 
+  // PROP_META keys under "<id>.", per id. applyProp ignores keys without
+  // metadata, so these are the only PROP_VALS keys applyLayerProps can apply.
+  var _propKeysById = {};
+  function _propKeysFor(id) {
+    var keys = _propKeysById[id];
+    if (keys) return keys;
+    keys = _propKeysById[id] = [];
+    for (var key in PROP_META) {
+      if (key.slice(0, id.length + 1) === id + ".") keys.push(key);
+    }
+    return keys;
+  }
+
   function applyLayerProps(info, layerId) {
-    for (var key in PROP_VALS) {
-      if (key.slice(0, layerId.length + 1) === layerId + ".") {
-        applyProp(info, key, PROP_VALS[key]);
-      }
+    var keys = _propKeysFor(layerId);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] in PROP_VALS) applyProp(info, keys[i], PROP_VALS[keys[i]]);
     }
   }
 
@@ -2252,18 +2326,17 @@
   // cubic Béziers through the keyframes' [frames, value] handles, straight
   // where both handles are absent.
   var KeyframeTracks = (function () {
+    function bez(p0, p1, p2, p3, u) {
+      var v = 1 - u; return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3;
+    }
     function segment(a, b, f) {
       var d = b.frame - a.frame;
       if (d <= 0) return b.value;
       if (!a.front && !b.back) return a.value + (b.value - a.value) * (f - a.frame) / d;
-      var clampX = function (x) { return Math.min(Math.max(x, a.frame), b.frame); };
-      var x1 = a.front ? clampX(a.frame + a.front[0]) : a.frame + d / 3;
+      var x1 = a.front ? Math.min(Math.max(a.frame + a.front[0], a.frame), b.frame) : a.frame + d / 3;
       var y1 = a.front ? a.value + a.front[1] : a.value + (b.value - a.value) / 3;
-      var x2 = b.back ? clampX(b.frame + b.back[0]) : b.frame - d / 3;
+      var x2 = b.back ? Math.min(Math.max(b.frame + b.back[0], a.frame), b.frame) : b.frame - d / 3;
       var y2 = b.back ? b.value + b.back[1] : b.value - (b.value - a.value) / 3;
-      function bez(p0, p1, p2, p3, u) {
-        var v = 1 - u; return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3;
-      }
       // x(u) is monotonic with the handles clamped into the segment: bisect.
       var lo = 0, hi = 1, u = 0.5;
       for (var i = 0; i < 24; i++) {
@@ -2297,23 +2370,30 @@
       var f = frameAt(tr, t);
       return tr.channels.map(function (keys) { return channelAt(keys, f, tr); });
     }
+    // The first channel alone (scalars, opacity): no array per call.
+    function evaluate1(tr, t) {
+      return tr.channels.length ? channelAt(tr.channels[0], frameAt(tr, t), tr) : undefined;
+    }
+    function hexByte(x) { x = Math.round(Math.min(Math.max(x, 0), 1) * 255); return (x < 16 ? "0" : "") + x.toString(16); }
     function hex(c) {
-      var h = function (x) { x = Math.round(Math.min(Math.max(x, 0), 1) * 255); return (x < 16 ? "0" : "") + x.toString(16); };
-      return "#" + h(c[0]) + h(c[1]) + h(c[2]);
+      return "#" + hexByte(c[0]) + hexByte(c[1]) + hexByte(c[2]);
     }
     var props = [], layers = [];
     for (var key in PROP_META) if (PROP_META[key].anim) props.push(key);
     LAYERS.forEach(function (l) { if (l.opacityAnim) layers.push(l); });
     return {
       evaluate: evaluate,
+      evaluate1: evaluate1,
       tick: function (t) {
-        props.forEach(function (key) {
-          var m = PROP_META[key], v = evaluate(m.anim, t);
-          PROP_VALS[key] = m.type === "vec3" ? hex(v) : v[0];
-        });
-        layers.forEach(function (l) {
-          l.opacity = Math.min(Math.max(evaluate(l.opacityAnim, t)[0], 0), 1);
-        });
+        var i;
+        for (i = 0; i < props.length; i++) {
+          var key = props[i], m = PROP_META[key];
+          PROP_VALS[key] = m.type === "vec3" ? hex(evaluate(m.anim, t)) : evaluate1(m.anim, t);
+        }
+        for (i = 0; i < layers.length; i++) {
+          var l = layers[i];
+          l.opacity = Math.min(Math.max(evaluate1(l.opacityAnim, t), 0), 1);
+        }
       }
     };
   }());
@@ -2434,6 +2514,7 @@
     }
     var shared = {};
     var mods = { WEMath: WEMath, WEColor: WEColor, WEVector: { Vec2: Vec2, Vec3: Vec3 } };
+    var tickDate = new Date(); // reused by tick (setTime)
 
     function compile(src, layer) {
       var body = String(src)
@@ -2521,17 +2602,19 @@
       count: running.length + objectScripts.length,
       tick: function (t, dt, w, h) {
         if (!running.length && !objectScripts.length) return;
-        var now = new Date();
+        var now = tickDate;
+        now.setTime(Date.now());
         engine.frametime = dt; engine.runtime = t;
         engine.timeOfDay = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
         engine.screenResolution = new Vec2(w, h); engine.canvasSize = new Vec2(w, h);
         var bands = (window.MuralAudio && window.MuralAudio.bands) || [];
-        audioBufs.forEach(function (b) {
+        for (var bi = 0; bi < audioBufs.length; bi++) {
+          var b = audioBufs[bi];
           for (var i = 0; i < b.resolution; i++) {
             var v = bands.length ? bands[Math.min(bands.length - 1, Math.floor(i * bands.length / b.resolution))] : 0;
             b.left[i] = b.right[i] = b.average[i] = v;
           }
-        });
+        }
         for (var oi = objectScripts.length - 1; oi >= 0; oi--) {
           var os = objectScripts[oi];
           try {
@@ -2948,6 +3031,8 @@
     if (ps) ps.render(sceneTex);
   }
 
+  var _uniformDate = new Date(); // reused by _applyShaderUniforms (setTime)
+
   // Set standard shader uniforms (time, res, audio, props) on a compiled shader info.
   function _applyShaderUniforms(info, layer, t, mat) {
     gl.useProgram(info.prog);
@@ -2971,7 +3056,8 @@
     // at alpha 0.25 drew at 0.06).
     if (info.uUserAlpha != null) gl.uniform1f(info.uUserAlpha, 1.0);
     if (info.uDaytime   != null) {
-      var _n2 = new Date();
+      var _n2 = _uniformDate;
+      _n2.setTime(Date.now());
       gl.uniform1f(info.uDaytime, (_n2.getHours()*3600+_n2.getMinutes()*60+_n2.getSeconds())/86400.0);
     }
     // Now-playing media uniforms (populated from window.MuralMedia).
@@ -3017,27 +3103,31 @@
   // compose layer's object size in screen pixels (WE sizes its buffer by the
   // screen-to-scene ratio, so a scene-sized one is screen-sized), found up the
   // chain's slot-0 inputs. Other chains keep the screen size their buffers have.
-  function _chainTexSize(id) {
+  // Both size lookups write [w, h] to `out`; callers pass a scratch array
+  // per use site, so a size held across another lookup is not overwritten.
+  function _setSize(out, w, h) { out[0] = w; out[1] = h; return out; }
+  function _chainTexSize(id, out) {
     for (var _d = 0; id && _d < 32; _d++) {
       var _l = _layerById[id];
       if (!_l) break;
-      if (_l.textureSize) return [_l.textureSize[0] * W / SCENE_SIZE[0], _l.textureSize[1] * H / SCENE_SIZE[1]];
+      if (_l.textureSize) return _setSize(out, _l.textureSize[0] * W / SCENE_SIZE[0], _l.textureSize[1] * H / SCENE_SIZE[1]);
       var _in = _l.inputs;
       id = _in && (_in[0] || _in["0"]);
     }
-    return [W, H];
+    return _setSize(out, W, H);
   }
 
-  function _layerNaturalSize(id) {
+  function _layerNaturalSize(id, out) {
     for (var _d = 0; id && _d < 32; _d++) {
       var _t = mediaTex[id];
-      if (_t && _t._w) return [_t._w, _t._h];
+      if (_t && _t._w) return _setSize(out, _t._w, _t._h);
       var _l = _layerById[id];
       var _in = _l && _l.inputs;
       id = _in && (_in[0] || _in["0"]);
     }
-    return [W, H];
+    return _setSize(out, W, H);
   }
+  var _sizeNamed = [0, 0], _sizeInput = [0, 0], _sizeNatural = [0, 0], _sizeChain = [0, 0], _sizePassInput = [0, 0];
 
   function _bindChannelInputs(info, layer, explicitInputs) {
     _bindDefaultChannels(info);
@@ -3051,7 +3141,7 @@
         if (_nft && info.uChannel[_ch2] != null) {
           gl.activeTexture(gl.TEXTURE2 + _ch2);
           gl.bindTexture(gl.TEXTURE_2D, _nft);
-          var _nfs = _chainTexSize(layer.id);
+          var _nfs = _chainTexSize(layer.id, _sizeNamed);
           if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], _nfs[0], _nfs[1]);
           gl.uniform1i(info.uChannel[_ch2], 2 + _ch2);
           continue;
@@ -3060,10 +3150,10 @@
           gl.activeTexture(gl.TEXTURE2 + _ch2);
           gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_sid].tex);
           _applyInputConfig(layer, String(_ch2));
-          var _lfs = _chainTexSize(_sid);
+          var _lfs = _chainTexSize(_sid, _sizeInput);
           if (info.uTexRes[_ch2] != null) gl.uniform2f(info.uTexRes[_ch2], _lfs[0], _lfs[1]);
           if (info.uLayerSize && info.uLayerSize[_ch2] != null) {
-            var _ns = _layerNaturalSize(_sid);
+            var _ns = _layerNaturalSize(_sid, _sizeNatural);
             gl.uniform2f(info.uLayerSize[_ch2], _ns[0], _ns[1]);
           }
           gl.uniform1i(info.uChannel[_ch2], 2 + _ch2);
@@ -3141,7 +3231,7 @@
       // Auto-wire previous pass output as iChannel0, unless the pass names
       // its slot 0 (an effect whose later pass re-reads the chain input).
       var _in0 = pass.inputs && (pass.inputs[0] || pass.inputs["0"]);
-      var _cts = _chainTexSize(layer.id);
+      var _cts = _chainTexSize(layer.id, _sizeChain);
       if (pinfo.uChannel[0] != null) {
         var _t0 = (_in0 && _in0 !== "__prev_pass" && perLayerFbos[_in0] && _layerRenderStateById[_in0] === 2)
           ? perLayerFbos[_in0].tex : (namedFboTex(layer.id, _in0) || srcFbo.tex);
@@ -3165,7 +3255,7 @@
           } else if (_psid && perLayerFbos[_psid] && _layerRenderStateById[_psid] === 2 && pinfo.uChannel[_pch] != null) {
             gl.activeTexture(gl.TEXTURE2 + _pch);
             gl.bindTexture(gl.TEXTURE_2D, perLayerFbos[_psid].tex);
-            var _pls = _chainTexSize(_psid);
+            var _pls = _chainTexSize(_psid, _sizePassInput);
             if (pinfo.uTexRes[_pch] != null) gl.uniform2f(pinfo.uTexRes[_pch], _pls[0], _pls[1]);
             gl.uniform1i(pinfo.uChannel[_pch], 2 + _pch);
           } else if (namedFboTex(layer.id, _psid) && pinfo.uChannel[_pch] != null) {
@@ -3290,6 +3380,14 @@
   // previous-frame feedback for cyclic image-composite references.
   var _layerRenderStateById = {};
 
+  function _renderInputsOffscreen(inputs, t, dt, sceneTex) {
+    if (!inputs) return;
+    for (var ch in inputs) {
+      var dep = _layerById[inputs[ch]];
+      if (dep) _renderLayerOffscreen(dep, t, dt, sceneTex);
+    }
+  }
+
   function _renderLayerOffscreen(layer, t, dt, sceneTex) {
     if (!layer || !perLayerFbos[layer.id]) return false;
     var state = _layerRenderStateById[layer.id] || 0;
@@ -3297,16 +3395,9 @@
     if (state === 1) return false;
     _layerRenderStateById[layer.id] = 1;
 
-    function renderInputs(inputs) {
-      if (!inputs) return;
-      for (var ch in inputs) {
-        var dep = _layerById[inputs[ch]];
-        if (dep) _renderLayerOffscreen(dep, t, dt, sceneTex);
-      }
-    }
-    renderInputs(layer.inputs);
+    _renderInputsOffscreen(layer.inputs, t, dt, sceneTex);
     if (layer.passes) {
-      for (var pi = 0; pi < layer.passes.length; pi++) renderInputs(layer.passes[pi].inputs);
+      for (var pi = 0; pi < layer.passes.length; pi++) _renderInputsOffscreen(layer.passes[pi].inputs, t, dt, sceneTex);
     }
     if (layer.maskId && _layerById[layer.maskId]) {
       _renderLayerOffscreen(_layerById[layer.maskId], t, dt, sceneTex);
@@ -3337,6 +3428,8 @@
   // ── Render loop ───────────────────────────────────────────────────────────────
 
   var t0 = null, prevTs = null, _frameCount = 0;
+  var _blitUvScale = [1, 1], _blitUvOffset = [0, 0];
+  function _env(cur, tgt, atk, rel) { return cur + (tgt > cur ? atk : rel) * (tgt - cur); }
   // Smoothed audio values — asymmetric envelope: fast attack, slow decay.
   var sBass = 0, sMid = 0, sHigh = 0, sAmp = 0;
 
@@ -3376,16 +3469,15 @@
     if (window.MuralAudio && window.MuralAudio.enabled) {
       var aAtk = 1.0 - Math.exp(-dt / 0.03);
       var aRel = 1.0 - Math.exp(-dt / 0.30);
-      function _env(cur, tgt) { return cur + (tgt > cur ? aAtk : aRel) * (tgt - cur); }
-      sBass = _env(sBass, window.MuralAudio.bass);
-      sMid  = _env(sMid,  window.MuralAudio.mid);
-      sHigh = _env(sHigh, window.MuralAudio.high);
-      sAmp  = _env(sAmp,  window.MuralAudio.amplitude);
+      sBass = _env(sBass, window.MuralAudio.bass, aAtk, aRel);
+      sMid  = _env(sMid,  window.MuralAudio.mid, aAtk, aRel);
+      sHigh = _env(sHigh, window.MuralAudio.high, aAtk, aRel);
+      sAmp  = _env(sAmp,  window.MuralAudio.amplitude, aAtk, aRel);
     }
 
     // Update all JS particle systems
-    for (var _psu in particleSystems) {
-      particleSystems[_psu].update(dt);
+    for (var _psu = 0; _psu < particleSystemList.length; _psu++) {
+      particleSystemList[_psu].update(dt);
     }
 
     // Ping-pong: start with readTex = pingTex (cleared to black)
@@ -3397,7 +3489,7 @@
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    _layerRenderStateById = {};
+    for (var i = 0; i < LAYERS.length; i++) _layerRenderStateById[LAYERS[i].id] = 0;
     for (var i = 0; i < LAYERS.length; i++) {
       var layer = LAYERS[i];
       var layFbo = perLayerFbos[layer.id];
@@ -3421,16 +3513,17 @@
 
     // Final post-process/blit. The ordinary path remains unchanged when bloom
     // metadata is absent, disabled at conversion, or authored for HDR.
-    var _uvs = sceneUvScale(W, H);
+    var _uvs = sceneUvScale(W, H, _blitUvScale);
     if (CAMERA_ZOOM) {
-      var _z = CAMERA_ZOOM.anim ? KeyframeTracks.evaluate(CAMERA_ZOOM.anim, t)[0] : CAMERA_ZOOM.value;
-      if (_z > 0) _uvs = [_uvs[0] / _z, _uvs[1] / _z];
+      var _z = CAMERA_ZOOM.anim ? KeyframeTracks.evaluate1(CAMERA_ZOOM.anim, t) : CAMERA_ZOOM.value;
+      if (_z > 0) { _uvs[0] /= _z; _uvs[1] /= _z; }
     }
-    var _uvo = [0, 0];
+    var _uvo = _blitUvOffset;
+    _uvo[0] = 0; _uvo[1] = 0;
     var _cam = cameraPathView(t);
     if (_cam && SCENE_SIZE && SCENE_SIZE[0] && SCENE_SIZE[1]) {
-      if (_cam.zoom > 0) _uvs = [_uvs[0] / _cam.zoom, _uvs[1] / _cam.zoom];
-      _uvo = [_cam.x / SCENE_SIZE[0], _cam.y / SCENE_SIZE[1]];
+      if (_cam.zoom > 0) { _uvs[0] /= _cam.zoom; _uvs[1] /= _cam.zoom; }
+      _uvo[0] = _cam.x / SCENE_SIZE[0]; _uvo[1] = _cam.y / SCENE_SIZE[1];
     }
     if (!renderLegacyBloom(readTex, _uvs, _uvo)) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

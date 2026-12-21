@@ -148,6 +148,7 @@
   var programs = [prog];
   for (var bi = 0; bi < BUFFERS.length; bi++) {
     BUFFERS[bi].prog = makeProgram(BUFFERS[bi].name, BUFFERS[bi].source);
+    BUFFERS[bi].sizeName = BUFFERS[bi].name + "Size";
     if (!BUFFERS[bi].prog) return;
     programs.push(BUFFERS[bi].prog);
   }
@@ -394,8 +395,14 @@
   // ── Render loop ───────────────────────────────────────────────────────────────
 
   var t0 = null, tPrev = null, frameNo = 0, dateNow = [0, 0, 0, 0];
+  // Reused every frame (setTime) so the render loop allocates no Date.
+  var frameDate = new Date();
   // Smoothed audio values — interpolated each frame to bridge the ~30 Hz IPC update rate.
   var sBass = 0, sMid = 0, sHigh = 0, sAmp = 0;
+
+  function envFollow(cur, tgt, atk, rel) {
+    return cur + (tgt > cur ? atk : rel) * (tgt - cur);
+  }
 
   function set1(p, name, v) { var l = loc(p, name); if (l != null) gl.uniform1f(l, v); }
   function set2(p, name, x, y) { var l = loc(p, name); if (l != null) gl.uniform2f(l, x, y); }
@@ -446,7 +453,7 @@
         gl.bindTexture(gl.TEXTURE_2D, b.targets[b.front].tex);
         gl.uniform1i(lb, BUFFER_UNIT + i);
       }
-      set2(p, b.name + "Size", b.w, b.h);
+      set2(p, b.sizeName, b.w, b.h);
     }
     gl.activeTexture(gl.TEXTURE0);
     if (vao) gl.bindVertexArray(vao);
@@ -495,21 +502,19 @@
       // Beats punch through immediately; lines drift back smoothly between hits.
       var aAtk = 1.0 - Math.exp(-dt / 0.03);  // 30ms attack
       var aRel = 1.0 - Math.exp(-dt / 0.30);  // 300ms release
-      function envFollow(cur, tgt) {
-        return cur + (tgt > cur ? aAtk : aRel) * (tgt - cur);
-      }
-      sBass = envFollow(sBass, window.MuralAudio.bass);
-      sMid  = envFollow(sMid,  window.MuralAudio.mid);
-      sHigh = envFollow(sHigh, window.MuralAudio.high);
-      sAmp  = envFollow(sAmp,  window.MuralAudio.amplitude);
+      sBass = envFollow(sBass, window.MuralAudio.bass, aAtk, aRel);
+      sMid  = envFollow(sMid,  window.MuralAudio.mid, aAtk, aRel);
+      sHigh = envFollow(sHigh, window.MuralAudio.high, aAtk, aRel);
+      sAmp  = envFollow(sAmp,  window.MuralAudio.amplitude, aAtk, aRel);
     }
     if (window.MuralMedia && window.MuralMedia.artUrl) loadAlbumArt(window.MuralMedia.artUrl);
     if (clickPending) { clickX = clickPending[0]; clickY = clickPending[1]; clickT = t; clickPending = null; }
     dragging = held && !!dragNow;
     if (dragging) { dragA = dragNow; dragB = dragPrev || dragNow; dragPrev = dragNow; }
-    var d = new Date();
-    dateNow = [d.getFullYear(), d.getMonth(), d.getDate(),
-               d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000];
+    var d = frameDate;
+    d.setTime(Date.now());
+    dateNow[0] = d.getFullYear(); dateNow[1] = d.getMonth(); dateNow[2] = d.getDate();
+    dateNow[3] = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000;
     var i;
     for (i = 0; i < BUFFERS.length; i++) sizeBuffer(BUFFERS[i]);
     for (i = 0; i < BUFFERS.length; i++) {
