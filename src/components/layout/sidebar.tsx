@@ -53,7 +53,7 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        "flex flex-col border-r border-border bg-surface transition-all duration-200",
+        "flex flex-col border-r border-border bg-surface",
         isCollapsed ? "w-14" : "w-40"
       )}
     >
