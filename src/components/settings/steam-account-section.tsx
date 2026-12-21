@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "./settings-section";
 import { cn, keepIfSame } from "@/lib/utils";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import {
   clearSteamApiKey,
   getSteamStatus,
@@ -52,12 +53,13 @@ function WallpaperEngineAssetsCard({ isActive, signedIn }: { isActive: boolean; 
     }
   }, []);
   const installing = assets?.progress != null;
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !pageVisible) return;
     refresh();
     const t = setInterval(refresh, installing ? 1000 : 10000);
     return () => clearInterval(t);
-  }, [isActive, installing, refresh]);
+  }, [isActive, pageVisible, installing, refresh]);
 
   const install = async () => {
     const t = setTimeout(refresh, 300);
@@ -298,12 +300,13 @@ export function SteamAccountSection({ isActive }: { isActive: boolean }) {
   const signIn = status?.sign_in ?? { state: "idle" as const };
   const busy = signIn.state !== "idle" && signIn.state !== "failed";
 
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !pageVisible) return;
     refresh();
     const t = setInterval(refresh, busy || !signedIn ? 1000 : 5000);
     return () => clearInterval(t);
-  }, [isActive, busy, signedIn, refresh]);
+  }, [isActive, pageVisible, busy, signedIn, refresh]);
 
   // Show a QR code while Settings is open and nobody is signed in; stop
   // waiting for a scan on leaving.

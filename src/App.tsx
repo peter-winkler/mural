@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { keepIfSame } from "@/lib/utils";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useGtkTheme } from "@/hooks/useGtkTheme";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import {
   isWallpaperRunning,
   getCurrentWallpaper,
@@ -50,6 +51,9 @@ function App() {
   // Load GTK theme colors
   useGtkTheme();
 
+  // Status polls pause while the window is hidden
+  const pageVisible = usePageVisible();
+
   // Wallpaper state
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentWallpaper, setCurrentWallpaper] = useState<WallpaperInfo | null>(null);
@@ -81,6 +85,7 @@ function App() {
 
   // Steam account for the header badge; Settings may sign in or out.
   useEffect(() => {
+    if (!pageVisible) return;
     const poll = async () => {
       try {
         setSteam(keepIfSame(await getSteamStatus()));
@@ -93,7 +98,7 @@ function App() {
     poll();
     const interval = setInterval(poll, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [pageVisible]);
 
   // Check library for favorite status
   const checkLibraryFavorite = useCallback(async (workshopId: string) => {
@@ -168,6 +173,7 @@ function App() {
 
   // Check wallpaper status periodically
   useEffect(() => {
+    if (!pageVisible) return;
     const checkWallpaperStatus = async () => {
       try {
         const [running, current] = await Promise.all([
@@ -206,7 +212,7 @@ function App() {
     // Poll every 2 seconds
     const interval = setInterval(checkWallpaperStatus, 2000);
     return () => clearInterval(interval);
-  }, [fetchWorkshopInfo]);
+  }, [fetchWorkshopInfo, pageVisible]);
 
   // Wallpaper control handlers
   const handlePlay = useCallback(async () => {

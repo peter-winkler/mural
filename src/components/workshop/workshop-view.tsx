@@ -39,6 +39,7 @@ import {
 } from "@/types/tauri";
 import { toast } from "sonner";
 import { useStableHandlers } from "@/hooks/useStableHandlers";
+import { isPageVisible } from "@/hooks/usePageVisible";
 
 export function workshopItemToWallpaperData(
   item: WorkshopItem,
@@ -310,6 +311,7 @@ export const WorkshopView = memo(function WorkshopView() {
       setDownloadProgress((prev) => new Map(prev).set(workshopId, { progress: -1, message: "Connecting to Steam..." }));
 
       const pollProgress = async () => {
+        if (!isPageVisible()) return;
         try {
           const progress = await getDownloadProgress(workshopId);
           if (progress) {

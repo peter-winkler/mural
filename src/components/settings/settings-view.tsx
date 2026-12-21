@@ -1,5 +1,6 @@
 import { memo, useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
@@ -108,8 +109,9 @@ export const SettingsView = memo(function SettingsView({ isActive, onOpenDevLogs
   const audioIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Poll audio levels while capturing
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!isActive || !audioCapturing) {
+    if (!isActive || !audioCapturing || !pageVisible) {
       setAudioLevels(Array(16).fill(0));
       return;
     }
@@ -122,7 +124,7 @@ export const SettingsView = memo(function SettingsView({ isActive, onOpenDevLogs
     return () => {
       if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
     };
-  }, [isActive, audioCapturing]);
+  }, [isActive, audioCapturing, pageVisible]);
 
   // Load all settings on mount
   useEffect(() => {

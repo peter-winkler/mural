@@ -7,6 +7,7 @@ import { forgetLivePreview } from "@/components/wallpaper/live-preview";
 import { toast } from "sonner";
 import { isTauriContext } from "@/utils/env";
 import { cn } from "@/lib/utils";
+import { usePageVisible } from "@/hooks/usePageVisible";
 
 // ── Aspect ratio presets ───────────────────────────────────────────────────
 
@@ -106,8 +107,9 @@ export function PreviewPanel({
 
   // Push audio state into the preview iframe via postMessage when the wallpaper
   // has audio reactivity enabled and audio capture is running.
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!isActive || !wallpaper.manifest.audio || !isTauriContext()) return;
+    if (!isActive || !pageVisible || !wallpaper.manifest.audio || !isTauriContext()) return;
     const interval = setInterval(async () => {
       const iframe = iframeRef.current;
       if (!iframe?.contentWindow) return;
@@ -136,7 +138,7 @@ export function PreviewPanel({
       }
     }, 33);
     return () => clearInterval(interval);
-  }, [isActive, wallpaper.manifest.audio, wallpaper.manifest.audio_gain, nonce]); // restart when iframe reloads (nonce)
+  }, [isActive, pageVisible, wallpaper.manifest.audio, wallpaper.manifest.audio_gain, nonce]); // restart when iframe reloads (nonce)
 
   // React's `muted` prop doesn't always set the DOM attribute (known React bug).
   // Force it via the ref so autoPlay works without a user gesture.

@@ -8,6 +8,7 @@ import {
   clearLogs,
   type LogEntry,
 } from "@/types/tauri";
+import { usePageVisible } from "@/hooks/usePageVisible";
 import {
   Trash2,
   Pause,
@@ -69,8 +70,9 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
   }, [isActive]);
 
   // Poll for new logs
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!isActive || isPaused) return;
+    if (!isActive || isPaused || !pageVisible) return;
 
     const pollLogs = async () => {
       try {
@@ -94,7 +96,7 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
 
     const interval = setInterval(pollLogs, 500);
     return () => clearInterval(interval);
-  }, [isActive, isPaused, lastTimestamp]);
+  }, [isActive, isPaused, pageVisible, lastTimestamp]);
 
   // Filter logs
   useEffect(() => {
