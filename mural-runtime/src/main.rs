@@ -35,6 +35,11 @@ fn main() -> Result<()> {
 
     env_logger::init();
 
+    // Read before GTK/WebKit start: the fps setting becomes WebKit's display
+    // refresh throttle, which must be in the environment while single-threaded.
+    let app_settings = settings::Settings::load();
+    set_webkit_refresh_throttle(app_settings.fps);
+
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|arg| arg == "--print-webext-dir") {
         println!("{}", runtime::resolve_webext_dir()?.display());
@@ -101,7 +106,41 @@ fn main() -> Result<()> {
         monitor_index,
         output,
         preview,
+        app_settings,
     )
+}
+
+const WEBKIT_REFRESH_THROTTLE_VAR: &str = "WEBKIT_DISPLAY_REFRESH_THROTTLE_FPS";
+
+/// Throttle WebKit's display link, and so the page's requestAnimationFrame
+/// rate, to `fps`. WebKit reads the variable in the UI process when it creates
+/// the display link (Source/WebKit/UIProcess/glib/DisplayLinkGLib.cpp,
+/// `DisplayLink::platformInitialize`) and accepts it only when it divides the
+/// display's whole-Hz refresh rate; any other value is logged and ignored, and
+/// the harness frame cap (`window.__muralFps`) still holds the rate. 0 means
+/// uncapped; a value the user already exported wins.
+fn set_webkit_refresh_throttle(fps: u32) {
+    let exported = std::env::var_os(WEBKIT_REFRESH_THROTTLE_VAR).is_some();
+    if let Some(value) = webkit_refresh_throttle(fps, exported) {
+        log::info!("[runtime] {WEBKIT_REFRESH_THROTTLE_VAR}={value}");
+        std::env::set_var(WEBKIT_REFRESH_THROTTLE_VAR, value);
+    }
+}
+
+fn webkit_refresh_throttle(fps: u32, already_set: bool) -> Option<String> {
+    (fps > 0 && !already_set).then(|| fps.to_string())
+}
+
+#[cfg(test)]
+mod refresh_throttle_tests {
+    use super::webkit_refresh_throttle;
+
+    #[test]
+    fn fps_setting_becomes_the_throttle_unless_uncapped_or_exported() {
+        assert_eq!(webkit_refresh_throttle(30, false).as_deref(), Some("30"));
+        assert_eq!(webkit_refresh_throttle(0, false), None);
+        assert_eq!(webkit_refresh_throttle(30, true), None);
+    }
 }
 
 fn parse_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

@@ -454,7 +454,30 @@
     if (vao) gl.bindVertexArray(null);
   }
 
-  function frame() {
+  // Frame cap: mural-runtime sets window.__muralFps from the fps setting
+  // (absent or 0 = uncapped). rAF keeps firing at the display rate; a frame
+  // is drawn on the rAF tick nearest its due time and the rest are skipped.
+  // Each due time is one 1000/fps interval after the last drawn frame, less
+  // that frame's lateness (bounded to a quarter rAF period so a display rate
+  // just under a multiple of the target cannot drift into an uneven cadence).
+  // Animation time stays wall-clock, so only the frame count changes.
+  var capDue = 0, capPrevTs = 0, capPeriod = 0;
+  function frameDue(ts) {
+    var fps = +window.__muralFps;
+    if (!(fps > 0)) return true;
+    var interval = 1000 / fps;
+    var d = ts - capPrevTs;
+    capPrevTs = ts;
+    if (d > 0 && d < 250) capPeriod = capPeriod ? capPeriod + (d - capPeriod) * 0.1 : d;
+    var slack = Math.min(capPeriod, interval) / 2;
+    var late = ts - capDue;
+    if (late < -slack) return false;
+    capDue = ts + interval - Math.max(-slack / 2, Math.min(late, slack / 2));
+    return true;
+  }
+
+  function frame(ts) {
+    if (!frameDue(ts)) { requestAnimationFrame(frame); return; }
     var now = performance.now();
     if (t0 === null) { t0 = now; smx = mx; smy = my; }
     var t  = (now - t0) / 1000.0;

@@ -312,8 +312,9 @@ impl PauseController {
         log::info!("[pause] render {}", if want { "paused" } else { "resumed" });
     }
 
-    /// Called when a page finishes loading: (re)install the shim, apply fps, and
-    /// reconcile the pause state onto the fresh page.
+    /// Called when a page finishes loading: (re)install the shim and reconcile
+    /// the pause state onto the fresh page. (The fps cap reaches the page as a
+    /// document-start user script, see `install_frame_cap`.)
     fn on_loaded(&self) {
         run_js(&self.webview, PAUSE_SHIM_JS);
         let paused = {
@@ -520,10 +521,10 @@ pub fn run(
     monitor_index: u32,
     output: Option<crate::outputs::OutputInfo>,
     preview: bool,
+    app_settings: Settings,
 ) -> Result<()> {
     let audio_enabled = read_manifest_audio_flag(&wallpaper_dir);
     let media_enabled = read_manifest_bool_flag(&wallpaper_dir, "media");
-    let app_settings = Settings::load();
     let entry_url = resolve_entry_url(&wallpaper_dir)?;
 
     // Write PID file so the Tauri app can find us for SIGSTOP/SIGCONT.
@@ -608,6 +609,7 @@ pub fn run(
     let webview = WebView::new();
     setup_webview(&webview, monitor_index, &entry_url);
     install_web_bootstrap(&webview, &wallpaper_dir);
+    install_frame_cap(&webview, app_settings.fps);
     webview.load_uri(&entry_url);
     window.add(&webview);
 
@@ -1004,6 +1006,29 @@ fn install_web_bootstrap(webview: &WebView, wallpaper_dir: &Path) {
     );
     ucm.add_script(&script);
     log::info!("[runtime] installed web bootstrap (MuralConfig/MuralAudio)");
+}
+
+/// Hand the fps setting to the page before any of its scripts run: the shader
+/// and scene harnesses skip requestAnimationFrame callbacks that come sooner
+/// than `1000 / window.__muralFps` ms. 0 (uncapped) installs nothing.
+fn install_frame_cap(webview: &WebView, fps: u32) {
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+    };
+    if fps == 0 {
+        return;
+    }
+    let Some(ucm) = webview.user_content_manager() else {
+        return;
+    };
+    let script = UserScript::new(
+        &format!("window.__muralFps = {fps};"),
+        UserContentInjectedFrames::TopFrame,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
 }
 
 fn setup_webview(webview: &WebView, _monitor_index: u32, entry_url: &str) {
