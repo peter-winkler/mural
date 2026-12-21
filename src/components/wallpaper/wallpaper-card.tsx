@@ -331,10 +331,10 @@ export const WallpaperCard = memo(function WallpaperCard({
   );
 }, sameCardProps);
 
-// Skeleton variant for loading states
+// Skeleton variant for loading states; pulses, since it shows only while the grid loads
 export function WallpaperCardSkeleton() {
   return (
-    <div className="flex flex-col overflow-hidden rounded-lg border border-border bg-surface">
+    <div className="flex animate-pulse flex-col overflow-hidden rounded-lg border border-border bg-surface">
       <Skeleton className="aspect-video" />
       <div className="flex flex-col gap-2 p-3">
         <Skeleton className="h-4 w-3/4" />

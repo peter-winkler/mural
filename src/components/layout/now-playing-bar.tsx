@@ -92,7 +92,7 @@ export function NowPlayingBar({
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                isPlaying ? "bg-success animate-pulse" : "bg-foreground-muted"
+                isPlaying ? "bg-success" : "bg-foreground-muted"
               )}
             />
             {isPlaying ? "Playing" : "Paused"}
