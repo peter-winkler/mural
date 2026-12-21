@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
 /// Instantaneous audio analysis state.
-/// Updated at up to ~375 Hz using 1024-sample FFT windows with 128-sample hops.
+/// Analysed every 128-sample hop (~375 Hz) over 1024-sample FFT windows; for
+/// system audio (parec) the latest analysis is published once per ~21 ms read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioState {
     /// True while the capture thread is running.
@@ -46,15 +47,15 @@ impl Default for AudioLevels {
     }
 }
 
-impl From<&mural_audio::Levels> for AudioLevels {
-    fn from(l: &mural_audio::Levels) -> Self {
-        Self {
-            bass: l.bass,
-            mid: l.mid,
-            high: l.high,
-            amplitude: l.amplitude,
-            bands: l.bands.to_vec(),
-        }
+impl AudioLevels {
+    /// Overwrite with `l`, reusing the bands allocation.
+    fn set(&mut self, l: &mural_audio::Levels) {
+        self.bass = l.bass;
+        self.mid = l.mid;
+        self.high = l.high;
+        self.amplitude = l.amplitude;
+        self.bands.clear();
+        self.bands.extend_from_slice(&l.bands);
     }
 }
 
@@ -68,7 +69,7 @@ impl AudioState {
         self.amplitude = n.amplitude;
         self.bands.clear();
         self.bands.extend_from_slice(&n.bands);
-        self.raw = AudioLevels::from(&a.raw);
+        self.raw.set(&a.raw);
     }
 }
 

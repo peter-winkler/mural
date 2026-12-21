@@ -212,73 +212,85 @@ fn run_parec_capture(
         }
     };
 
-    let sample_buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(FFT_SIZE * 4)));
-    let buf_write = Arc::clone(&sample_buf);
+    // The reader thread analyses as it reads; this thread only waits for the
+    // stop request (or for the sender to be dropped), then ends parec, which
+    // ends the reader's blocking read.
+    let reader = {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || analyse_parec_output(&mut stdout, &state))
+    };
 
-    // Dedicated reader thread — reads raw F32LE PCM.
-    // 512-byte chunks = 128 f32 samples = 2.7 ms @ 48 kHz.
-    let reader_handle = std::thread::spawn(move || {
-        const CHUNK: usize = 512; // bytes = 128 f32 samples
-        let mut raw = [0u8; CHUNK];
-        loop {
-            match stdout.read(&mut raw) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let samples: Vec<f32> = raw[..n]
-                        .chunks_exact(4)
-                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                        .collect();
-                    let mut buf = buf_write.lock().unwrap();
-                    buf.extend_from_slice(&samples);
-                    const MAX: usize = FFT_SIZE * 16;
-                    if buf.len() > MAX {
-                        let excess = buf.len() - MAX;
-                        buf.drain(..excess);
-                    }
-                }
-            }
-        }
-    });
-
-    let mut analyzer = mural_audio::Analyzer::new(48000.0);
-
-    loop {
-        if stop_rx.try_recv().is_ok() {
-            break;
-        }
-
-        // Process all available overlapping windows before sleeping.
-        // Drain only HOP_SIZE per iteration so the tail overlaps the next window.
-        loop {
-            let frame: Vec<f32> = {
-                let mut buf = sample_buf.lock().unwrap();
-                if buf.len() >= FFT_SIZE {
-                    let frame = buf[..FFT_SIZE].to_vec();
-                    buf.drain(..HOP_SIZE);
-                    frame
-                } else {
-                    vec![]
-                }
-            };
-
-            if frame.is_empty() {
-                break;
-            }
-
-            let analysis = analyzer.process(&frame);
-            state.lock().unwrap().set_analysis(&analysis);
-        }
-
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    let _ = stop_rx.recv();
 
     let _ = child.kill();
     let _ = child.wait();
-    drop(reader_handle);
+    let _ = reader.join();
 
     let mut s = state.lock().unwrap();
     *s = AudioState::default();
     log::info!("[audio] pw-cat/parec capture stopped");
+}
+
+/// Bytes per read from parec: 1024 F32LE samples, about 21 ms at 48 kHz, so one
+/// read takes one parec period (`--latency-msec=20`) instead of a few hundred
+/// bytes at a time.
+const PAREC_READ_BYTES: usize = FFT_SIZE * 4;
+
+/// Read parec's F32LE mono stream until it ends, analysing every hop and
+/// publishing the latest analysis once per read. Buffers are reused, so the
+/// loop does not allocate.
+fn analyse_parec_output(stdout: &mut impl Read, state: &Mutex<AudioState>) {
+    let mut analyzer = mural_audio::Analyzer::new(48000.0);
+    let mut windows = HopWindows::default();
+    let mut raw = [0u8; PAREC_READ_BYTES];
+    // Bytes of a sample split across two reads.
+    let mut carry = 0;
+    loop {
+        let n = match stdout.read(&mut raw[carry..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let filled = carry + n;
+        let whole = filled - filled % 4;
+        windows.extend_f32le(&raw[..whole]);
+        raw.copy_within(whole..filled, 0);
+        carry = filled - whole;
+
+        let mut latest = None;
+        windows.for_each_window(|frame| latest = Some(analyzer.process(frame)));
+        if let Some(analysis) = latest {
+            state.lock().unwrap().set_analysis(&analysis);
+        }
+    }
+}
+
+/// Overlapping analysis windows over a mono sample stream: each window is
+/// [`FFT_SIZE`] samples and starts [`HOP_SIZE`] samples after the previous one.
+#[derive(Default)]
+struct HopWindows {
+    /// Samples not yet passed by a hop; the next window starts at index 0.
+    pending: Vec<f32>,
+}
+
+impl HopWindows {
+    fn extend_f32le(&mut self, bytes: &[u8]) {
+        self.pending.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
+    }
+
+    /// Call `analyse` on every complete window, oldest first, then drop the
+    /// samples all of them have hopped past.
+    fn for_each_window(&mut self, mut analyse: impl FnMut(&[f32])) {
+        let mut start = 0;
+        while self.pending.len() - start >= FFT_SIZE {
+            analyse(&self.pending[start..start + FFT_SIZE]);
+            start += HOP_SIZE;
+        }
+        self.pending.drain(..start);
+    }
 }
 
 // ── cpal capture (microphone / line-in) ───────────────────────────────────────
@@ -476,6 +488,45 @@ mod tests {
             Some("gaming_media.monitor")
         );
         assert_eq!(pick_monitor(&[], None), None);
+    }
+
+    #[test]
+    fn hop_windows_match_the_fixed_hop_sequence_for_any_read_sizes() {
+        let total = FFT_SIZE * 3 + 77;
+        let bytes: Vec<u8> = (0..total).flat_map(|i| (i as f32).to_le_bytes()).collect();
+
+        let mut windows = HopWindows::default();
+        let mut starts = Vec::new();
+        let mut carry: Vec<u8> = Vec::new();
+        // Uneven reads, splitting samples across reads like a pipe can.
+        for chunk in bytes.chunks(1001) {
+            carry.extend_from_slice(chunk);
+            let whole = carry.len() - carry.len() % 4;
+            windows.extend_f32le(&carry[..whole]);
+            carry.drain(..whole);
+            windows.for_each_window(|frame| {
+                assert_eq!(frame.len(), FFT_SIZE);
+                assert_eq!(frame[FFT_SIZE - 1], frame[0] + (FFT_SIZE - 1) as f32);
+                starts.push(frame[0] as usize);
+            });
+        }
+        let expected: Vec<usize> = (0..)
+            .map(|k| k * HOP_SIZE)
+            .take_while(|s| s + FFT_SIZE <= total)
+            .collect();
+        assert_eq!(starts, expected);
+        assert!(windows.pending.len() < FFT_SIZE);
+    }
+
+    #[test]
+    fn parec_output_is_analysed_until_it_ends() {
+        let samples: Vec<u8> = (0..FFT_SIZE * 2)
+            .flat_map(|i| ((i as f32 * 0.05).sin() * 0.5).to_le_bytes())
+            .collect();
+        let state = Mutex::new(AudioState::default());
+        analyse_parec_output(&mut std::io::Cursor::new(samples), &state);
+        let state = state.lock().unwrap();
+        assert!(state.raw.amplitude > 0.0, "an analysis was published");
     }
 
     #[test]
