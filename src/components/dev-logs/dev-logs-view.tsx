@@ -1,4 +1,4 @@
-import { memo, useState, useEffect, useRef, useCallback } from "react";
+import { memo, useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -41,7 +41,6 @@ interface DevLogsViewProps {
 
 export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [filteredLogs, setFilteredLogs] = useState<LogEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [isAutoScroll, setIsAutoScroll] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
@@ -98,24 +97,14 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
     return () => clearInterval(interval);
   }, [isActive, isPaused, pageVisible, lastTimestamp]);
 
-  // Filter logs
-  useEffect(() => {
-    let result = logs;
-
-    // Filter by level
-    result = result.filter((log) => levelFilter.includes(log.level));
-
-    // Filter by search query
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
-      result = result.filter(
-        (log) =>
-          log.message.toLowerCase().includes(query) ||
-          log.target.toLowerCase().includes(query)
-      );
-    }
-
-    setFilteredLogs(result);
+  // Filter logs by level and search query
+  const filteredLogs = useMemo(() => {
+    const query = searchQuery.toLowerCase();
+    return logs.filter(
+      (log) =>
+        levelFilter.includes(log.level) &&
+        (!query || log.message.toLowerCase().includes(query) || log.target.toLowerCase().includes(query)),
+    );
   }, [logs, searchQuery, levelFilter]);
 
   // Auto-scroll to bottom
@@ -170,23 +159,6 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
     if (logContainerRef.current) {
       logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
       setIsAutoScroll(true);
-    }
-  };
-
-  // Format timestamp for display
-  const formatTimestamp = (timestamp: string) => {
-    try {
-      const date = new Date(timestamp);
-      const timeStr = date.toLocaleTimeString("en-US", {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      const ms = String(date.getMilliseconds()).padStart(3, "0");
-      return `${timeStr}.${ms}`;
-    } catch {
-      return timestamp;
     }
   };
 
@@ -286,8 +258,8 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
           </div>
         ) : (
           <div className="space-y-0.5">
-            {filteredLogs.map((log, index) => (
-              <LogLine key={`${log.timestamp}-${index}`} log={log} formatTimestamp={formatTimestamp} />
+            {filteredLogs.map((log) => (
+              <LogLine key={log.seq} log={log} />
             ))}
           </div>
         )}
@@ -296,12 +268,29 @@ export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewPr
   );
 });
 
-interface LogLineProps {
-  log: LogEntry;
-  formatTimestamp: (ts: string) => string;
+// Format timestamp for display
+function formatTimestamp(timestamp: string) {
+  try {
+    const date = new Date(timestamp);
+    const timeStr = date.toLocaleTimeString("en-US", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const ms = String(date.getMilliseconds()).padStart(3, "0");
+    return `${timeStr}.${ms}`;
+  } catch {
+    return timestamp;
+  }
 }
 
-function LogLine({ log, formatTimestamp }: LogLineProps) {
+interface LogLineProps {
+  log: LogEntry;
+}
+
+/** Memoised: a poll that appends entries renders only the new lines. */
+const LogLine = memo(function LogLine({ log }: LogLineProps) {
   const [expanded, setExpanded] = useState(false);
   const isLongMessage = log.message.length > 200;
 
@@ -341,4 +330,4 @@ function LogLine({ log, formatTimestamp }: LogLineProps) {
       </span>
     </div>
   );
-}
+});

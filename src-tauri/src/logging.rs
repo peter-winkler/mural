@@ -2,6 +2,7 @@ use chrono::Utc;
 use log::{Log, Metadata, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Maximum number of log entries to keep in memory
@@ -10,6 +11,8 @@ const MAX_LOG_ENTRIES: usize = 1000;
 /// A single log entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogEntry {
+    /// Increases by one per entry logged this session; a stable key for the UI.
+    pub seq: u64,
     pub timestamp: String,
     pub level: String,
     pub target: String,
@@ -87,6 +90,9 @@ impl Default for LogBuffer {
     }
 }
 
+/// The next [`LogEntry::seq`].
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Global log buffer instance
 static LOG_BUFFER: once_cell::sync::Lazy<LogBuffer> = once_cell::sync::Lazy::new(LogBuffer::new);
 
@@ -130,6 +136,7 @@ impl Log for BufferedLogger {
 
             // Also store in our buffer
             let entry = LogEntry {
+                seq: NEXT_SEQ.fetch_add(1, Ordering::Relaxed),
                 timestamp: Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
                 level: record.level().to_string(),
                 target: record.target().to_string(),

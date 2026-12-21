@@ -568,6 +568,8 @@ export async function removeWallpaperEngineAssets(): Promise<void> {
 export type LogLevel = 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
 export interface LogEntry {
+  /** Increases by one per entry logged this session; a stable React key. */
+  seq: number;
   timestamp: string;
   level: string;
   target: string;
