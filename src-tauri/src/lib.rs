@@ -161,18 +161,24 @@ pub fn run() {
                 }
             }
 
-            // Spawn background task: keep the detected mural-runtime socket up to date
-            // for property updates and reload commands. Runs at 2-second intervals.
+            // Background task: detect a running wallpaper at startup (and after
+            // start/stop commands, which wake it), then only re-check that it is
+            // alive; with nothing running, detection backs off. See
+            // WallpaperManager::refresh_wallpaper_state.
             {
                 let wm = Arc::clone(&state.wallpaper_manager);
+                let wake = wm.detection_wake();
                 tauri::async_runtime::spawn(async move {
-                    let interval = tokio::time::Duration::from_secs(2);
                     loop {
-                        tokio::time::sleep(interval).await;
-                        // Only re-detect when we don't already own a runtime.
-                        if !wm.is_using_native_runtime() {
-                            let manager = Arc::clone(&wm);
-                            let _ = tauri::async_runtime::spawn_blocking(move || manager.detect_running_wallpaper()).await;
+                        let manager = Arc::clone(&wm);
+                        let delay = tauri::async_runtime::spawn_blocking(move || {
+                            manager.refresh_wallpaper_state()
+                        })
+                        .await
+                        .unwrap_or(tokio::time::Duration::from_secs(30));
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = wake.notified() => {}
                         }
                     }
                 });

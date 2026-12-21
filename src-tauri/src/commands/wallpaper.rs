@@ -31,9 +31,11 @@ pub async fn start_wallpaper(
         // Save the wallpaper path so the service can use it on restart.
         SystemService::save_current_wallpaper(&wallpaper_path)
             .map_cmd_err("Failed to save wallpaper config")?;
-        manager
+        let result = manager
             .start_wallpaper(&wallpaper_path)
-            .map_cmd_err("Failed to start wallpaper")
+            .map_cmd_err("Failed to start wallpaper");
+        manager.request_detection();
+        result
     })
     .await
     .map_err(|e| format!("Wallpaper start task failed: {e}"))?
@@ -44,9 +46,11 @@ pub async fn stop_wallpaper(state: State<'_, AppState>) -> Result<(), String> {
     log::info!("stop_wallpaper called");
     let manager = state.wallpaper_manager.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        manager
+        let result = manager
             .stop_wallpaper()
-            .map_cmd_err("Failed to stop wallpaper")
+            .map_cmd_err("Failed to stop wallpaper");
+        manager.request_detection();
+        result
     })
     .await
     .map_err(|e| format!("Wallpaper stop task failed: {e}"))?
@@ -112,18 +116,14 @@ pub async fn describe_wallpaper(path: String) -> Result<WallpaperDescription, St
     Ok(describe_dir(Path::new(&path)))
 }
 
+/// The wallpaper the backend last found running. Detection itself spawns
+/// pgrep (in the sandbox and on the host), so it runs on the backend's own
+/// schedule (WallpaperManager::refresh_wallpaper_state), not per call.
 #[tauri::command]
 pub async fn detect_running_wallpaper(
     state: State<'_, AppState>,
 ) -> Result<Option<String>, String> {
-    let manager = state.wallpaper_manager.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        manager
-            .detect_running_wallpaper()
-            .map_cmd_err("Failed to detect running wallpaper")
-    })
-    .await
-    .map_err(|e| format!("Wallpaper detection task failed: {e}"))?
+    Ok(state.wallpaper_manager.get_current_wallpaper())
 }
 
 #[tauri::command]

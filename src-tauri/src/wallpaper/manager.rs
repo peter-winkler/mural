@@ -85,6 +85,63 @@ fn send_signal(pid: i32, signal: Signal) -> Result<()> {
     kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
 }
 
+/// How often a tracked wallpaper is re-checked when that costs no process
+/// spawn (a socket connect, a `/proc` read or `try_wait`).
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(10);
+/// How often a host PID is re-checked under Flatpak: each check spawns
+/// `flatpak-spawn --host grep`.
+const HOST_LIVENESS_INTERVAL: Duration = Duration::from_secs(30);
+/// Detection retries right after a start/stop command, while a renderer the
+/// service starts comes up.
+const SETTLE_INTERVAL: Duration = Duration::from_secs(2);
+const SETTLE_CHECKS: u32 = 5;
+/// Detection interval when nothing is found: 30 s, 60 s, then 120 s.
+const IDLE_DETECTION_INTERVAL: Duration = Duration::from_secs(30);
+const IDLE_DETECTION_MAX_DOUBLINGS: u32 = 2;
+
+/// When the background loop next looks for a running wallpaper. Full
+/// detection spawns pgrep in the sandbox and on the host, so it runs at
+/// startup, after start/stop commands, and with backoff while nothing runs.
+#[derive(Debug, Default)]
+struct DetectionSchedule {
+    settle_checks: u32,
+    misses: u32,
+}
+
+impl DetectionSchedule {
+    /// A start/stop command: retry detection quickly a few times.
+    fn on_request(&mut self) {
+        self.settle_checks = SETTLE_CHECKS;
+        self.misses = 0;
+    }
+
+    fn on_found(&mut self) {
+        self.settle_checks = 0;
+        self.misses = 0;
+    }
+
+    /// Nothing found: the delay before the next detection.
+    fn on_miss(&mut self) -> Duration {
+        if self.settle_checks > 0 {
+            self.settle_checks -= 1;
+            return SETTLE_INTERVAL;
+        }
+        let doublings = self.misses.min(IDLE_DETECTION_MAX_DOUBLINGS);
+        self.misses += 1;
+        IDLE_DETECTION_INTERVAL * 2u32.pow(doublings)
+    }
+}
+
+/// Record `detected` as the latest detection result; true when it changed
+/// (only then is it worth a log line).
+fn detection_changed(last: &mut Option<String>, detected: Option<&str>) -> bool {
+    if last.as_deref() == detected {
+        return false;
+    }
+    *last = detected.map(str::to_string);
+    true
+}
+
 /// Represents a compatibility warning from linux-wallpaperengine
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct WallpaperWarning {
@@ -118,6 +175,12 @@ pub struct WallpaperManager {
     preview_pid: Arc<Mutex<Option<u32>>>,
     /// Whether the wallpaper is currently paused (SIGSTOP'd).
     paused: Arc<AtomicBool>,
+    /// Background detection schedule (see `refresh_wallpaper_state`).
+    detection: Mutex<DetectionSchedule>,
+    /// Wakes the background detection loop early (see `request_detection`).
+    detection_wake: Arc<tokio::sync::Notify>,
+    /// The wallpaper the last detection found, so detections are logged only on change.
+    last_detected: Mutex<Option<String>>,
 }
 
 impl WallpaperManager {
@@ -147,6 +210,9 @@ impl WallpaperManager {
             detected_socket: Arc::new(Mutex::new(None)),
             preview_pid: Arc::new(Mutex::new(None)),
             paused: Arc::new(AtomicBool::new(false)),
+            detection: Mutex::new(DetectionSchedule::default()),
+            detection_wake: Arc::new(tokio::sync::Notify::new()),
+            last_detected: Mutex::new(None),
         })
     }
 
@@ -811,6 +877,67 @@ impl WallpaperManager {
         }
     }
 
+    /// One pass of the background wallpaper check, returning the delay until
+    /// the next. A tracked wallpaper is only checked for liveness (no spawn,
+    /// except one host `grep` for a Flatpak host PID); full detection runs only
+    /// when nothing is tracked, on the schedule of [`DetectionSchedule`].
+    pub fn refresh_wallpaper_state(&self) -> Duration {
+        let host_pid = (*self.renderer_pid.lock().unwrap()).filter(|p| p.on_host);
+        if self.is_running() {
+            match host_pid {
+                None => return self.detection_found(),
+                Some(pid) if pid.matches("linux-wallpaperengine") => return self.detection_found(),
+                Some(pid) => {
+                    log::warn!("Wallpaper process (host PID {}) has exited", pid.pid);
+                    self.clear_wallpaper_state();
+                }
+            }
+        }
+
+        match self.detect_running_wallpaper() {
+            Ok(Some(_)) => self.detection_found(),
+            Ok(None) => self.detection.lock().unwrap().on_miss(),
+            Err(e) => {
+                log::warn!("Wallpaper detection failed: {e}");
+                self.detection.lock().unwrap().on_miss()
+            }
+        }
+    }
+
+    /// Something is tracked: reset the schedule and pick the liveness interval.
+    fn detection_found(&self) -> Duration {
+        self.detection.lock().unwrap().on_found();
+        let on_host = (*self.renderer_pid.lock().unwrap()).is_some_and(|p| p.on_host);
+        if on_host {
+            HOST_LIVENESS_INTERVAL
+        } else {
+            LIVENESS_INTERVAL
+        }
+    }
+
+    /// Run detection soon and retry it briefly (after a start or stop command).
+    pub fn request_detection(&self) {
+        self.detection.lock().unwrap().on_request();
+        self.detection_wake.notify_one();
+    }
+
+    /// Notified by [`Self::request_detection`]; the background loop waits on it.
+    pub fn detection_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.detection_wake)
+    }
+
+    fn record_detection(&self, path: &str, how: String) {
+        if detection_changed(&mut self.last_detected.lock().unwrap(), Some(path)) {
+            log::info!("Detected running wallpaper ({how}): {path}");
+        }
+    }
+
+    fn record_no_detection(&self) {
+        if detection_changed(&mut self.last_detected.lock().unwrap(), None) {
+            log::info!("No running wallpaper detected");
+        }
+    }
+
     /// Detect if linux-wallpaperengine is already running and get the wallpaper info
     pub fn detect_running_wallpaper(&self) -> Result<Option<String>> {
         // A runtime answering on the shared socket: under Flatpak it lives in
@@ -818,7 +945,10 @@ impl WallpaperManager {
         // last saved for the service.
         if let Some(client) = NativeRuntimeClient::connect().filter(|c| c.is_alive()) {
             if let Some(path) = SystemService::get_saved_wallpaper().ok().flatten() {
-                log::info!("[detect] mural-runtime answering at {}: {}", client.socket_path().display(), path);
+                self.record_detection(
+                    &path,
+                    format!("mural-runtime at {}", client.socket_path().display()),
+                );
                 *self.detected_socket.lock().unwrap() = Some(client.socket_path().to_path_buf());
                 *self.native_runtime.lock().unwrap() = Some(client);
                 *self.current_wallpaper.lock().unwrap() = Some(path.clone());
@@ -832,11 +962,7 @@ impl WallpaperManager {
         if let Some(proc) = MpvProcess::find_running() {
             if let Some(dir) = proc.wallpaper_dir() {
                 let path = dir.to_string_lossy().into_owned();
-                log::info!(
-                    "[detect] mpv answering at {}: {}",
-                    proc.socket_path().display(),
-                    path
-                );
+                self.record_detection(&path, format!("mpv at {}", proc.socket_path().display()));
                 *self.mpv_process.lock().unwrap() = Some(proc);
                 *self.current_wallpaper.lock().unwrap() = Some(path.clone());
                 *self.using_service.lock().unwrap() = false;
@@ -851,7 +977,8 @@ impl WallpaperManager {
         if let Ok(out) = mr_output {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                for line in stdout.lines() {
+                // A `--preview` window is not the desktop wallpaper.
+                for line in stdout.lines().filter(|l| !l.contains("--preview")) {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     // parts: [pid, /path/to/mural-runtime, wallpaper_dir, ...]
                     if parts.len() >= 3 {
@@ -859,10 +986,9 @@ impl WallpaperManager {
                         if !wallpaper_dir.starts_with('-') && PathBuf::from(wallpaper_dir).exists()
                         {
                             if let Ok(pid) = parts[0].parse::<i32>() {
-                                log::info!(
-                                    "[detect] mural-runtime PID {} running wallpaper: {}",
-                                    pid,
-                                    wallpaper_dir
+                                self.record_detection(
+                                    wallpaper_dir,
+                                    format!("mural-runtime PID {pid}"),
                                 );
                                 *self.renderer_pid.lock().unwrap() = Some(RendererPid::local(pid));
                                 *self.current_wallpaper.lock().unwrap() =
@@ -874,7 +1000,7 @@ impl WallpaperManager {
                                     .unwrap_or_else(|_| "/run/user/1000".to_string());
                                 let sock = PathBuf::from(xdg).join(format!("mural-{}.sock", pid));
                                 if sock.exists() {
-                                    log::info!("[detect] found socket: {}", sock.display());
+                                    log::debug!("[detect] found socket: {}", sock.display());
                                     *self.detected_socket.lock().unwrap() = Some(sock);
                                 } else {
                                     *self.detected_socket.lock().unwrap() = None;
@@ -898,6 +1024,7 @@ impl WallpaperManager {
         if !output.status.success() {
             // No process found, clear detected PID
             *self.renderer_pid.lock().unwrap() = None;
+            self.record_no_detection();
             return Ok(None);
         }
 
@@ -943,11 +1070,7 @@ impl WallpaperManager {
                                 }
                                 // If previous was --bg or -b, this IS the wallpaper path - use it!
                                 if *prev == "--bg" || *prev == "-b" {
-                                    log::info!(
-                                        "Detected running wallpaper with PID {} from --bg arg: {}",
-                                        pid,
-                                        arg
-                                    );
+                                    self.record_detection(arg, format!("lwe PID {pid}, --bg"));
                                     *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                     *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                     return Ok(Some(arg.to_string()));
@@ -957,11 +1080,7 @@ impl WallpaperManager {
                             // Check if it's a workshop path (contains workshop/content)
                             if arg.contains("workshop/content") || arg.contains("workshop\\content")
                             {
-                                log::info!(
-                                    "Detected running wallpaper with PID {} at path: {}",
-                                    pid,
-                                    arg
-                                );
+                                self.record_detection(arg, format!("lwe PID {pid}"));
                                 *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
@@ -969,11 +1088,7 @@ impl WallpaperManager {
 
                             // Check if it's a numeric workshop ID
                             if arg.parse::<u64>().is_ok() && arg.len() >= 6 {
-                                log::info!(
-                                    "Detected running wallpaper with PID {} and workshop ID: {}",
-                                    pid,
-                                    arg
-                                );
+                                self.record_detection(arg, format!("lwe PID {pid}"));
                                 *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
@@ -981,11 +1096,7 @@ impl WallpaperManager {
 
                             // Check if it's an existing path
                             if PathBuf::from(arg).exists() {
-                                log::info!(
-                                    "Detected running wallpaper with PID {} at path: {}",
-                                    pid,
-                                    arg
-                                );
+                                self.record_detection(arg, format!("lwe PID {pid}"));
                                 *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
@@ -998,6 +1109,7 @@ impl WallpaperManager {
 
         // No valid wallpaper found, clear detected PID
         *self.renderer_pid.lock().unwrap() = None;
+        self.record_no_detection();
         Ok(None)
     }
 
@@ -1361,6 +1473,37 @@ mod tests {
         std::fs::remove_file(&pj).unwrap();
         assert!(!is_workshop_web_project(&dir));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detection_backs_off_when_nothing_runs() {
+        let mut schedule = DetectionSchedule::default();
+        let secs = |d: Duration| d.as_secs();
+        assert_eq!(secs(schedule.on_miss()), 30);
+        assert_eq!(secs(schedule.on_miss()), 60);
+        assert_eq!(secs(schedule.on_miss()), 120);
+        assert_eq!(secs(schedule.on_miss()), 120);
+
+        // A start/stop command: quick retries, then the backoff from the start.
+        schedule.on_request();
+        for _ in 0..SETTLE_CHECKS {
+            assert_eq!(schedule.on_miss(), SETTLE_INTERVAL);
+        }
+        assert_eq!(secs(schedule.on_miss()), 30);
+
+        schedule.on_found();
+        assert_eq!(secs(schedule.on_miss()), 30);
+    }
+
+    #[test]
+    fn detection_is_reported_only_when_it_changes() {
+        let mut last = None;
+        assert!(detection_changed(&mut last, Some("/w/a")));
+        assert!(!detection_changed(&mut last, Some("/w/a")));
+        assert!(detection_changed(&mut last, Some("/w/b")));
+        assert!(detection_changed(&mut last, None));
+        assert!(!detection_changed(&mut last, None));
+        assert!(detection_changed(&mut last, Some("/w/b")));
     }
 
     #[test]
