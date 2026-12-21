@@ -197,6 +197,38 @@ Enable systemd service for auto-start on login:
 3. Click "Enable Service"
 4. Wallpaper will start automatically on next login
 
+### Pausing the wallpaper from scripts (render inhibit)
+
+`scripts/mural-inhibit` (Python 3, standard library only) lets a host script
+pause the native wallpaper renderer — for example during a GPU benchmark — and
+reliably get it back. It talks to the running `mural-runtime` over its socket,
+so it works outside the Flatpak sandbox without starting it.
+
+```bash
+token=$(scripts/mural-inhibit inhibit --reason "gpu benchmark" --ttl 900) || exit
+trap 'scripts/mural-inhibit uninhibit "$token"' EXIT
+run-benchmark
+```
+
+- `inhibit --reason R --ttl N` takes a lease and prints its token. Rendering
+  stays paused while any lease is live; a lease ends when released or after
+  `N` seconds (at most 86400), so a crashed script cannot leave the wallpaper
+  frozen. Leases nest: several holders each take their own.
+- `renew TOKEN --ttl N` restarts a lease's TTL; `uninhibit TOKEN` releases it.
+- `status [--json]` shows each runtime's pause state, reasons and leases.
+- Releasing leases never resumes a wallpaper paused by hand (the app or tray
+  pause button), on battery, or behind a fullscreen window.
+
+Sockets are found at `/run/user/$UID/app/com.mural.app/mural-runtime.sock`
+(Flatpak) and `$XDG_RUNTIME_DIR/mural-*.sock`; every live one is used.
+`--socket PATH` overrides this. Exit codes: `0` done, `2` usage error,
+`3` Mural not running, `4` the runtime refused or the token is unknown.
+
+While paused, the runtime stops its frame driver and the page's
+`requestAnimationFrame` loop, so no new frames are drawn; GPU memory stays
+allocated (the WebGL context is kept for an instant resume). Video wallpapers
+played by mpv do not go through `mural-runtime` and are not paused.
+
 ### Wallpaper Engine renderer (wallpiper) prerequisites
 
 Settings → "Wallpaper Engine renderer (wallpiper)" runs a read-only check of

@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Pause Mural wallpaper rendering for a while, from a plain host script.
+
+Talks to every running mural-runtime over its IPC socket. Works outside the
+com.mural.app Flatpak sandbox without starting it.
+
+usage:
+  mural-inhibit [--socket PATH]... inhibit --reason TEXT --ttl SECONDS
+  mural-inhibit [--socket PATH]... renew TOKEN --ttl SECONDS
+  mural-inhibit [--socket PATH]... uninhibit TOKEN
+  mural-inhibit [--socket PATH]... status [--json]
+
+inhibit    Take a render-inhibit lease on every running wallpaper and print
+           its token. Rendering stays paused until the lease is released or
+           its TTL (seconds, capped at 86400 by the runtime) runs out, so a
+           crashed caller cannot leave the wallpaper frozen. With several
+           runtimes the token is their tokens joined by ','; pass it whole.
+           If any runtime refuses, leases already taken are released again.
+renew      Restart a lease's TTL from now.
+uninhibit  Release a lease. A manual pause (Mural's pause button) stays.
+status     Show each runtime's pause state, reasons and leases (--json: a JSON
+           array, one object per runtime, with its "socket").
+
+sockets:
+  Without --socket: /run/user/$UID/app/com.mural.app/mural-runtime.sock (the
+  Flatpak runtime), then every $XDG_RUNTIME_DIR/mural-*.sock. Only sockets
+  that accept a connection count; the command applies to each of them.
+
+exit codes:
+  0  done
+  2  usage error
+  3  Mural is not running (no live socket, or connection refused)
+  4  a runtime refused the request, or the token is unknown (expired,
+     already released, or never issued)
+
+example:
+  token=$(mural-inhibit inhibit --reason "gpu benchmark" --ttl 900) || exit
+  trap 'mural-inhibit uninhibit "$token"' EXIT
+  run-benchmark
+"""
+
+import argparse
+import glob
+import json
+import os
+import socket
+import sys
+
+EXIT_OK, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_REFUSED = 0, 2, 3, 4
+FLATPAK_SOCKET = "/run/user/{uid}/app/com.mural.app/mural-runtime.sock"
+REPLY_TIMEOUT_SECS = 5
+
+
+class NotRunning(Exception):
+    """The socket has no runtime behind it."""
+
+
+class Refused(Exception):
+    """The runtime answered with ok:false, or not at all."""
+
+
+def discover_sockets():
+    uid = os.getuid()
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    paths = [FLATPAK_SOCKET.format(uid=uid)]
+    paths += sorted(glob.glob(os.path.join(runtime_dir, "mural-*.sock")))
+    seen, unique = set(), []
+    for path in paths:
+        real = os.path.realpath(path)
+        if real not in seen:
+            seen.add(real)
+            unique.append(path)
+    return unique
+
+
+def connect(path):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(REPLY_TIMEOUT_SECS)
+    try:
+        sock.connect(path)
+    except OSError as e:  # missing, stale (refused), or not ours
+        sock.close()
+        raise NotRunning(f"{path}: {e.strerror or e}") from None
+    return sock
+
+
+def live_sockets(explicit):
+    """Sockets with a runtime behind them; raises NotRunning if none."""
+    live, dead = [], []
+    for path in explicit or discover_sockets():
+        try:
+            connect(path).close()
+            live.append(path)
+        except NotRunning as e:
+            dead.append(str(e))
+    if not live:
+        detail = "; ".join(dead) if explicit else "no live mural-runtime socket"
+        raise NotRunning(detail)
+    return live
+
+
+def request(path, payload):
+    """Send one request and return the decoded reply; raises Refused on ok:false."""
+    sock = connect(path)
+    try:
+        sock.sendall((json.dumps(payload) + "\n").encode())
+        line = sock.makefile("r").readline()
+    except socket.timeout:
+        raise Refused(f"{path}: no reply within {REPLY_TIMEOUT_SECS}s") from None
+    except OSError as e:
+        raise NotRunning(f"{path}: {e.strerror or e}") from None
+    finally:
+        sock.close()
+    if not line:
+        raise NotRunning(f"{path}: connection closed")
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        raise Refused(f"{path}: bad reply {line.strip()!r}") from None
+    if not reply.get("ok"):
+        raise Refused(f"{path}: {reply.get('error', 'refused')}")
+    return reply
+
+
+def cmd_inhibit(args, sockets):
+    taken = []  # (socket, token)
+    try:
+        for path in sockets:
+            reply = request(path, {"cmd": "inhibit", "reason": args.reason, "ttl": args.ttl})
+            taken.append((path, reply["token"]))
+    except (Refused, NotRunning):
+        for path, token in taken:  # all or nothing
+            try:
+                request(path, {"cmd": "uninhibit", "token": token})
+            except (Refused, NotRunning):
+                pass
+        raise
+    print(",".join(token for _, token in taken))
+
+
+def for_each_token(token_arg, sockets, payload):
+    """Send `payload` (with each token part) to whichever runtime owns it."""
+    unknown = []
+    for token in filter(None, token_arg.split(",")):
+        errors = []
+        for path in sockets:
+            try:
+                request(path, dict(payload, token=token))
+                break
+            except (Refused, NotRunning) as e:
+                errors.append(str(e))
+        else:
+            unknown.append(f"{token}: " + "; ".join(errors))
+    if unknown:
+        raise Refused("\n".join(unknown))
+
+
+def cmd_uninhibit(args, sockets):
+    for_each_token(args.token, sockets, {"cmd": "uninhibit"})
+
+
+def cmd_renew(args, sockets):
+    for_each_token(args.token, sockets, {"cmd": "renew", "ttl": args.ttl})
+
+
+def cmd_status(args, sockets):
+    statuses = []
+    for path in sockets:
+        reply = request(path, {"cmd": "status"})
+        reply.pop("ok", None)
+        statuses.append(dict(socket=path, **reply))
+    if args.json:
+        print(json.dumps(statuses, indent=2))
+        return
+    for status in statuses:
+        reasons = ", ".join(status.get("reasons") or [])
+        state = "paused" if status.get("paused") else "rendering"
+        print(status["socket"])
+        print(f"  wallpaper: {status.get('wallpaper')}")
+        print(f"  output:    {status.get('output') or '-'}")
+        print(f"  pid:       {status.get('pid')}")
+        print(f"  state:     {state}" + (f" ({reasons})" if reasons else ""))
+        for lease in status.get("leases") or []:
+            print(f"  lease:     {lease['token']}  {lease['expires_in']}s left  {lease['reason']}")
+
+
+def positive_int(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number of seconds: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1 second")
+    return value
+
+
+def parse_args(argv):
+    # --socket is accepted before or after the subcommand.
+    socket_opt = argparse.ArgumentParser(add_help=False)
+    socket_opt.add_argument("--socket", action="append", metavar="PATH", default=argparse.SUPPRESS,
+                            help="talk to this runtime socket instead of discovering them (repeatable)")
+    parser = argparse.ArgumentParser(
+        prog="mural-inhibit", parents=[socket_opt],
+        description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    p = sub.add_parser("inhibit", parents=[socket_opt], help="pause rendering; prints a token")
+    p.add_argument("--reason", required=True, help="shown by status")
+    p.add_argument("--ttl", required=True, type=positive_int, help="seconds until the lease expires")
+    p.set_defaults(run=cmd_inhibit)
+
+    p = sub.add_parser("renew", parents=[socket_opt], help="restart a lease's TTL")
+    p.add_argument("token")
+    p.add_argument("--ttl", required=True, type=positive_int, help="seconds from now")
+    p.set_defaults(run=cmd_renew)
+
+    p = sub.add_parser("uninhibit", parents=[socket_opt], help="release a lease")
+    p.add_argument("token")
+    p.set_defaults(run=cmd_uninhibit)
+
+    p = sub.add_parser("status", parents=[socket_opt], help="show pause state and leases")
+    p.add_argument("--json", action="store_true", help="print a JSON array")
+    p.set_defaults(run=cmd_status)
+    return parser.parse_args(argv)  # exits 2 on usage errors
+
+
+def main(argv):
+    args = parse_args(argv)
+    try:
+        args.run(args, live_sockets(getattr(args, "socket", None)))
+    except NotRunning as e:
+        print(f"mural-inhibit: Mural is not running ({e})", file=sys.stderr)
+        return EXIT_NOT_RUNNING
+    except Refused as e:
+        print(f"mural-inhibit: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
