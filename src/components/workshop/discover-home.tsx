@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Pin, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { steamThumbnailUrl } from "@/lib/steam-image";
 import { WallpaperCard, type WallpaperData } from "@/components/wallpaper/wallpaper-card";
 import type { WallpaperActionHandlers } from "@/components/wallpaper/wallpaper-actions";
 import {
@@ -129,7 +130,15 @@ function SpotlightShelf({ emoji, title, sub, items, onOpen }: { emoji: string; t
       <div className="grid auto-cols-[230px] grid-flow-col gap-3 overflow-x-auto pb-2">
         {items.map((s) => (
           <button key={s.key} type="button" onClick={() => onOpen(s)} className="overflow-hidden rounded-lg bg-surface text-left hover:ring-2 hover:ring-accent">
-            <img src={s.cover.preview_url} alt="" loading="lazy" className="aspect-video w-full object-cover" />
+            <img
+              src={steamThumbnailUrl(s.cover.preview_url)}
+              alt=""
+              width={480}
+              height={270}
+              loading="lazy"
+              decoding="async"
+              className="aspect-video w-full object-cover"
+            />
             <div className="px-2.5 py-2">
               <div className="truncate text-xs font-semibold">{s.title}</div>
               <div className="truncate text-[11px] text-foreground-muted">{s.sub}</div>

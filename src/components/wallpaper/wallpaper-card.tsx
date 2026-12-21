@@ -2,6 +2,7 @@ import { memo, useState, useMemo, useEffect } from "react";
 import { LivePreview } from "./live-preview";
 import { useHover } from "@/hooks/useHover";
 import { localFileUrl } from "@/types/tauri";
+import { steamThumbnailUrl } from "@/lib/steam-image";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -77,6 +78,14 @@ const ORIGIN_LABEL: Record<NonNullable<WallpaperData["origin"]>, string> = {
   store: "Mural Store",
 };
 
+/** Contained like before (layout, style, paint), and skipped entirely while
+ *  scrolled out of view; `auto` remembers the card's last rendered height so
+ *  the scrollbar stays steady. */
+const OFFSCREEN_CHEAP: React.CSSProperties = {
+  contentVisibility: "auto",
+  containIntrinsicSize: "auto 300px auto 260px",
+};
+
 export interface Collection {
   id: number;
   name: string;
@@ -121,9 +130,9 @@ export const WallpaperCard = memo(function WallpaperCard({
   // Convert local file paths to Tauri asset URLs
   const previewSrc = useMemo(() => {
     if (!wallpaper.previewUrl) return undefined;
-    // If it's already an HTTP URL, use it directly
+    // A remote URL: Steam's CDN is asked for a card-sized image
     if (wallpaper.previewUrl.startsWith("http://") || wallpaper.previewUrl.startsWith("https://")) {
-      return wallpaper.previewUrl;
+      return steamThumbnailUrl(wallpaper.previewUrl);
     }
     // If it's a local file path, serve via the in-process file server
     if (wallpaper.previewUrl.startsWith("/")) {
@@ -160,7 +169,7 @@ export const WallpaperCard = memo(function WallpaperCard({
       <ContextMenuTrigger asChild>
         <div
           className="group relative flex flex-col overflow-hidden rounded-lg border border-border bg-surface transition-shadow hover:border-border hover:shadow-lg"
-          style={{ contain: "layout style paint" }}
+          style={OFFSCREEN_CHEAP}
           {...hoverBind}
         >
           {/* Preview Image - 16:9 aspect ratio, scales with card width */}
@@ -178,7 +187,10 @@ export const WallpaperCard = memo(function WallpaperCard({
                   isHovered && "scale-105",
                   !imageLoaded && "opacity-0"
                 )}
+                width={480}
+                height={270}
                 loading="lazy"
+                decoding="async"
                 onLoad={() => setImageLoaded(true)}
                 onError={() => setImageError(true)}
               />
