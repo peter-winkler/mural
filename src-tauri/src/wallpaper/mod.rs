@@ -4,6 +4,7 @@ pub mod manifest;
 pub mod mpv;
 pub mod native_runtime;
 pub mod pkg;
+pub mod process;
 pub mod scene_harness;
 pub mod shader_harness;
 pub mod tex;

@@ -198,12 +198,14 @@ impl WallpaperManager {
         }
     }
 
-    /// Kill the running MPV process (if any).
+    /// Quit the tracked MPV and any other Mural mpv still answering on a socket
+    /// (e.g. one started before an app restart), so none keeps decoding.
     fn kill_mpv(&self) {
-        if let Some(mut proc) = self.mpv_process.lock().unwrap().take() {
-            log::info!("[mpv] Killing MPV process");
-            let _ = proc.child.kill();
-            let _ = proc.child.wait();
+        if let Some(proc) = self.mpv_process.lock().unwrap().take() {
+            proc.quit();
+        }
+        for proc in MpvProcess::all_running() {
+            proc.quit();
         }
     }
 
@@ -241,23 +243,25 @@ impl WallpaperManager {
         // Clear previous warnings
         self.warnings.lock().unwrap().clear();
 
-        // Always stop any running mural-runtime before starting anything new.
-        // Without this, switching from a Mural wallpaper to lwe/video leaves a zombie.
+        // Always stop any running mural-runtime and mpv before starting anything new.
+        // Without this, switching from a Mural wallpaper to lwe/video leaves a zombie,
+        // and switching away from a video leaves mpv decoding.
         self.stop_native_runtime();
+        self.kill_mpv();
 
         let kind = detect_wallpaper_kind(wallpaper_path.as_ref());
         log::info!("Starting wallpaper, detected kind: {:?}", kind);
 
         match kind {
             WallpaperKind::MuralVideo => {
-                // Kill any running lwe or MPV processes first.
+                // Kill any running lwe first (MPV was stopped above).
                 self.kill_all_wallpaper_processes()?;
-                self.kill_mpv();
 
                 let manifest = MuralManifest::load(wallpaper_path.as_ref())
                     .context("Failed to read mural.json for video wallpaper")?;
+                let monitor = self.config.lock().unwrap().monitor.clone();
 
-                match MpvProcess::spawn(&manifest, wallpaper_path.as_ref()) {
+                match MpvProcess::spawn(&manifest, wallpaper_path.as_ref(), monitor.as_deref()) {
                     Ok(proc) => {
                         *self.mpv_process.lock().unwrap() = Some(proc);
                         *self.current_wallpaper.lock().unwrap() =
@@ -551,10 +555,8 @@ impl WallpaperManager {
         }
         // Pause MPV if it's the active renderer.
         if let Some(ref proc) = *self.mpv_process.lock().unwrap() {
-            let pid = proc.child.id() as i32;
-            log::info!("Pausing MPV process with PID: {}", pid);
-            let result =
-                send_signal_if_matches(pid, "mpv", Signal::SIGSTOP).context("Failed to pause MPV");
+            log::info!("Pausing MPV at {}", proc.socket_path().display());
+            let result = proc.set_paused(true).context("Failed to pause MPV");
             if result.is_ok() {
                 self.paused.store(true, Ordering::Relaxed);
             }
@@ -583,10 +585,8 @@ impl WallpaperManager {
         }
         // Resume MPV if it's the active renderer.
         if let Some(ref proc) = *self.mpv_process.lock().unwrap() {
-            let pid = proc.child.id() as i32;
-            log::info!("Resuming MPV process with PID: {}", pid);
-            let result =
-                send_signal_if_matches(pid, "mpv", Signal::SIGCONT).context("Failed to resume MPV");
+            log::info!("Resuming MPV at {}", proc.socket_path().display());
+            let result = proc.set_paused(false).context("Failed to resume MPV");
             if result.is_ok() {
                 self.paused.store(false, Ordering::Relaxed);
             }
@@ -627,19 +627,14 @@ impl WallpaperManager {
             }
         }
 
-        // Check MPV.
+        // Check MPV: alive while its IPC socket answers.
         {
-            let mut mpv_guard = self.mpv_process.lock().unwrap();
-            if let Some(ref mut proc) = *mpv_guard {
-                match proc.child.try_wait() {
-                    Ok(None) => return true, // still running
-                    Ok(Some(status)) => {
-                        log::info!("[mpv] Process exited with status: {:?}", status);
-                    }
-                    Err(e) => {
-                        log::warn!("[mpv] Error checking process status: {}", e);
-                    }
+            let mpv_guard = self.mpv_process.lock().unwrap();
+            if let Some(ref proc) = *mpv_guard {
+                if proc.is_alive() {
+                    return true;
                 }
+                log::info!("[mpv] Socket gone — mpv has exited");
                 drop(mpv_guard);
                 *self.mpv_process.lock().unwrap() = None;
                 *self.current_wallpaper.lock().unwrap() = None;
@@ -828,6 +823,23 @@ impl WallpaperManager {
                 *self.native_runtime.lock().unwrap() = Some(client);
                 *self.current_wallpaper.lock().unwrap() = Some(path.clone());
                 *self.using_service.lock().unwrap() = SystemService::is_service_running();
+                return Ok(Some(path));
+            }
+        }
+
+        // A Mural mpv answering on its socket (video wallpaper), also one started
+        // before this app session.
+        if let Some(proc) = MpvProcess::find_running() {
+            if let Some(dir) = proc.wallpaper_dir() {
+                let path = dir.to_string_lossy().into_owned();
+                log::info!(
+                    "[detect] mpv answering at {}: {}",
+                    proc.socket_path().display(),
+                    path
+                );
+                *self.mpv_process.lock().unwrap() = Some(proc);
+                *self.current_wallpaper.lock().unwrap() = Some(path.clone());
+                *self.using_service.lock().unwrap() = false;
                 return Ok(Some(path));
             }
         }
@@ -1285,12 +1297,6 @@ impl Drop for WallpaperManager {
         // Keep renderers running on app close, but reap direct children when they exit.
         if let Some(mut child) = self.current_process.lock().unwrap().take() {
             std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        if let Some(proc) = self.mpv_process.lock().unwrap().take() {
-            std::thread::spawn(move || {
-                let mut child = proc.child;
                 let _ = child.wait();
             });
         }

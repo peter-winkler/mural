@@ -9,8 +9,9 @@
 //! returned `Command` only affects `flatpak-spawn` itself. That is what we
 //! want — the sandbox's `WAYLAND_DISPLAY`/`DISPLAY` name sandbox-side sockets
 //! and would be wrong on the host.
+use anyhow::{anyhow, Context, Result};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// True when running inside a Flatpak sandbox.
 pub fn is_flatpak() -> bool {
@@ -41,6 +42,39 @@ pub fn which(program: &str) -> Option<PathBuf> {
         return None;
     }
     Some(path)
+}
+
+/// Start `program args` on the host in a new session, detached from Mural so
+/// it outlives the app, and return its PID (a host PID under Flatpak, which
+/// the sandbox's `/proc` cannot see).
+pub fn spawn_detached(program: &str, args: &[String]) -> Result<u32> {
+    let script = detached_launch_script(program, args, &session_env_assignments());
+    let output = command("sh")
+        .args(["-c", &script])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("Failed to start {program}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.trim().parse().map_err(|_| {
+        anyhow!(
+            "Failed to start {program}: no PID reported ({:?})",
+            stdout.trim()
+        )
+    })
+}
+
+/// `sh -c` script for [`spawn_detached`]. `setsid` runs as a background job of
+/// a non-interactive shell, so it is not a process-group leader and execs the
+/// program without forking: `$!` is the program's own PID. The job's output
+/// goes to /dev/null, so the shell's stdout (the PID) closes when it exits.
+fn detached_launch_script(program: &str, args: &[String], env: &str) -> String {
+    let words = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{env}setsid {words} </dev/null >/dev/null 2>&1 & echo $!")
 }
 
 /// Shell-quote one word for `sh -c`.
@@ -160,6 +194,40 @@ mod tests {
             &p[3..],
             ["flatpak", "run", "--die-with-parent", "--socket=inherit-wayland-socket",
              "--command=/app/lib/mural/mural-runtime", "com.mural.app"]
+        );
+    }
+
+    #[test]
+    fn detached_launch_script_reports_the_program_pid() {
+        let script = detached_launch_script("mpv", &["--title=a b".into()], "X='1' ");
+        assert_eq!(
+            script,
+            "X='1' setsid 'mpv' '--title=a b' </dev/null >/dev/null 2>&1 & echo $!"
+        );
+    }
+
+    #[test]
+    fn spawn_detached_returns_the_pid_of_a_new_session() {
+        if is_flatpak() {
+            return;
+        }
+        let pid = spawn_detached("sleep", &["30".into()]).unwrap();
+        // `setsid` may not have exec'd `sleep` yet; same PID either way.
+        let mut stat = String::new();
+        for _ in 0..100 {
+            stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            if stat.contains("(sleep)") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // `pid (comm) state ppid pgrp session ...`
+        let fields: Vec<&str> = stat.rsplit(") ").next().unwrap().split(' ').collect();
+        assert!(stat.contains("(sleep)"), "{stat}");
+        assert_eq!(fields[3], pid.to_string(), "sleep leads its own session");
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
         );
     }
 

@@ -179,18 +179,25 @@ impl NativeRuntimeClient {
 
 /// The fixed, predictable socket path for mural-runtime.
 pub fn runtime_socket_path() -> PathBuf {
+    shared_runtime_dir().join("mural-runtime.sock")
+}
+
+/// `$XDG_RUNTIME_DIR`, or under Flatpak the per-app directory every sandbox of
+/// this app shares, where the autostart service's runtime puts its socket too.
+/// The sandbox sees it as `$XDG_RUNTIME_DIR/app/<app id>` with
+/// `XDG_RUNTIME_DIR=/run/user/<uid>`, and the host has it at that same path, so
+/// host processes (mpv) can put sockets there for the app to reach.
+pub(crate) fn shared_runtime_dir() -> PathBuf {
     let xdg =
         std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", read_uid()));
     let dir = PathBuf::from(xdg);
-    // Under Flatpak: the per-app directory every sandbox of this app shares,
-    // where the autostart service's runtime puts its socket too.
     if let Some(app_id) = std::env::var_os("FLATPAK_ID") {
         let shared = dir.join("app").join(app_id);
         if shared.is_dir() {
-            return shared.join("mural-runtime.sock");
+            return shared;
         }
     }
-    dir.join("mural-runtime.sock")
+    dir
 }
 
 fn read_uid() -> u32 {
