@@ -272,6 +272,11 @@ export async function isWallpaperDownloaded(workshopId: string): Promise<boolean
   return apiCall('is_wallpaper_downloaded', { workshopId });
 }
 
+/** Which of these Workshop items are downloaded, keyed by workshop ID; one call for a whole page. */
+export async function areWallpapersDownloaded(workshopIds: string[]): Promise<Record<string, boolean>> {
+  return apiCall('are_wallpapers_downloaded', { workshopIds });
+}
+
 export async function listDownloadedWallpapers(): Promise<string[]> {
   return apiCall('list_downloaded_wallpapers');
 }

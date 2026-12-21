@@ -193,6 +193,7 @@ pub fn run() {
             commands::download_wallpaper,
             commands::get_download_progress,
             commands::is_wallpaper_downloaded,
+            commands::are_wallpapers_downloaded,
             commands::list_downloaded_wallpapers,
             commands::get_wallpaper_path,
             // Steam Credentials & Auth

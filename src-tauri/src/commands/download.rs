@@ -246,6 +246,26 @@ pub async fn is_wallpaper_downloaded(
         .map_cmd_err("Failed to check download status")
 }
 
+/// Which of these Workshop items are downloaded, in one call (a Browse page
+/// asked once per item before).
+#[tauri::command]
+pub async fn are_wallpapers_downloaded(
+    workshop_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, bool>, String> {
+    let mut downloaded = std::collections::HashMap::with_capacity(workshop_ids.len());
+    for id in workshop_ids {
+        let is = state
+            .steam
+            .session
+            .is_item_downloaded(&id)
+            .await
+            .map_cmd_err("Failed to check download status")?;
+        downloaded.insert(id, is);
+    }
+    Ok(downloaded)
+}
+
 #[tauri::command]
 pub async fn list_downloaded_wallpapers(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state

@@ -25,7 +25,7 @@ import {
   getAvailableMonitors,
   type MonitorInfo,
   downloadWallpaper,
-  isWallpaperDownloaded,
+  areWallpapersDownloaded,
   getWallpaperPath,
   resolvePlayPath,
   getDownloadProgress,
@@ -150,26 +150,12 @@ export const WorkshopView = memo(function WorkshopView() {
         // Track loaded IDs
         newItems.forEach((item) => loadedIdsRef.current.add(item.publishedfileid));
 
-        // Check download status for new items
-        const downloadStatusPromises = newItems.map(async (item) => {
-          try {
-            const downloaded = await isWallpaperDownloaded(item.publishedfileid);
-            return { id: item.publishedfileid, downloaded };
-          } catch {
-            return { id: item.publishedfileid, downloaded: false };
-          }
-        });
-
-        const downloadStatuses = await Promise.all(downloadStatusPromises);
-        setDownloadedIds((prevDownloadedIds) => {
-          const newDownloadedIds = new Set(prevDownloadedIds);
-          downloadStatuses.forEach(({ id, downloaded }) => {
-            if (downloaded) {
-              newDownloadedIds.add(id);
-            }
-          });
-          return newDownloadedIds;
-        });
+        // Check download status for new items, in one call
+        const downloaded = await areWallpapersDownloaded(newItems.map((item) => item.publishedfileid)).catch(
+          (): Record<string, boolean> => ({}),
+        );
+        const owned = newItems.map((item) => item.publishedfileid).filter((id) => downloaded[id]);
+        if (owned.length) setDownloadedIds((prev) => new Set([...prev, ...owned]));
 
         // Update items state
         if (isInitialLoad) {
@@ -232,12 +218,13 @@ export const WorkshopView = memo(function WorkshopView() {
 
   /** Mark which of these are already in the Library. */
   const noteItems = useCallback((list: WorkshopItem[]) => {
-    Promise.all(list.map((i) => isWallpaperDownloaded(i.publishedfileid).then((d) => (d ? i.publishedfileid : null)).catch(() => null))).then(
-      (ids) => {
-        const owned = ids.filter((x): x is string => !!x);
+    const ids = list.map((i) => i.publishedfileid);
+    areWallpapersDownloaded(ids)
+      .then((downloaded) => {
+        const owned = ids.filter((id) => downloaded[id]);
         if (owned.length) setDownloadedIds((prev) => new Set([...prev, ...owned]));
-      },
-    );
+      })
+      .catch((err) => console.warn("Failed to check download status:", err));
   }, []);
 
   // Load more for infinite scroll
