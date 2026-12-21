@@ -15,6 +15,7 @@ use super::config::WallpaperConfig;
 use super::manifest::{is_mural_wallpaper, MuralManifest, WallpaperType};
 use super::mpv::MpvProcess;
 use super::native_runtime::NativeRuntimeClient;
+use super::process::RendererPid;
 use super::{scene_harness, shader_harness};
 use crate::system::{host_command, SystemService};
 
@@ -79,23 +80,6 @@ fn get_current_uid() -> u32 {
     1000
 }
 
-/// Return whether a live process still has the expected renderer in its command line.
-fn process_matches(pid: i32, expected: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|cmdline| String::from_utf8_lossy(&cmdline).contains(expected))
-        .unwrap_or(false)
-}
-
-/// Send a signal only after verifying the PID has not been reused for another process.
-fn send_signal_if_matches(pid: i32, expected: &str, signal: Signal) -> Result<()> {
-    if !process_matches(pid, expected) {
-        return Err(anyhow!(
-            "Refusing to signal PID {pid}: command line no longer matches {expected}"
-        ));
-    }
-    kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
-}
-
 /// Send a signal to a process, returning an error if it no longer exists.
 fn send_signal(pid: i32, signal: Signal) -> Result<()> {
     kill(Pid::from_raw(pid), signal).map_err(|e| anyhow!("Failed to send signal: {}", e))
@@ -112,7 +96,9 @@ pub struct WallpaperManager {
     current_process: Arc<Mutex<Option<Child>>>,
     current_pid: Arc<Mutex<Option<u32>>>, // PID of process we started (stored separately for reliable killing)
     current_wallpaper: Arc<Mutex<Option<String>>>,
-    detected_pid: Arc<Mutex<Option<i32>>>, // PID of externally detected process
+    /// A renderer not held as a `Child`: one found by detection, or lwe started on
+    /// the host under Flatpak (where the `Child` would only be `flatpak-spawn`).
+    renderer_pid: Arc<Mutex<Option<RendererPid>>>,
     config: Arc<Mutex<WallpaperConfig>>,
     /// linux-wallpaperengine, if installed. Optional: Mural-native wallpapers
     /// (web/shader/scene/video) do not need it, only Workshop wallpapers do.
@@ -151,7 +137,7 @@ impl WallpaperManager {
             current_process: Arc::new(Mutex::new(None)),
             current_pid: Arc::new(Mutex::new(None)),
             current_wallpaper: Arc::new(Mutex::new(None)),
-            detected_pid: Arc::new(Mutex::new(None)),
+            renderer_pid: Arc::new(Mutex::new(None)),
             config: Arc::new(Mutex::new(WallpaperConfig::load())),
             linux_wallpaperengine_path,
             warnings: Arc::new(Mutex::new(HashSet::new())),
@@ -217,16 +203,10 @@ impl WallpaperManager {
             let _ = child.wait();
         }
 
-        if let Some(pid) = self.detected_pid.lock().unwrap().take() {
+        if let Some(pid) = self.renderer_pid.lock().unwrap().take() {
             // Detection intentionally permits externally launched lwe instances, but only by
             // their verified PID (never by a system-wide name match).
-            if process_matches(pid, "linux-wallpaperengine") {
-                let _ = send_signal_if_matches(pid, "linux-wallpaperengine", Signal::SIGTERM);
-                std::thread::sleep(Duration::from_millis(200));
-                if is_process_alive(pid) {
-                    let _ = send_signal_if_matches(pid, "linux-wallpaperengine", Signal::SIGKILL);
-                }
-            }
+            pid.terminate("linux-wallpaperengine", Duration::from_millis(200));
         }
 
         *self.current_pid.lock().unwrap() = None;
@@ -380,7 +360,7 @@ impl WallpaperManager {
             Some(wallpaper_path.as_ref().to_string_lossy().to_string());
         *self.current_process.lock().unwrap() = None;
         *self.current_pid.lock().unwrap() = None;
-        *self.detected_pid.lock().unwrap() = None;
+        *self.renderer_pid.lock().unwrap() = None;
 
         log::info!("Wallpaper started via systemd service");
         Ok(())
@@ -400,6 +380,30 @@ impl WallpaperManager {
             wallpaper_path.as_ref(),
             args
         );
+
+        // Under Flatpak a retained Child would be flatpak-spawn, not lwe: SIGSTOP
+        // froze flatpak-spawn and lwe kept rendering. Start lwe detached on the
+        // host and track its host PID, which is checked and signalled on the host.
+        if host_command::is_flatpak() {
+            let lwe = self.lwe_path()?.to_string_lossy().into_owned();
+            let pid = match self.lwe_cef_preload(wallpaper_path.as_ref()) {
+                Some(cef) => {
+                    let argv: Vec<String> = [format!("LD_PRELOAD={cef}"), lwe]
+                        .into_iter()
+                        .chain(args)
+                        .collect();
+                    host_command::spawn_detached("env", &argv)
+                }
+                None => host_command::spawn_detached(&lwe, &args),
+            }
+            .context("Failed to start wallpaper process")?;
+            log::info!("Wallpaper process started on the host with PID: {}", pid);
+            *self.using_service.lock().unwrap() = false;
+            *self.renderer_pid.lock().unwrap() = Some(RendererPid::of_host_command(pid as i32));
+            *self.current_wallpaper.lock().unwrap() =
+                Some(wallpaper_path.as_ref().to_string_lossy().to_string());
+            return Ok(());
+        }
 
         // `setsid` execs the renderer, so the retained Child is the actual lwe process.
         // Keeping it lets stop/restart wait and reap it instead of leaking zombies.
@@ -441,7 +445,7 @@ impl WallpaperManager {
         *self.current_pid.lock().unwrap() = Some(pid); // Store PID separately for reliable killing
         *self.current_wallpaper.lock().unwrap() =
             Some(wallpaper_path.as_ref().to_string_lossy().to_string());
-        *self.detected_pid.lock().unwrap() = None; // Clear detected PID since we're managing this process
+        *self.renderer_pid.lock().unwrap() = None; // Clear detected PID since we're managing this process
 
         Ok(())
     }
@@ -487,19 +491,13 @@ impl WallpaperManager {
 
         // A detected renderer may be externally launched. Preserve that support, but
         // signal only its verified PID so another Mural instance is never affected.
-        if let Some(pid) = self.detected_pid.lock().unwrap().take() {
-            let expected = if process_matches(pid, "mural-runtime") {
+        if let Some(pid) = self.renderer_pid.lock().unwrap().take() {
+            let expected = if pid.matches("mural-runtime") {
                 "mural-runtime"
             } else {
                 "linux-wallpaperengine"
             };
-            if process_matches(pid, expected) {
-                let _ = send_signal_if_matches(pid, expected, Signal::SIGTERM);
-                std::thread::sleep(Duration::from_millis(500));
-                if is_process_alive(pid) {
-                    let _ = send_signal_if_matches(pid, expected, Signal::SIGKILL);
-                }
-            }
+            pid.terminate(expected, Duration::from_millis(500));
         }
         *self.current_pid.lock().unwrap() = None;
         *self.detected_socket.lock().unwrap() = None;
@@ -511,26 +509,26 @@ impl WallpaperManager {
     }
 
     /// Get the PID of the current wallpaper process (either managed or detected).
-    fn get_wallpaper_pid(&self) -> Option<i32> {
+    fn get_wallpaper_pid(&self) -> Option<RendererPid> {
         // First check our managed process
         if let Some(pid) = *self.current_pid.lock().unwrap() {
-            return Some(pid as i32);
+            return Some(RendererPid::local(pid as i32));
         }
 
         // Fallback to Child handle
         if let Some(ref child) = *self.current_process.lock().unwrap() {
-            return Some(child.id() as i32);
+            return Some(RendererPid::local(child.id() as i32));
         }
 
-        // Check detected external process
-        *self.detected_pid.lock().unwrap()
+        // A detected or host-started renderer
+        *self.renderer_pid.lock().unwrap()
     }
 
-    /// Send a signal to the current wallpaper process.
+    /// Send a signal to the current wallpaper process (on the host for a host PID).
     fn send_signal_to_wallpaper(&self, signal: Signal, action: &str) -> Result<()> {
         if let Some(pid) = self.get_wallpaper_pid() {
-            log::info!("{} wallpaper process with PID: {}", action, pid);
-            send_signal_if_matches(pid, "linux-wallpaperengine", signal)
+            log::info!("{} wallpaper process with PID: {:?}", action, pid);
+            pid.signal("linux-wallpaperengine", signal)
                 .context(format!("Failed to {} wallpaper", action.to_lowercase()))?;
         }
         Ok(())
@@ -608,7 +606,7 @@ impl WallpaperManager {
         *self.current_pid.lock().unwrap() = None;
         *self.current_process.lock().unwrap() = None;
         *self.current_wallpaper.lock().unwrap() = None;
-        *self.detected_pid.lock().unwrap() = None;
+        *self.renderer_pid.lock().unwrap() = None;
     }
 
     /// Check if a wallpaper is currently running (lwe or MPV).
@@ -671,9 +669,11 @@ impl WallpaperManager {
             }
         }
 
-        // Check for detected external process
-        if let Some(pid) = *self.detected_pid.lock().unwrap() {
-            if is_process_alive(pid) {
+        // Check for a detected or host-started renderer. The sandbox cannot see a
+        // host PID, and checking it on the host spawns a process, so a host PID
+        // counts as running here; the background detection loop re-checks it.
+        if let Some(pid) = *self.renderer_pid.lock().unwrap() {
+            if pid.on_host || is_process_alive(pid.pid) {
                 return true;
             }
             // Process died - clean up
@@ -864,7 +864,7 @@ impl WallpaperManager {
                                     pid,
                                     wallpaper_dir
                                 );
-                                *self.detected_pid.lock().unwrap() = Some(pid);
+                                *self.renderer_pid.lock().unwrap() = Some(RendererPid::local(pid));
                                 *self.current_wallpaper.lock().unwrap() =
                                     Some(wallpaper_dir.to_string());
 
@@ -897,7 +897,7 @@ impl WallpaperManager {
 
         if !output.status.success() {
             // No process found, clear detected PID
-            *self.detected_pid.lock().unwrap() = None;
+            *self.renderer_pid.lock().unwrap() = None;
             return Ok(None);
         }
 
@@ -919,6 +919,8 @@ impl WallpaperManager {
                 // First part is the PID
                 if let Some(pid_str) = parts.first() {
                     if let Ok(pid) = pid_str.parse::<i32>() {
+                        // A host PID under Flatpak (host pgrep).
+                        let lwe_pid = RendererPid::of_host_command(pid);
                         // Look for workshop path or ID in the command line arguments
                         // Skip PID (index 0) and binary name (index 1)
                         for (i, arg) in parts.iter().enumerate().skip(2) {
@@ -946,7 +948,7 @@ impl WallpaperManager {
                                         pid,
                                         arg
                                     );
-                                    *self.detected_pid.lock().unwrap() = Some(pid);
+                                    *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                     *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                     return Ok(Some(arg.to_string()));
                                 }
@@ -960,7 +962,7 @@ impl WallpaperManager {
                                     pid,
                                     arg
                                 );
-                                *self.detected_pid.lock().unwrap() = Some(pid);
+                                *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
                             }
@@ -972,7 +974,7 @@ impl WallpaperManager {
                                     pid,
                                     arg
                                 );
-                                *self.detected_pid.lock().unwrap() = Some(pid);
+                                *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
                             }
@@ -984,7 +986,7 @@ impl WallpaperManager {
                                     pid,
                                     arg
                                 );
-                                *self.detected_pid.lock().unwrap() = Some(pid);
+                                *self.renderer_pid.lock().unwrap() = Some(lwe_pid);
                                 *self.current_wallpaper.lock().unwrap() = Some(arg.to_string());
                                 return Ok(Some(arg.to_string()));
                             }
@@ -995,7 +997,7 @@ impl WallpaperManager {
         }
 
         // No valid wallpaper found, clear detected PID
-        *self.detected_pid.lock().unwrap() = None;
+        *self.renderer_pid.lock().unwrap() = None;
         Ok(None)
     }
 
