@@ -147,7 +147,7 @@ export function PreviewPanel({
     if (!v) return;
     v.muted = true;
     v.play().catch(() => {/* autoplay blocked — user can click Reload */});
-  }, [nonce]); // re-run when a new video element mounts (nonce increments)
+  }, [nonce, isActive]); // re-run when a new video element mounts (new nonce, or Studio shown again)
 
   const m = wallpaper.manifest;
   const fitStyle = m.fit === "cover" ? "cover" : m.fit === "contain" ? "contain" : "fill";
@@ -171,7 +171,9 @@ export function PreviewPanel({
               <div className="size-5 animate-spin rounded-full border-2 border-border border-t-accent" />
             </div>
           )}
-          {preview?.type === "srcdoc" ? (
+          {/* The live preview runs only while Studio is shown: hidden, its
+              iframe or video is unmounted, and remounted on return. */}
+          {!isActive ? null : preview?.type === "srcdoc" ? (
             <iframe
               ref={iframeRef}
               key={nonce}
