@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { memo, useState, useMemo, useEffect } from "react";
 import { LivePreview } from "./live-preview";
 import { useHover } from "@/hooks/useHover";
 import { localFileUrl } from "@/types/tauri";
@@ -90,7 +90,25 @@ interface WallpaperCardProps {
   actions: WallpaperActionHandlers;
 }
 
-export function WallpaperCard({
+/** Field-by-field: callers rebuild card data each render, so object identity says little. */
+function sameWallpaperData(a: WallpaperData, b: WallpaperData): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a) as (keyof WallpaperData)[];
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+}
+
+function sameCardProps(a: WallpaperCardProps, b: WallpaperCardProps): boolean {
+  return (
+    a.actions === b.actions &&
+    a.collections === b.collections &&
+    a.showInLibraryBadge === b.showInLibraryBadge &&
+    sameWallpaperData(a.wallpaper, b.wallpaper)
+  );
+}
+
+/** Memoised: a grid re-renders only the cards whose data changed. Pass stable
+ *  `actions` and `collections` (see useStableHandlers). */
+export const WallpaperCard = memo(function WallpaperCard({
   wallpaper,
   collections = [],
   showInLibraryBadge = false,
@@ -311,7 +329,7 @@ export function WallpaperCard({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+}, sameCardProps);
 
 // Skeleton variant for loading states
 export function WallpaperCardSkeleton() {

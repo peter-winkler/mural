@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { BrowseFilterSidebar } from "./browse-filters";
 import { DiscoverHome } from "./discover-home";
@@ -38,6 +38,7 @@ import {
   deleteFromLibrary,
 } from "@/types/tauri";
 import { toast } from "sonner";
+import { useStableHandlers } from "@/hooks/useStableHandlers";
 
 export function workshopItemToWallpaperData(
   item: WorkshopItem,
@@ -80,7 +81,7 @@ export function workshopItemToWallpaperData(
   };
 }
 
-export function WorkshopView() {
+export const WorkshopView = memo(function WorkshopView() {
   const [tab, setTab] = useState<"discover" | "browse">("discover");
   const [filters, setFilters] = useState<BrowseFilters>(defaultFilters);
   const [searchText, setSearchText] = useState("");
@@ -248,14 +249,18 @@ export function WorkshopView() {
   }, [currentPage, isLoadingMore, loading, hasMore, loadItems]);
 
   // Convert items to WallpaperData
-  const wallpapers: WallpaperData[] = items
-    .filter((item) => !(filters.hideOwned && downloadedIds.has(item.publishedfileid)))
-    .map((item) =>
-    workshopItemToWallpaperData(
-      item,
-      downloadedIds.has(item.publishedfileid),
-      downloadProgress.get(item.publishedfileid)
-    )
+  const wallpapers: WallpaperData[] = useMemo(
+    () =>
+      items
+        .filter((item) => !(filters.hideOwned && downloadedIds.has(item.publishedfileid)))
+        .map((item) =>
+          workshopItemToWallpaperData(
+            item,
+            downloadedIds.has(item.publishedfileid),
+            downloadProgress.get(item.publishedfileid),
+          ),
+        ),
+    [items, filters.hideOwned, downloadedIds, downloadProgress],
   );
 
   // Actually apply the wallpaper (called after service check)
@@ -430,17 +435,17 @@ export function WorkshopView() {
     }
   };
 
-  const actionHandlers: WallpaperActionHandlers = {
+  const actionHandlers: WallpaperActionHandlers = useStableHandlers({
     onApply: handleApply,
     onPreview: handlePreview,
     onViewDetails: handleViewDetails,
-    onAddToLibrary: (w) => void addToLibrary(w),
+    onAddToLibrary: (w: WallpaperData) => void addToLibrary(w),
     onOpenInWorkshop: handleOpenInWorkshop,
-    onRemove: (w) => {
+    onRemove: (w: WallpaperData) => {
       setDetailOpen(false);
       handleUnsubscribe(w);
     },
-  };
+  });
 
   // Remove from library: unsubscribe and drop it from the Library (optimistic)
   const handleUnsubscribe = (wallpaper: WallpaperData) => {
@@ -620,7 +625,7 @@ export function WorkshopView() {
 
     </div>
   );
-}
+});
 
 /** Removable chips for every active filter. */
 function activeChips(f: BrowseFilters, set: (f: BrowseFilters) => void) {

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsSection } from "./settings-section";
-import { cn } from "@/lib/utils";
+import { cn, keepIfSame } from "@/lib/utils";
 import {
   clearSteamApiKey,
   getSteamStatus,
@@ -46,7 +46,7 @@ function WallpaperEngineAssetsCard({ isActive, signedIn }: { isActive: boolean; 
   const [assets, setAssets] = useState<WallpaperEngineAssets | null>(null);
   const refresh = useCallback(async () => {
     try {
-      setAssets(await getWallpaperEngineAssets());
+      setAssets(keepIfSame(await getWallpaperEngineAssets()));
     } catch (e) {
       console.error("Failed to read Wallpaper Engine assets:", e);
     }
@@ -288,7 +288,7 @@ export function SteamAccountSection({ isActive }: { isActive: boolean }) {
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await getSteamStatus());
+      setStatus(keepIfSame(await getSteamStatus()));
     } catch (e) {
       console.error("Failed to read Steam status:", e);
     }

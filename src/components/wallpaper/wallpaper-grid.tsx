@@ -20,9 +20,12 @@ interface WallpaperGridProps {
   className?: string;
 }
 
+/** One empty list for every grid without collections, so memoised cards see the same prop. */
+const NO_COLLECTIONS: Collection[] = [];
+
 export function WallpaperGrid({
   wallpapers,
-  collections = [],
+  collections = NO_COLLECTIONS,
   isLoading = false,
   showInLibraryBadge = false,
   actions,

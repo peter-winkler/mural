@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { memo, useState, useEffect, useRef, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -38,7 +38,7 @@ interface DevLogsViewProps {
   isActive: boolean;
 }
 
-export function DevLogsView({ isActive }: DevLogsViewProps) {
+export const DevLogsView = memo(function DevLogsView({ isActive }: DevLogsViewProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [filteredLogs, setFilteredLogs] = useState<LogEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
@@ -292,7 +292,7 @@ export function DevLogsView({ isActive }: DevLogsViewProps) {
       </div>
     </div>
   );
-}
+});
 
 interface LogLineProps {
   log: LogEntry;

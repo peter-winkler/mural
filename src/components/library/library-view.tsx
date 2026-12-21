@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { memo, useState, useEffect, useCallback, useMemo } from "react";
 import { LibraryToolbar } from "./library-toolbar";
 import { CollectionTabs } from "./collection-tabs";
 import {
@@ -49,6 +49,7 @@ import {
 } from "@/types/tauri";
 import { toast } from "sonner";
 import { publishProject } from "@/lib/publish";
+import { useStableHandlers } from "@/hooks/useStableHandlers";
 
 function libraryWallpaperToWallpaperData(
   wallpaper: Wallpaper
@@ -179,7 +180,7 @@ interface LibraryViewProps {
  * wallpaper is not a card of its own; it is its Steam card's native version
  * (`native_path`), which Apply plays.
  */
-export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps) {
+export const LibraryView = memo(function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps) {
   // Filter state
   const [searchQuery, setSearchQuery] = useState("");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
@@ -419,20 +420,20 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
     setVisibleCount(PAGE_SIZE);
   }, [wallpapers, creatorWallpapers, originFilter, engineFilter]);
 
-  const allWallpaperData: WallpaperData[] = mergeLibrary(
-    wallpapers,
-    creatorWallpapers,
-    {
-      query: searchQuery,
-      favoritesOnly: showFavoritesOnly,
-      collection: selectedCollection,
-      sortBy,
-      origin: originFilter,
-      engine: engineFilter,
-      marks: pathMarks,
-    },
+  const allWallpaperData: WallpaperData[] = useMemo(
+    () =>
+      mergeLibrary(wallpapers, creatorWallpapers, {
+        query: searchQuery,
+        favoritesOnly: showFavoritesOnly,
+        collection: selectedCollection,
+        sortBy,
+        origin: originFilter,
+        engine: engineFilter,
+        marks: pathMarks,
+      }),
+    [wallpapers, creatorWallpapers, searchQuery, showFavoritesOnly, selectedCollection, sortBy, originFilter, engineFilter, pathMarks],
   );
-  const wallpaperData = allWallpaperData.slice(0, visibleCount);
+  const wallpaperData = useMemo(() => allWallpaperData.slice(0, visibleCount), [allWallpaperData, visibleCount]);
 
   // Keep the open detail view in step with reloads (a conversion, an engine
   // choice), so it shows the wallpaper as it is now.
@@ -441,13 +442,13 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wallpapers, creatorWallpapers]);
   const hasMore = visibleCount < allWallpaperData.length;
-  const handleLoadMore = () => setVisibleCount((n) => n + PAGE_SIZE);
+  const handleLoadMore = useCallback(() => setVisibleCount((n) => n + PAGE_SIZE), []);
 
   // Convert collections for WallpaperCard
-  const wallpaperCollections: WallpaperCollection[] = collections.map((c) => ({
-    id: c.id,
-    name: c.name,
-  }));
+  const wallpaperCollections: WallpaperCollection[] = useMemo(
+    () => collections.map((c) => ({ id: c.id, name: c.name })),
+    [collections],
+  );
 
   // Show compatibility warnings from lwe after a short delay for warnings to accumulate.
   const showCompatibilityWarnings = () => {
@@ -735,7 +736,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
     else handleUnsubscribe(wallpaper);
   };
 
-  const actionHandlers: WallpaperActionHandlers = {
+  const actionHandlers: WallpaperActionHandlers = useStableHandlers({
     onApply: handleApply,
     onPreview: handlePreview,
     onViewDetails: handleViewDetails,
@@ -748,7 +749,7 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
     onOpenInWorkshop: handleOpenInWorkshop,
     onPublish: handlePublish,
     onRemove: handleRemove,
-  };
+  });
 
   // Delete a wallpaper made in Studio
   const handleDeleteCreated = async (wallpaper: WallpaperData) => {
@@ -890,4 +891,4 @@ export function LibraryView({ isActive = true, onOpenStudio }: LibraryViewProps)
 
     </div>
   );
-}
+});

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { AppShell, type View, type WallpaperInfo, CommandPalette } from "@/components/layout";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
+import { keepIfSame } from "@/lib/utils";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useGtkTheme } from "@/hooks/useGtkTheme";
 import {
@@ -82,7 +83,7 @@ function App() {
   useEffect(() => {
     const poll = async () => {
       try {
-        setSteam(await getSteamStatus());
+        setSteam(keepIfSame(await getSteamStatus()));
       } catch (error) {
         console.error("Failed to read Steam status:", error);
       } finally {
@@ -288,6 +289,21 @@ function App() {
     }
   }, [libraryWallpaperId]);
 
+  // Stable view callbacks, so the memoised views skip re-rendering on status polls
+  const openStudio = useCallback((path?: string) => {
+    setStudioOpenPath(path ?? null);
+    setCurrentView("studio");
+  }, []);
+  const clearStudioOpenPath = useCallback(() => setStudioOpenPath(null), []);
+  const playCreatorWallpaper = useCallback(async (path: string) => {
+    try {
+      await startWallpaper(path);
+    } catch (err) {
+      console.error("Failed to start creator wallpaper:", err);
+    }
+  }, []);
+  const openDevLogs = useCallback(() => setCurrentView("dev-logs"), []);
+
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -406,10 +422,7 @@ function App() {
           <div className="h-full overflow-y-auto">
             <LibraryView
               isActive={currentView === "library"}
-              onOpenStudio={(path) => {
-                setStudioOpenPath(path ?? null);
-                setCurrentView("studio");
-              }}
+              onOpenStudio={openStudio}
             />
           </div>
         </div>
@@ -418,14 +431,8 @@ function App() {
             <CreatorView
               isActive={currentView === "studio"}
               openPath={studioOpenPath}
-              onOpened={() => setStudioOpenPath(null)}
-              onPlayWallpaper={async (path) => {
-                try {
-                  await startWallpaper(path);
-                } catch (err) {
-                  console.error("Failed to start creator wallpaper:", err);
-                }
-              }}
+              onOpened={clearStudioOpenPath}
+              onPlayWallpaper={playCreatorWallpaper}
             />
           </div>
         </div>
@@ -433,7 +440,7 @@ function App() {
           <div className="h-full overflow-y-auto">
             <SettingsView
               isActive={currentView === "settings"}
-              onOpenDevLogs={() => setCurrentView("dev-logs")}
+              onOpenDevLogs={openDevLogs}
             />
           </div>
         </div>

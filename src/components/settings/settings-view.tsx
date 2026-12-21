@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { memo, useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -66,7 +66,7 @@ interface SettingsViewProps {
   onOpenDevLogs?: () => void;
 }
 
-export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
+export const SettingsView = memo(function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
   // Config state
   const [config, setConfig] = useState<WallpaperConfig>({
     fps: 30,
@@ -662,4 +662,4 @@ export function SettingsView({ isActive, onOpenDevLogs }: SettingsViewProps) {
       </div>
     </div>
   );
-}
+});

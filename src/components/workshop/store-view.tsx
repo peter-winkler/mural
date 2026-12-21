@@ -4,7 +4,7 @@
  * Displays wallpapers published by the community, with search/filter,
  * a wallpaper grid, and install/play actions.
  */
-import { useState, useEffect, useCallback } from "react";
+import { memo, useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -166,7 +166,7 @@ interface StoreViewProps {
   isActive: boolean;
 }
 
-export function StoreView({ isActive }: StoreViewProps) {
+export const StoreView = memo(function StoreView({ isActive }: StoreViewProps) {
   const [wallpapers, setWallpapers] = useState<StoreWallpaper[]>([]);
   const [installed, setInstalled] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
@@ -341,4 +341,4 @@ export function StoreView({ isActive }: StoreViewProps) {
       )}
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { memo, useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Code2, Plus } from "lucide-react";
 import { useCreatorState } from "@/hooks/useCreatorState";
@@ -19,7 +19,7 @@ interface CreatorViewProps {
   onOpened?: () => void;
 }
 
-export function CreatorView({ isActive, onPlayWallpaper, openPath, onOpened }: CreatorViewProps) {
+export const CreatorView = memo(function CreatorView({ isActive, onPlayWallpaper, openPath, onOpened }: CreatorViewProps) {
   const {
     wallpapers, selected, showCreate, setShowCreate, loading,
     centerTab, setCenterTab, previewRestartSignal, setPreviewRestartSignal,
@@ -148,4 +148,4 @@ export function CreatorView({ isActive, onPlayWallpaper, openPath, onOpened }: C
       )}
     </div>
   );
-}
+});
