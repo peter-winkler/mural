@@ -518,6 +518,27 @@ def run_mural(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: 
     return r
 
 
+def ref_clock_tz(ref_png: Path, ref_tz: str | None) -> str | None:
+    """A TZ under which the wall clock now reads the reference's capture time
+    of day, to the hour: SceneScript's engine.timeOfDay picks day or night
+    layers (2164591875), so a render made at another hour shows another scene.
+    The capture time is the reference PNG's mtime (keep it when copying), read
+    in the zone of the machine WE ran on. Etc/GMT names, since ICU (WebKit's
+    Date) ignores POSIX offsets it cannot parse."""
+    if not ref_tz or not ref_png.exists():
+        return None
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    ref = datetime.fromtimestamp(ref_png.stat().st_mtime, ZoneInfo(ref_tz))
+    now = datetime.now(timezone.utc)
+    ref_h = ref.hour + ref.minute / 60
+    now_h = now.hour + now.minute / 60
+    # Local hour = UTC hour + east; Etc/GMT-N is N hours east of UTC.
+    east = round((ref_h - now_h + 12) % 24 - 12)
+    east = max(-12, min(14, east))
+    return "Etc/GMT" if east == 0 else f"Etc/GMT{'-' if east > 0 else '+'}{abs(east)}"
+
+
 def _run_mural_once(d: dict, conv: dict, out: Path, env: dict, runtime: str, timeout: float,
                     burst: int) -> dict:
     png = out / f"{d['id']}-mural.png"
@@ -536,6 +557,9 @@ def _run_mural_once(d: dict, conv: dict, out: Path, env: dict, runtime: str, tim
     # given: the default sink's monitor carries whatever the host is playing,
     # which drove 3619370125's visualiser in one run and not the next.
     env = {"MURAL_AUDIO_SOURCE": "we-corpus-silence", **env, "MURAL_RUNTIME_CONSOLE": "1"}
+    tz = ref_clock_tz(out / f"{d['id']}-wp.png", env.get("WE_CORPUS_REF_TZ"))
+    if tz:
+        env["TZ"] = tz
     t0 = time.monotonic()
     with open(log, "w") as lf:
         p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env,
@@ -600,6 +624,8 @@ def cmd_run(a) -> None:
     if a.limit:
         corpus = corpus[: a.limit]
     env = session_env()
+    if a.ref_tz:
+        env["WE_CORPUS_REF_TZ"] = a.ref_tz
     output = first_output(env)
     results_path = out / "results.json"
     results = json.loads(results_path.read_text()) if results_path.exists() else {}
@@ -888,6 +914,9 @@ def main() -> None:
     r.add_argument("--limit", type=int)
     r.add_argument("--skip-lwe", action="store_true")
     r.add_argument("--skip-mural", action="store_true")
+    r.add_argument("--ref-tz", default="America/New_York",
+                   help="zone of the machine the WE references were captured on; Mural renders "
+                        "with its clock at the reference's hour (wp PNG mtime). '' disables")
     r.add_argument("--resume", action="store_true",
                    help="skip items whose Mural capture is already in results.json")
     r.add_argument("--mural-runtime", help="mural-runtime binary (default: PATH)")
