@@ -670,6 +670,9 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
 
         // Track layer IDs produced by this object for group assignment.
         let mut obj_layer_ids: Vec<String> = Vec::new();
+        // The layer that stands for the object when it is sampled, if not
+        // its last one.
+        let mut object_output: Option<String> = None;
 
         match obj_type {
             WeObjectType::Image => {
@@ -1005,25 +1008,30 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             }
             WeObjectType::Particle => {
                 if let Some(particle_val) = &obj.particle {
-                    match super::particles::convert_particle_object(
+                    // The system's layer, then its static child systems'.
+                    let mut ctx = super::particles::ParticleContext {
+                        pkg: &mut pkg,
+                        we_dir,
+                        dest: &dest,
+                        warnings: &mut warnings,
+                        canvas_w,
+                        canvas_h,
+                    };
+                    let system = super::particles::convert_particle_system(
                         particle_val,
                         obj,
                         &layer_id,
                         &obj_name,
-                        &mut pkg,
-                        we_dir,
-                        &dest,
-                        &mut warnings,
-                        canvas_w,
-                        canvas_h,
-                    ) {
-                        Some(mut layer) => {
-                            layer.we_parallax =
-                                convert_we_parallax(scene_general, &obj.parallax_depth);
-                            obj_layer_ids.push(layer_id.clone());
-                            layers.push(layer);
-                        }
-                        None => {} // warnings already pushed
+                        &mut ctx,
+                    );
+                    if !system.is_empty() {
+                        // Whatever samples this object sees its own system.
+                        object_output = Some(layer_id.clone());
+                    }
+                    for mut layer in system {
+                        layer.we_parallax = convert_we_parallax(scene_general, &obj.parallax_depth);
+                        obj_layer_ids.push(layer.id.clone());
+                        layers.push(layer);
                     }
                 } else {
                     warnings.push(format!(
@@ -1072,7 +1080,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
             }
         }
 
-        if let Some(terminal) = obj_layer_ids.last() {
+        if let Some(terminal) = object_output.as_ref().or(obj_layer_ids.last()) {
             object_outputs.insert(obj_id, (object_layer_start, layers.len(), terminal.clone()));
         }
 

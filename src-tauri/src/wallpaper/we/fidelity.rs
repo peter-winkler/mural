@@ -146,6 +146,10 @@ mod tests {
         );
         assert_eq!(classify("Object 'Rain Effects': group with nothing to draw"), None);
         assert_eq!(
+            classify("Particle 'Ember': 2 event-driven child system(s) not converted"),
+            Some(FidelityLevel::Minor)
+        );
+        assert_eq!(
             classify("Object 'Light shafts - linear': unrecognized object type, skipped"),
             Some(FidelityLevel::Major)
         );
