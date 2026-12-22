@@ -1578,8 +1578,9 @@ fn inlined_local(name: &str) -> String {
 ///
 /// Returns the merged source and the inlined varying names, or `None` when the
 /// fragment uses none of the vertex shader's non-array varyings.
-/// The vec2 varyings, other than v_TexCoord, that the vertex shader derives
-/// from `a_TexCoord` and the fragment uses only as a sampling coordinate
+/// The vec2 varyings (and vec4 pairs of coordinates), other than v_TexCoord,
+/// that the vertex shader derives from `a_TexCoord` and the fragment uses
+/// only as a sampling coordinate
 /// (directly or through one local copy). Empty unless every varying the
 /// fragment reads that derives from `a_TexCoord` is such a coordinate, so
 /// flipping `a_TexCoord` cannot reach fragment maths.
@@ -1614,7 +1615,7 @@ fn sampled_texcoord_varyings(
     };
     let sampled_only = |name: &str| {
         let sample = Regex::new(&format!(
-            r"\b(?:texSample2D|texture2D|texture)\s*\(\s*\w+\s*,\s*{name}\s*\)"
+            r"\b(?:texSample2D|texSample2DLod|texture2D|texture2DLod|texture)\s*\(\s*\w+\s*,\s*{name}(?:\s*\.\s*(?:xy|zw))?\s*[,)]"
         ))
         .unwrap();
         let rest = sample.replace_all(frag_code, "");
@@ -1629,11 +1630,11 @@ fn sampled_texcoord_varyings(
         }
         aliases.iter().all(|a| {
             let sample = Regex::new(&format!(
-                r"\b(?:texSample2D|texture2D|texture)\s*\(\s*\w+\s*,\s*{a}\s*\)"
+                r"\b(?:texSample2D|texSample2DLod|texture2D|texture2DLod|texture)\s*\(\s*\w+\s*,\s*{a}(?:\s*\.\s*(?:xy|zw))?\s*[,)]"
             ))
             .unwrap();
             let r = sample.replace_all(&rest, "");
-            let decl = Regex::new(&format!(r"\bvec2\s+{a}\s*;")).unwrap();
+            let decl = Regex::new(&format!(r"\bvec[24]\s+{a}\s*;")).unwrap();
             !Regex::new(&format!(r"\b{a}\b"))
                 .unwrap()
                 .is_match(&decl.replace_all(&r, ""))
@@ -1650,7 +1651,8 @@ fn sampled_texcoord_varyings(
         {
             continue;
         }
-        if ty != "vec2" || !sampled_only(name) {
+        // A vec4 carries two coordinates (.xy and .zw: clouds' two layers).
+        if (ty != "vec2" && ty != "vec4") || !sampled_only(name) {
             return Vec::new();
         }
         out.push(name.clone());
@@ -1984,7 +1986,11 @@ fn inline_vertex_varyings(
         }
     }
     for name in &sampled_tc {
-        snippet.push_str(&format!("    {name}.y = 1.0 - {name}.y;\n"));
+        let vec4 = all_varyings
+            .iter()
+            .any(|(ty, n, _)| n == name && ty == "vec4");
+        let ys = if vec4 { "yw" } else { "y" };
+        snippet.push_str(&format!("    {name}.{ys} = 1.0 - {name}.{ys};\n"));
     }
     snippet.push_str("}\n");
     snippet.push('\n');
@@ -4626,6 +4632,19 @@ fn vec3_texcoord_is_inlined_only_when_divided_by_z() {
     let (out, _) = inline_vertex_varyings(projective, vertex, &HashMap::new()).expect("inlined");
     assert!(
         out.contains("_we_texCoord.y = _we_texCoord.z - _we_texCoord.y;"),
+        "{out}"
+    );
+}
+
+#[test]
+fn vec4_sampling_coordinate_pairs_are_computed_top_down() {
+    // clouds (1894798085): two cloud layers sampled through a vec4 local.
+    let vertex = "attribute vec2 a_TexCoord;\nvarying vec4 v_TexCoord;\nvarying vec4 v_TexCoordClouds;\nuniform float g_Time;\nvoid main() {\nv_TexCoord = a_TexCoord.xyxy;\nv_TexCoordClouds.xy = (a_TexCoord + g_Time) * 1.5;\nv_TexCoordClouds.zw = a_TexCoord;\nv_TexCoordClouds.zw = vec2(-v_TexCoordClouds.w, v_TexCoordClouds.z);\n}\n";
+    let frag = "varying vec4 v_TexCoord;\nvarying vec4 v_TexCoordClouds;\nvoid main() {\nvec4 c;\nc = v_TexCoordClouds;\nfloat a = texSample2DLod(g_Texture1, c.xy, 0.0).r;\nfloat b = texSample2DLod(g_Texture1, c.zw, 0.0).r;\ngl_FragColor = vec4(a * b);\n}\n";
+    let (out, _) = inline_vertex_varyings(frag, vertex, &HashMap::new()).expect("inlined");
+    assert!(out.contains("vec2(vUv.x, 1.0 - vUv.y)"), "{out}");
+    assert!(
+        out.contains("_we_v_TexCoordClouds.yw = 1.0 - _we_v_TexCoordClouds.yw;"),
         "{out}"
     );
 }
