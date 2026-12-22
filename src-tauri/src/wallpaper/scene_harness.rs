@@ -1029,6 +1029,23 @@ mod tests {
     }
 
     #[test]
+    fn particle_sprites_turn_clockwise_and_keep_their_width() {
+        // genericparticle.vert (ComputeParticleTangents/ComputeParticlePosition):
+        // right = (cos, -sin), up = (sin, cos) * height / width, then the model
+        // matrix, so the particle's turn opposes the object's own angle.
+        let html = generate_scene_harness(&empty_scene(), std::path::Path::new(".")).unwrap();
+        for line in [
+            "inst[ib + 9]  = (m[0] * cr - m[1] * sr) * 2.0;",
+            "inst[ib + 10] = -(m[2] * cr - m[3] * sr) * 2.0;",
+            "inst[ib + 11] = (m[0] * sr + m[1] * cr) * tRatio * 2.0;",
+            "inst[ib + 12] = -(m[2] * sr + m[3] * cr) * tRatio * 2.0;",
+            "this.we && this.we.rope ? 2 : (trail || this.we ? 1 : 0)",
+        ] {
+            assert!(html.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn particle_count_override_scales_emission_and_rate_scales_the_clock() {
         let html = generate_scene_harness(&empty_scene(), std::path::Path::new(".")).unwrap();
         assert!(html.contains("rate: _weNum(e.rate, 5) * this.ov.count,"));

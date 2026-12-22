@@ -922,8 +922,6 @@ fn convert_particle_json(
                 ox / canvas_w,
                 1.0 - oy / canvas_h,
             ],
-            "sizeK": WE_PARTICLE_SIZE_FACTOR * 1080.0 / canvas_h,
-            "objAngle": obj_z_angle,
             "maxcount": count,
             "emitter": list("emitter"),
             "initializer": list("initializer"),
@@ -1946,7 +1944,6 @@ mod tests {
         }
         assert_eq!(we["maxcount"], 30);
         assert_eq!(we["emitter"], serde_json::json!([]));
-        assert!((we["sizeK"].as_f64().unwrap() - WE_PARTICLE_SIZE_FACTOR).abs() < 1e-9);
     }
 
     /// A scratch wallpaper directory holding particle files at `particles/`.

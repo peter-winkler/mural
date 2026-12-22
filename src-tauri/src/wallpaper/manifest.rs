@@ -289,7 +289,7 @@ pub struct ParticleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_change: Option<[f64; 8]>,
     /// The WE particle definition itself, simulated by the harness as WE does:
-    /// `{model, sizeK, objAngle, maxcount, emitter, initializer, operator,
+    /// `{model, maxcount, emitter, initializer, operator,
     /// controlpoint, override, starttime}`. `model` maps object-local units
     /// (y up) to UV (y down): `[m00, m01, m10, m11, tx, ty]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

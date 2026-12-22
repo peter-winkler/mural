@@ -364,7 +364,7 @@
     "uniform vec2 uCellScale;",
     "in float aInstAngle;",    // rotation in radians
     "uniform vec2 uViewport;", // canvas W, H
-    "in vec4 aInstAxes;",      // spritetrail: quad x and y axes in NDC
+    "in vec4 aInstAxes;",      // WE sprites and trails: quad x and y axes in NDC
     "in vec2 aInstVRange;",    // rope segment: texture v at its two ends
     "uniform int uTrail;",
     "out vec2 vUv;",
@@ -1651,7 +1651,7 @@
   WeParticleSim.prototype.fill = function (ps, trail, tRatio) {
     if (this.rope) return this._fillRope(ps);
     var inst = ps.instanceData;
-    var m = this.m, pc = this.pc, k = this.def.sizeK, oa = this.def.objAngle || 0;
+    var m = this.m, pc = this.pc;
     var totalFrames = pc.sprCols * pc.sprRows, n = 0;
     // WE's perspective particle camera sits 1000 units in front of the scene
     // with a field of view that makes the z=0 plane match the 2D view, so a
@@ -1671,13 +1671,13 @@
       inst[ib + 13] = 0; inst[ib + 14] = 1;
       inst[ib + 0] = ((m[0] * x + m[1] * y + m[4]) * 2.0 - 1.0) * pf;
       inst[ib + 1] = (1.0 - (m[2] * x + m[3] * y + m[5]) * 2.0) * pf;
-      inst[ib + 2] = this.size[i] * k * pf;
+      inst[ib + 2] = 0; // unused: the axes below size and turn the quad
       inst[ib + 3] = Math.min(Math.max(this.alpha[i], 0), 1);
       inst[ib + 4] = this.r[i]; inst[ib + 5] = this.g[i]; inst[ib + 6] = this.b[i];
       inst[ib + 7] = (pc.isSequence && totalFrames > 1)
         ? Math.floor(life * totalFrames) % totalFrames
         : Math.floor(this.seed[i] * totalFrames);
-      inst[ib + 8] = this.rot[i] + oa;
+      inst[ib + 8] = 0;
       if (trail) {
         // genericparticle TRAILRENDERER: up axis along the local velocity,
         // clamp(speed * length, min, max) long; right axis perpendicular.
@@ -1686,7 +1686,7 @@
         if (spd < 1e-9) continue;
         var tl = Math.max(trail[2], Math.min(spd * trail[0], trail[1]));
         // Half the axis of a quad that is itself half the authored size wide,
-        // like the plain sprites (sizeK): 1227027566's embers measure 11.7 px
+        // like the plain sprites below: 1227027566's embers measure 11.7 px
         // across in WE and here, against 22 at full size.
         var lsz = 0.25 * this.size[i];
         var px_ = -vy / spd * lsz, py_ = vx / spd * lsz;
@@ -1696,6 +1696,18 @@
         inst[ib + 10] = -(m[2] * px_ + m[3] * py_) * 2.0;
         inst[ib + 11] = (m[0] * vx + m[1] * vy) * uk * 2.0;
         inst[ib + 12] = -(m[2] * vx + m[3] * vy) * uk * 2.0;
+      } else {
+        // genericparticle's ComputeParticleTangents: a positive rotation turns
+        // the quad clockwise, against the object's own angle, and the object's
+        // scale and rotation apply after it. The quad is `size` wide and
+        // `size` times the sprite's height over width tall (2065619849's light
+        // shafts); both are halved, as for the trails above.
+        var hsz = 0.25 * this.size[i] * pf;
+        var cr = Math.cos(this.rot[i]) * hsz, sr = Math.sin(this.rot[i]) * hsz;
+        inst[ib + 9]  = (m[0] * cr - m[1] * sr) * 2.0;
+        inst[ib + 10] = -(m[2] * cr - m[3] * sr) * 2.0;
+        inst[ib + 11] = (m[0] * sr + m[1] * cr) * tRatio * 2.0;
+        inst[ib + 12] = -(m[2] * sr + m[3] * cr) * tRatio * 2.0;
       }
       n++;
     }
@@ -1899,9 +1911,11 @@
       if (Math.abs(det) < 1e-12) { trail = null; } else {
         ti = this._trailInv || (this._trailInv = [0, 0, 0, 0]);
         ti[0] = trail[6] / det; ti[1] = -trail[4] / det; ti[2] = -trail[5] / det; ti[3] = trail[3] / det;
-        var tsp = particleSpriteTex[this.layer.id];
-        if (tsp && tsp._w) tRatio = (tsp._h / pc.sprRows) / (tsp._w / pc.sprCols);
       }
+    }
+    if (trail || this.we) {
+      var tsp = particleSpriteTex[this.layer.id];
+      if (tsp && tsp._w) tRatio = (tsp._h / pc.sprRows) / (tsp._w / pc.sprCols);
     }
     if (this.we) { nAlive = this.we.fill(this, trail, tRatio); inst = this.instanceData; }
     else for (var i = 0; i < this.count; i++) {
@@ -1967,7 +1981,7 @@
 
     gl.useProgram(particleProg.prog);
     gl.uniform2f(particleProg.uViewport, W, H);
-    gl.uniform1i(particleProg.uTrail, this.we && this.we.rope ? 2 : (trail ? 1 : 0));
+    gl.uniform1i(particleProg.uTrail, this.we && this.we.rope ? 2 : (trail || this.we ? 1 : 0));
     var refract = !!(pc.we && pc.we.refract && sceneTex);
     gl.uniform1i(particleProg.uRefract, refract ? 1 : 0);
     gl.uniform1f(particleProg.uOverbright, pc.we && pc.we.overbright != null ? pc.we.overbright : 1.0);
