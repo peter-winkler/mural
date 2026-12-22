@@ -1676,7 +1676,10 @@
         var spd = Math.sqrt(vx * vx + vy * vy);
         if (spd < 1e-9) continue;
         var tl = Math.max(trail[2], Math.min(spd * trail[0], trail[1]));
-        var lsz = 0.5 * this.size[i];
+        // Half the axis of a quad that is itself half the authored size wide,
+        // like the plain sprites (sizeK): 1227027566's embers measure 11.7 px
+        // across in WE and here, against 22 at full size.
+        var lsz = 0.25 * this.size[i];
         var px_ = -vy / spd * lsz, py_ = vx / spd * lsz;
         var uk = lsz * tl * tRatio / spd;
         if (pf !== 1) { px_ *= pf; py_ *= pf; uk *= pf; }
