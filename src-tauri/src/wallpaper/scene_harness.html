@@ -1289,11 +1289,12 @@
       z = (Math.random() < 0.5 ? -1 : 1) * _weRand(e.dmin[2], e.dmax[2]) * e.dirs[2];
     } else {
       var r = e.dmin[0] + Math.cbrt(Math.random()) * (e.dmax[0] - e.dmin[0]);
-      var gx = e.dirs[0] > 0 ? _weGauss() * e.dirs[0] : 0;
-      var gy = e.dirs[1] > 0 ? _weGauss() * e.dirs[1] : 0;
-      var gz = e.dirs[2] > 0 ? _weGauss() * e.dirs[2] : 0;
+      // A point on the 3D shell, then scaled by `directions` without
+      // renormalising: "1 0 0" spreads rain across a centre-heavy band, not
+      // two clumps at +-distancemax (1313812430).
+      var gx = _weGauss(), gy = _weGauss(), gz = _weGauss();
       var gn = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
-      x = r * gx / gn; y = r * gy / gn; z = r * gz / gn;
+      x = r * gx / gn * e.dirs[0]; y = r * gy / gn * e.dirs[1]; z = r * gz / gn * e.dirs[2];
       if (e.sign[0]) x = Math.abs(x) * e.sign[0];
       if (e.sign[1]) y = Math.abs(y) * e.sign[1];
       if (e.sign[2]) z = Math.abs(z) * e.sign[2];
