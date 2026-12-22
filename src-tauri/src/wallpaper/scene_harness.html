@@ -1170,7 +1170,8 @@
       lifetime: _weNum(ov.lifetime, 1), count: _weNum(ov.count, 1), rate: Math.max(_weNum(ov.rate, 1), 0),
       brightness: _weNum(ov.brightness, 1),
       color: ov.color != null ? _weVec(ov.color, [255, 255, 255]).map(function (c) { return c / 255; })
-           : (ov.colorn != null ? _weVec(ov.colorn, [1, 1, 1]) : null)
+           : (ov.colorn != null ? _weVec(ov.colorn, [1, 1, 1]) : null),
+      recolor: ov.color == null
     };
     // Scripted overrides (`{"script": ..., "value": ...}`) are re-evaluated
     // every frame; a colour reaches the particles born from then on.
@@ -1317,7 +1318,15 @@
     this.alpha0[i] *= ov.alpha;
     this.size0[i] *= ov.size;
     this.vx[i] *= ov.speed; this.vy[i] *= ov.speed; this.vz[i] *= ov.speed;
-    if (ov.color) { this.r0[i] = ov.color[0]; this.g0[i] = ov.color[1]; this.b0[i] = ov.color[2]; }
+    if (ov.color) {
+      // `colorn` recolours: its hue and saturation with the particle's own
+      // brightness (its strongest channel). WE draws the brown light shafts
+      // of 2788765478 and 3305786102 under a white colorn as a dim neutral
+      // grey, neither full white (replacing) nor brown (multiplying).
+      // The older `color` replaces.
+      var cv = ov.recolor ? Math.max(this.r0[i], this.g0[i], this.b0[i]) : 1;
+      this.r0[i] = cv * ov.color[0]; this.g0[i] = cv * ov.color[1]; this.b0[i] = cv * ov.color[2];
+    }
     if (ov.brightness !== 1) { this.r0[i] *= ov.brightness; this.g0[i] *= ov.brightness; this.b0[i] *= ov.brightness; }
     if (!(this.life[i] > 0)) return true;
     this.alive[i] = 1;
