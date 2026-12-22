@@ -214,6 +214,38 @@ fn resolve_user_bindings(v: &mut serde_json::Value, props: &HashMap<String, WePr
     }
 }
 
+/// The project's property values as scene scripts see them in
+/// `engine.userProperties`. Combo values are stored as strings ("1"), but
+/// scripts compare them as numbers (2911866381's `timeofday != 0`), so a
+/// string holding a finite number becomes that number; colours ("r g b") and
+/// text stay strings. Properties without a value are left out.
+fn script_user_properties(
+    props: &HashMap<String, WeProperty>,
+) -> serde_json::Map<String, serde_json::Value> {
+    props
+        .iter()
+        .filter_map(|(name, prop)| {
+            let value = match prop.value.as_ref()? {
+                serde_json::Value::String(s) => s
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| {
+                        if n.fract() == 0.0 && n.abs() < 1e15 {
+                            serde_json::Value::from(n as i64)
+                        } else {
+                            serde_json::Value::from(n)
+                        }
+                    })
+                    .unwrap_or_else(|| serde_json::Value::String(s.clone())),
+                other => other.clone(),
+            };
+            Some((name.clone(), value))
+        })
+        .collect()
+}
+
 /// A plain string, or the `value` of a user-bound `{"user": ..., "value": ...}`
 /// (2426410957's floor colour; read as absent, it drew white).
 fn we_value_str(v: &serde_json::Value) -> Option<&str> {
@@ -1087,6 +1119,12 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
         media: false,
         disable_dmabuf: false,
         script_layers,
+        user_properties: project
+            .general
+            .as_ref()
+            .and_then(|g| g.properties.as_ref())
+            .map(script_user_properties)
+            .unwrap_or_default(),
         properties,
         loop_video: true,
         fit: VideoFit::Cover,
@@ -1896,6 +1934,24 @@ pub(super) fn crop_to_sprite_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_user_properties_coerce_numeric_strings_only() {
+        let props: HashMap<String, WeProperty> = serde_json::from_value(serde_json::json!({
+            "timeofday": {"type": "combo", "value": "2"},
+            "rain": {"type": "bool", "value": true},
+            "tint": {"type": "color", "value": "0.5 0.25 1"},
+            "speed": {"type": "slider", "value": 0.75},
+            "label": {"type": "text"}
+        }))
+        .unwrap();
+        let user = script_user_properties(&props);
+        assert_eq!(user.get("timeofday"), Some(&serde_json::json!(2)));
+        assert_eq!(user.get("rain"), Some(&serde_json::json!(true)));
+        assert_eq!(user.get("tint"), Some(&serde_json::json!("0.5 0.25 1")));
+        assert_eq!(user.get("speed"), Some(&serde_json::json!(0.75)));
+        assert!(!user.contains_key("label"));
+    }
 
     #[test]
     fn script_layers_are_the_objects_scripts_name() {

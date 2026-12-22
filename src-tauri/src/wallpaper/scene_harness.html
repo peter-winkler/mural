@@ -87,6 +87,8 @@
   var PROP_VALS = {{PROPERTY_VALUES_JSON}};
   // Scene objects scripts look up by name (thisScene.getLayer).
   var SCRIPT_LAYERS = {{SCRIPT_LAYERS_JSON}};
+  // The project's user property values (engine.userProperties).
+  var USER_PROPERTIES = {{USER_PROPERTIES_JSON}};
 
   // ── WebGL init ───────────────────────────────────────────────────────────────
 
@@ -2472,7 +2474,7 @@
     };
     var audioBufs = [];
     var engine = {
-      frametime: 0, runtime: 0, timeOfDay: 0, userProperties: {},
+      frametime: 0, runtime: 0, timeOfDay: 0, userProperties: Object.assign({}, USER_PROPERTIES),
       AUDIO_RESOLUTION_16: 16, AUDIO_RESOLUTION_32: 32, AUDIO_RESOLUTION_64: 64,
       screenResolution: new Vec2(0, 0), canvasSize: new Vec2(0, 0),
       isDesktopDevice: function () { return true; }, isMobileDevice: function () { return false; },

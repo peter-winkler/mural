@@ -82,6 +82,7 @@ pub fn convert_web(we_dir: &Path, project: &WeProject) -> Result<ConversionResul
         media: false,
         disable_dmabuf: false,
         script_layers: Vec::new(),
+        user_properties: Default::default(),
         properties,
         loop_video: true,
         fit: VideoFit::Cover,

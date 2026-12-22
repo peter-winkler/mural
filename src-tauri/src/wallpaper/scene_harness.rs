@@ -49,6 +49,10 @@ pub fn generate_scene_harness(manifest: &MuralManifest, wallpaper_dir: &Path) ->
             "{{SCRIPT_LAYERS_JSON}}",
             &serde_json::to_string(&manifest.script_layers).unwrap_or_else(|_| "[]".into()),
         )
+        .replace(
+            "{{USER_PROPERTIES_JSON}}",
+            &serde_json::to_string(&manifest.user_properties).unwrap_or_else(|_| "{}".into()),
+        )
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
         .replace("{{CAMERA_SHAKE_JSON}}", &camera_shake_json(manifest))
@@ -141,6 +145,10 @@ pub fn generate_preview_harness(manifest: &MuralManifest, wallpaper_dir: &Path) 
         .replace(
             "{{SCRIPT_LAYERS_JSON}}",
             &serde_json::to_string(&manifest.script_layers).unwrap_or_else(|_| "[]".into()),
+        )
+        .replace(
+            "{{USER_PROPERTIES_JSON}}",
+            &serde_json::to_string(&manifest.user_properties).unwrap_or_else(|_| "{}".into()),
         )
         .replace("{{SCENE_SIZE_JSON}}", &scene_size_json(manifest))
         .replace("{{LEGACY_BLOOM_JSON}}", &legacy_bloom_json(manifest))
@@ -970,6 +978,7 @@ mod tests {
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
+            user_properties: Default::default(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -1217,6 +1226,25 @@ mod tests {
             !html.contains("{{LAYER_CONFIG_JSON}}"),
             "placeholder not replaced"
         );
+    }
+
+    #[test]
+    fn test_user_properties_reach_the_harness() {
+        let dir = std::env::temp_dir().join("mural_scene_user_properties_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut manifest = empty_scene();
+        let html = generate_scene_harness(&manifest, &dir).unwrap();
+        assert!(html.contains("var USER_PROPERTIES = {};"));
+
+        manifest
+            .user_properties
+            .insert("timeofday".into(), serde_json::json!(0));
+        for html in [
+            generate_scene_harness(&manifest, &dir).unwrap(),
+            generate_preview_harness(&manifest, &dir).unwrap(),
+        ] {
+            assert!(html.contains(r#"var USER_PROPERTIES = {"timeofday":0};"#));
+        }
     }
 
     #[test]
@@ -1726,6 +1754,7 @@ void main() {
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
+            user_properties: Default::default(),
             properties: std::collections::HashMap::new(),
             loop_video: true,
             fit: crate::wallpaper::manifest::VideoFit::Cover,
@@ -1964,6 +1993,7 @@ void main() {
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
+            user_properties: Default::default(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,
@@ -2123,6 +2153,7 @@ void main() {
             media: false,
             disable_dmabuf: false,
             script_layers: Vec::new(),
+            user_properties: Default::default(),
             properties: HashMap::new(),
             loop_video: true,
             fit: VideoFit::Cover,

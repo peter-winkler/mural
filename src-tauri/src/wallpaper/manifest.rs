@@ -869,6 +869,10 @@ pub struct MuralManifest {
     /// Converted WE scenes only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub script_layers: Vec<serde_json::Value>,
+    /// The WE project's user property values by name, which scene scripts
+    /// read as `engine.userProperties`. Converted WE scenes only.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub user_properties: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     pub properties: HashMap<String, PropertyDef>,
 
