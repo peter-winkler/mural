@@ -366,6 +366,9 @@ fn build_layer_config_json(manifest: &MuralManifest) -> Result<String> {
         if let Some(a) = &layer.opacity_animation {
             entry["opacityAnim"] = serde_json::to_value(a)?;
         }
+        if let Some(src) = &layer.opacity_script {
+            entry["opacityScript"] = serde_json::json!(src);
+        }
 
         // iChannel inputs: split into FBO layer-ID refs and static file refs.
         // Layer IDs never contain dots; filenames always do (e.g. ".png").
@@ -1071,6 +1074,7 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: id.to_string(),
             name: id.to_string(),
             layer_type: LayerType::Shader,
@@ -1104,6 +1108,7 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: id.to_string(),
             name: id.to_string(),
             layer_type: LayerType::Color,
@@ -1137,6 +1142,7 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: id.to_string(),
             name: id.to_string(),
             layer_type: LayerType::Image,
@@ -1170,6 +1176,7 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: id.to_string(),
             name: id.to_string(),
             layer_type: LayerType::Video,
@@ -1295,6 +1302,23 @@ mod tests {
     }
 
     #[test]
+    fn test_opacity_script_reaches_layer_config() {
+        // 2164591875: the night layer's alpha is a SceneScript on timeOfDay.
+        let mut manifest = empty_scene();
+        let mut layer = image_layer("night", "night.png");
+        layer.opacity_script = Some("export function update(v) { return 0; }".to_string());
+        manifest.layers.push(layer);
+        manifest.layers.push(image_layer("day", "day.png"));
+        let value: serde_json::Value =
+            serde_json::from_str(&build_layer_config_json(&manifest).unwrap()).unwrap();
+        assert_eq!(
+            value[0]["opacityScript"],
+            "export function update(v) { return 0; }"
+        );
+        assert!(value[1].get("opacityScript").is_none(), "{value}");
+    }
+
+    #[test]
     fn test_pass_input_scales_reach_layer_config() {
         // WE's half/quarter-res effect fbos: the harness sizes a pass's render
         // target from the next pass's `input_scales`, so the manifest value
@@ -1402,6 +1426,7 @@ mod tests {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: "img".to_string(),
             name: "Image".to_string(),
             layer_type: LayerType::Image,
@@ -1989,6 +2014,7 @@ void main() {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: "clock".to_string(),
             name: "Clock".to_string(),
             layer_type: LayerType::Text,
@@ -2035,6 +2061,7 @@ void main() {
             property_scripts: Default::default(),
             property_animations: Default::default(),
             opacity_animation: None,
+            opacity_script: None,
             id: "date".to_string(),
             name: "Date".to_string(),
             layer_type: LayerType::Text,

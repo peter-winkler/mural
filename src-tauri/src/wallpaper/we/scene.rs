@@ -750,6 +750,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                 property_scripts: Default::default(),
                                 property_animations: Default::default(),
                                 opacity_animation: obj.alpha.animation.clone(),
+                                opacity_script: obj.alpha.script.clone(),
                                 id: layer_id.clone(),
                                 name: obj_name.clone(),
                                 layer_type,
@@ -892,6 +893,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                                     property_scripts: first_pass.property_scripts.clone(),
                                     property_animations: first_pass.property_animations.clone(),
                                     opacity_animation: None,
+                                    opacity_script: None,
                                     loop_video: true,
                                     fit: VideoFit::Cover,
                                     muted: false,
@@ -938,6 +940,7 @@ pub fn convert_scene(we_dir: &Path, project: &WeProject) -> Result<ConversionRes
                         // input to its effects; the last effect is what is drawn.
                         layers[last].opacity = std::mem::replace(&mut layers[img].opacity, 1.0);
                         layers[last].opacity_animation = layers[img].opacity_animation.take();
+                        layers[last].opacity_script = layers[img].opacity_script.take();
                         // colorBlendMode composites the finished layer too.
                         if layers[img].blend_mode != BlendMode::Normal {
                             layers[last].blend_mode = std::mem::take(&mut layers[img].blend_mode);
@@ -1630,6 +1633,7 @@ pub fn extract_shader_layer(
         property_scripts,
         property_animations,
         opacity_animation: None,
+        opacity_script: None,
         loop_video: true,
         fit: VideoFit::Cover,
         muted: false,
@@ -1779,6 +1783,7 @@ pub fn convert_text_object(
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: None,
+        opacity_script: None,
         id: layer_id.to_string(),
         name: obj_name.to_string(),
         layer_type: LayerType::Text,
@@ -1829,6 +1834,7 @@ fn clear_color_layer(general: &WeSceneGeneral) -> Option<LayerDef> {
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: None,
+        opacity_script: None,
         id: "clearcolor".into(),
         name: "Clear colour".into(),
         layer_type: LayerType::Color,
@@ -1925,6 +1931,7 @@ mod tests {
             property_scripts: HashMap::new(),
             property_animations: HashMap::new(),
             opacity_animation: None,
+            opacity_script: None,
             loop_video: true,
             fit: VideoFit::Cover,
             muted: false,

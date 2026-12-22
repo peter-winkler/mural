@@ -2577,6 +2577,25 @@
         }
       });
     });
+    // A drawn layer's scripted alpha (2164591875's night layer fades in by
+    // engine.timeOfDay): update(value) sets the layer's opacity each frame.
+    LAYERS.forEach(function (l) {
+      if (!l.opacityScript) return;
+      var stand = { name: l.id, alpha: l.opacity, visible: l.visible, getParent: function () { return null; } };
+      var apply = function (v) {
+        if (typeof v === "object" && v) v = v.x;
+        if (isFinite(+v)) l.opacity = Math.min(Math.max(+v, 0), 1);
+      };
+      try {
+        var mod = compile(l.opacityScript, stand);
+        if (typeof mod.init === "function") apply(mod.init(l.opacity));
+        if (typeof mod.update === "function") {
+          objectScripts.push({ obj: stand, field: "alpha", mod: mod, layer: l });
+        }
+      } catch (e) {
+        console.warn("[mural/scene] alpha script for " + l.id + " failed to load: " + e);
+      }
+    });
 
     var running = [];
     for (var key in PROP_META) {
@@ -2621,6 +2640,10 @@
           try {
             var ov = os.mod.update(os.obj[os.field]);
             if (ov !== undefined && ov !== null) os.obj[os.field] = ov;
+            if (os.layer && ov !== undefined && ov !== null) {
+              var a = typeof ov === "object" ? ov.x : ov;
+              if (isFinite(+a)) os.layer.opacity = Math.min(Math.max((os.obj.alpha = +a), 0), 1);
+            }
           } catch (e) {
             console.warn("[mural/scene] script for " + os.obj.name + "." + os.field + " stopped: " + e);
             objectScripts.splice(oi, 1);

@@ -771,6 +771,7 @@ pub fn convert_particle_object(
         property_scripts: Default::default(),
         property_animations: Default::default(),
         opacity_animation: obj.alpha.animation.clone(),
+        opacity_script: obj.alpha.script.clone(),
         id: layer_id.to_string(),
         name: obj_name.to_string(),
         layer_type: LayerType::Particle,

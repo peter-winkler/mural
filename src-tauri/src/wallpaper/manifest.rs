@@ -514,6 +514,10 @@ pub struct LayerDef {
     /// Keyframe track for `opacity` (one channel), replacing it while it plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity_animation: Option<KeyframeTrack>,
+    /// SceneScript module whose `update(value)` sets `opacity` each frame
+    /// (a WE object's scripted alpha). Converted WE scenes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity_script: Option<String>,
     /// Loop the video (video layers only).
     #[serde(default = "default_true")]
     pub loop_video: bool,

@@ -38,6 +38,9 @@ pub struct WeScalar {
     /// The fixed, bound-default or animation-start value.
     pub value: Option<f64>,
     pub animation: Option<crate::wallpaper::manifest::KeyframeTrack>,
+    /// A SceneScript module (`{"script", "value"}`) whose `update(value)`
+    /// returns the value each frame.
+    pub script: Option<String>,
 }
 
 impl WeScalar {
@@ -45,6 +48,7 @@ impl WeScalar {
         WeScalar {
             value: Some(v),
             animation: None,
+            script: None,
         }
     }
 }
@@ -55,6 +59,7 @@ impl<'de> Deserialize<'de> for WeScalar {
         Ok(WeScalar {
             value: we_value_to_f64(&v),
             animation: super::animation::parse_we_animation(&v).filter(|t| t.channels.len() == 1),
+            script: v.get("script").and_then(|s| s.as_str()).map(str::to_string),
         })
     }
 }
@@ -385,6 +390,21 @@ pub fn classify_we_object(obj: &WeObject) -> WeObjectType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_keeps_its_scenescript() {
+        let a: WeScalar = serde_json::from_str(
+            r#"{"script":"export function update(v) { return v; }","value":1.0}"#,
+        )
+        .unwrap();
+        assert_eq!(a.value, Some(1.0));
+        assert_eq!(
+            a.script.as_deref(),
+            Some("export function update(v) { return v; }")
+        );
+        let b: WeScalar = serde_json::from_str("0.5").unwrap();
+        assert_eq!((b.value, b.script), (Some(0.5), None));
+    }
 
     #[test]
     fn editor_quirks_in_numbers_parse() {
