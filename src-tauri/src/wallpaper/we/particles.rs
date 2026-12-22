@@ -16,7 +16,9 @@ pub(super) const WE_PARTICLE_SIZE_FACTOR: f64 = 0.5;
 /// Convert a WE particle object to a Mural Particle layer.
 ///
 /// Parses the WE particle JSON and generates a `ParticleConfig` plus a
-/// procedural GLSL fragment shader that simulates the particles.
+/// procedural GLSL fragment shader that simulates the particles. The scene
+/// converts objects with `convert_particle_system`, which adds child systems.
+#[cfg(test)]
 pub fn convert_particle_object(
     particle_val: &serde_json::Value,
     obj: &super::types::WeObject,
@@ -29,6 +31,256 @@ pub fn convert_particle_object(
     canvas_w: f64,
     canvas_h: f64,
 ) -> Option<LayerDef> {
+    let particle_json = load_particle_json(particle_val, obj_name, pkg, we_dir, warnings)?;
+    convert_particle_json(
+        &particle_json,
+        obj,
+        layer_id,
+        obj_name,
+        pkg,
+        we_dir,
+        dest,
+        warnings,
+        canvas_w,
+        canvas_h,
+    )
+}
+
+/// How many levels of static child systems are converted below an object's
+/// own system.
+const MAX_CHILD_DEPTH: usize = 4;
+
+/// Where a converted particle object's layers are written and read from.
+pub struct ParticleContext<'a> {
+    pub pkg: &'a mut PkgArchive,
+    pub we_dir: &'a Path,
+    pub dest: &'a Path,
+    pub warnings: &'a mut Vec<String>,
+    pub canvas_w: f64,
+    pub canvas_h: f64,
+}
+
+/// Convert a WE particle object with its static child systems: the object's
+/// own layer first (id `layer_id`), each static child's layer right after its
+/// parent's, depth first (`<parent id>-child-<n>`, n its index in the
+/// parent's `children`). Empty when the object's own system is not
+/// converted. Event-driven children are left out, with one warning.
+pub fn convert_particle_system(
+    particle_val: &serde_json::Value,
+    obj: &super::types::WeObject,
+    layer_id: &str,
+    obj_name: &str,
+    ctx: &mut ParticleContext,
+) -> Vec<LayerDef> {
+    let mut layers = Vec::new();
+    let Some(json) = load_particle_json(particle_val, obj_name, ctx.pkg, ctx.we_dir, ctx.warnings)
+    else {
+        return layers;
+    };
+    let Some(layer) = convert_particle_json(
+        &json,
+        obj,
+        layer_id,
+        obj_name,
+        ctx.pkg,
+        ctx.we_dir,
+        ctx.dest,
+        ctx.warnings,
+        ctx.canvas_w,
+        ctx.canvas_h,
+    ) else {
+        return layers;
+    };
+    layers.push(layer);
+    let mut ancestors: Vec<String> = particle_val
+        .as_str()
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    let mut not_converted = 0;
+    convert_static_children(
+        &json,
+        obj,
+        layer_id,
+        obj_name,
+        1,
+        &mut ancestors,
+        &mut not_converted,
+        &mut layers,
+        ctx,
+    );
+    if not_converted > 0 {
+        ctx.warnings.push(format!(
+            "Particle '{obj_name}': {not_converted} event-driven child system(s) not converted"
+        ));
+    }
+    layers
+}
+
+/// Convert the static children of one system (at nesting `depth`, 1 for the
+/// object's own children) and theirs, appending their layers.
+#[allow(clippy::too_many_arguments)]
+fn convert_static_children(
+    particle_json: &serde_json::Value,
+    obj: &super::types::WeObject,
+    layer_id: &str,
+    name: &str,
+    depth: usize,
+    ancestors: &mut Vec<String>,
+    not_converted: &mut usize,
+    layers: &mut Vec<LayerDef>,
+    ctx: &mut ParticleContext,
+) {
+    let (children, events) = static_children(particle_json, obj, ctx.canvas_w, ctx.canvas_h);
+    *not_converted += events;
+    for (n, path, child_obj) in children {
+        // A system that (directly or not) contains itself would never end;
+        // a chain deeper than the cap is cut there.
+        if ancestors.contains(&path) || depth > MAX_CHILD_DEPTH {
+            ctx.warnings.push(format!(
+                "Particle '{name}': child system '{path}' nests itself or deeper than {MAX_CHILD_DEPTH} levels, not converted"
+            ));
+            continue;
+        }
+        let child_id = format!("{layer_id}-child-{n}");
+        let stem = Path::new(&path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone());
+        let child_name = format!("{name} / {stem}");
+        let path_val = serde_json::Value::String(path.clone());
+        let Some(json) =
+            load_particle_json(&path_val, &child_name, ctx.pkg, ctx.we_dir, ctx.warnings)
+        else {
+            continue;
+        };
+        let Some(layer) = convert_particle_json(
+            &json,
+            &child_obj,
+            &child_id,
+            &child_name,
+            ctx.pkg,
+            ctx.we_dir,
+            ctx.dest,
+            ctx.warnings,
+            ctx.canvas_w,
+            ctx.canvas_h,
+        ) else {
+            continue;
+        };
+        layers.push(layer);
+        ancestors.push(path);
+        convert_static_children(
+            &json,
+            &child_obj,
+            &child_id,
+            &child_name,
+            depth + 1,
+            ancestors,
+            not_converted,
+            layers,
+            ctx,
+        );
+        ancestors.pop();
+    }
+}
+
+/// The static child systems of a particle definition, as (index in
+/// `children`, particle file path, the object each runs as), and how many
+/// other (event-driven) children there are. WE spawns a static child once at
+/// its parent's origin, with the entry's origin/angles/scale as its local
+/// transform; an absent or null `type` is static.
+pub fn static_children(
+    particle_json: &serde_json::Value,
+    obj: &super::types::WeObject,
+    canvas_w: f64,
+    canvas_h: f64,
+) -> (Vec<(usize, String, super::types::WeObject)>, usize) {
+    let mut statics = Vec::new();
+    let mut events = 0;
+    let entries = particle_json.get("children").and_then(|v| v.as_array());
+    for (n, entry) in entries.into_iter().flatten().enumerate() {
+        let is_static = match entry.get("type") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(t) => t.as_str() == Some("static"),
+        };
+        if !is_static {
+            events += 1;
+            continue;
+        }
+        let Some(path) = entry.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let mut child = compose_child_transform(obj, entry, canvas_w, canvas_h);
+        child.instanceoverride = child_instance_override(obj, entry);
+        statics.push((n, path.to_string(), child));
+    }
+    (statics, events)
+}
+
+/// The instance overrides (count, rate, size, speed, alpha, lifetime,
+/// colorn, ... and their scripts) a static child system runs with: all of
+/// its parent's. The one place this is decided.
+fn child_instance_override(
+    parent: &super::types::WeObject,
+    _child_entry: &serde_json::Value,
+) -> serde_json::Value {
+    parent.instanceoverride.clone()
+}
+
+/// The parent object with a child entry's local transform composed in
+/// (parent * child): the child's origin is placed through the parent's scale
+/// and rotation, scales multiply and z angles add, so the child's model
+/// matrix equals the parent's times the child's local one. A child entry
+/// without origin, scale or angles gets exactly the parent's transform.
+///
+/// A rotated child under a non-uniformly scaled parent shears, which
+/// origin/scale/angle cannot express; scales are then still multiplied
+/// componentwise and angles added, an approximation.
+fn compose_child_transform(
+    parent: &super::types::WeObject,
+    entry: &serde_json::Value,
+    canvas_w: f64,
+    canvas_h: f64,
+) -> super::types::WeObject {
+    let mut child = parent.clone();
+    let local = |k: &str| entry.get(k).and_then(parse_we_vec3);
+    let (c_origin, c_scale, c_angles) = (local("origin"), local("scale"), local("angles"));
+    if c_origin.is_none() && c_scale.is_none() && c_angles.is_none() {
+        return child;
+    }
+    // The parent's transform as convert_particle_json reads it.
+    let [ox, oy, oz] =
+        parse_we_vec3(&parent.origin).unwrap_or([canvas_w / 2.0, canvas_h / 2.0, 0.0]);
+    let [sx, sy, sz] = parse_we_vec3(&parent.scale).unwrap_or([1.0, 1.0, 1.0]);
+    let [ax, ay, az] = parse_we_vec3(&parent.angles).unwrap_or([0.0, 0.0, 0.0]);
+    let [cx, cy, cz] = c_origin.unwrap_or([0.0, 0.0, 0.0]);
+    let [csx, csy, csz] = c_scale.unwrap_or([1.0, 1.0, 1.0]);
+    let [cax, cay, caz] = c_angles.unwrap_or([0.0, 0.0, 0.0]);
+    // world = origin + Rz(az) * (scale ∘ local), WE y-up, CCW positive.
+    let (cos_a, sin_a) = (az.cos(), az.sin());
+    let (lx, ly) = (cx * sx, cy * sy);
+    let v3 = |[x, y, z]: [f64; 3]| serde_json::Value::String(format!("{x} {y} {z}"));
+    child.origin = v3([
+        ox + lx * cos_a - ly * sin_a,
+        oy + lx * sin_a + ly * cos_a,
+        oz + cz * sz,
+    ]);
+    child.scale = v3([sx * csx, sy * csy, sz * csz]);
+    child.angles = v3([ax + cax, ay + cay, az + caz]);
+    child
+}
+
+/// The particle definition a particle value names: a path into the pkg, the
+/// wallpaper directory or Wallpaper Engine's assets (the lookup materials
+/// use), or the definition itself inline.
+fn load_particle_json(
+    particle_val: &serde_json::Value,
+    obj_name: &str,
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<serde_json::Value> {
     // Parse particle JSON - WE stores a path to a .json file or inline data
     let particle_json = if let Some(s) = particle_val.as_str() {
         // It's a path to a particle file in the pkg
@@ -45,7 +297,13 @@ pub fn convert_particle_object(
             },
             _ => {
                 // Try filesystem
-                let fs_path = we_dir.join(s);
+                // Then the wallpaper directory, then WE's assets.
+                let fs_path = std::iter::once(we_dir.join(s))
+                    .chain(
+                        super::assets::find_we_assets_dir().and_then(|d| Some(d.parent()?.join(s))),
+                    )
+                    .find(|p| p.exists())
+                    .unwrap_or_else(|| we_dir.join(s));
                 if fs_path.exists() {
                     match std::fs::read_to_string(&fs_path) {
                         Ok(content) => match serde_json::from_str(&content) {
@@ -78,7 +336,23 @@ pub fn convert_particle_object(
     } else {
         particle_val.clone()
     };
+    Some(particle_json)
+}
 
+/// Convert a loaded WE particle definition to a Mural Particle layer.
+#[allow(clippy::too_many_arguments)]
+fn convert_particle_json(
+    particle_json: &serde_json::Value,
+    obj: &super::types::WeObject,
+    layer_id: &str,
+    obj_name: &str,
+    pkg: &mut PkgArchive,
+    we_dir: &Path,
+    dest: &Path,
+    warnings: &mut Vec<String>,
+    canvas_w: f64,
+    canvas_h: f64,
+) -> Option<LayerDef> {
     // Helper: find an initializer entry by name
     let find_init = |name: &str| -> Option<&serde_json::Value> {
         particle_json
@@ -286,7 +560,7 @@ pub fn convert_particle_object(
     // Color gradient from colorrandom initializer or legacy keys.
     // Apply inst_alpha (overall opacity scale) and inst_colorn (color override) on top.
     let color_gradient = {
-        let mut grad = extract_color_gradient(&particle_json);
+        let mut grad = extract_color_gradient(particle_json);
         if let Some([cr, cg, cb]) = inst_colorn {
             // colorn replaces the RGB of every gradient stop; alpha is preserved.
             for stop in &mut grad {
@@ -343,7 +617,7 @@ pub fn convert_particle_object(
         .unwrap_or(false);
 
     // Sprite texture — extracted from the material referenced by the particle JSON
-    let sprite = extract_sprite(pkg, we_dir, dest, layer_id, &particle_json, warnings);
+    let sprite = extract_sprite(pkg, we_dir, dest, layer_id, particle_json, warnings);
 
     // Blending mode from the particle material JSON.
     // "translucent" = standard alpha-over compositing; anything else = additive.
@@ -1673,6 +1947,281 @@ mod tests {
         assert_eq!(we["maxcount"], 30);
         assert_eq!(we["emitter"], serde_json::json!([]));
         assert!((we["sizeK"].as_f64().unwrap() - WE_PARTICLE_SIZE_FACTOR).abs() < 1e-9);
+    }
+
+    /// A scratch wallpaper directory holding particle files at `particles/`.
+    fn child_fixture(
+        name: &str,
+        files: &[(&str, serde_json::Value)],
+    ) -> (std::path::PathBuf, PkgArchive) {
+        let tmp = std::env::temp_dir().join(format!("mural_test_particle_children_{name}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("particles")).unwrap();
+        std::fs::create_dir_all(tmp.join("dest")).unwrap();
+        for (file, json) in files {
+            std::fs::write(tmp.join("particles").join(file), json.to_string()).unwrap();
+        }
+        let pkg = make_empty_pkg(&tmp.join("scene.pkg"));
+        (tmp, pkg)
+    }
+
+    fn particle_obj(extra: serde_json::Value) -> super::super::types::WeObject {
+        let mut v = serde_json::json!({"id": 18, "name": "Ember", "visible": true,
+            "particle": "particles/ember.json"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn convert_system(
+        tmp: &std::path::Path,
+        pkg: &mut PkgArchive,
+        obj: &super::super::types::WeObject,
+        warnings: &mut Vec<String>,
+    ) -> Vec<LayerDef> {
+        let dest = tmp.join("dest");
+        let mut ctx = ParticleContext {
+            pkg,
+            we_dir: tmp,
+            dest: &dest,
+            warnings,
+            canvas_w: 1920.0,
+            canvas_h: 1080.0,
+        };
+        convert_particle_system(
+            &serde_json::json!("particles/ember.json"),
+            obj,
+            "obj-18",
+            "Ember",
+            &mut ctx,
+        )
+    }
+
+    fn model_of(layer: &LayerDef) -> Vec<f64> {
+        let we = layer.particle_config.as_ref().unwrap().we.as_ref().unwrap();
+        serde_json::from_value(we["model"].clone()).unwrap()
+    }
+
+    #[test]
+    fn static_child_becomes_the_next_layer() {
+        let (tmp, mut pkg) = child_fixture(
+            "static",
+            &[
+                (
+                    "ember.json",
+                    serde_json::json!({"count": 10,
+                "children": [{"id": 12, "name": "particles/emberglow.json"}]}),
+                ),
+                ("emberglow.json", serde_json::json!({"count": 3})),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let layers = convert_system(
+            &tmp,
+            &mut pkg,
+            &particle_obj(serde_json::json!({})),
+            &mut warnings,
+        );
+        let ids: Vec<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["obj-18", "obj-18-child-0"]);
+        assert_eq!(super::super::helpers::sanitize_layer_id(ids[1]), ids[1]);
+        assert_eq!(layers[1].name, "Ember / emberglow");
+        assert_eq!(layers[1].particle_config.as_ref().unwrap().count, 3);
+        assert!(
+            !warnings.iter().any(|w| w.contains("child system")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn child_transform_composes_with_the_parents() {
+        let parent = particle_obj(serde_json::json!({"origin": "960 540 0", "scale": "2 2 1",
+            "angles": format!("0 0 {}", std::f64::consts::FRAC_PI_2)}));
+        let entry = serde_json::json!({"name": "particles/glow.json", "origin": "100 50 0",
+            "scale": "0.5 0.5 1", "angles": "0 0 0.3"});
+        let (children, events) = static_children(
+            &serde_json::json!({"children": [entry]}),
+            &parent,
+            1920.0,
+            1080.0,
+        );
+        assert_eq!(events, 0);
+        let child = &children[0].2;
+        // (100, 50) scaled by 2 and turned 90 degrees CCW (y up) is (-100, 200).
+        let [x, y, _] = parse_we_vec3(&child.origin).unwrap();
+        assert!(
+            (x - 860.0).abs() < 1e-9 && (y - 740.0).abs() < 1e-9,
+            "{x} {y}"
+        );
+
+        let (tmp, mut pkg) = child_fixture(
+            "transform",
+            &[
+                (
+                    "ember.json",
+                    serde_json::json!({"count": 10, "children": [entry]}),
+                ),
+                ("glow.json", serde_json::json!({"count": 3})),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let layers = convert_system(&tmp, &mut pkg, &parent, &mut warnings);
+        let (pm, cm) = (model_of(&layers[0]), model_of(&layers[1]));
+        let apply = |m: &[f64], [px, py]: [f64; 2]| {
+            [m[0] * px + m[1] * py + m[4], m[2] * px + m[3] * py + m[5]]
+        };
+        // A point in the child's space lands where the parent's model puts
+        // the child's local transform of it.
+        let (ca, cs) = (0.3f64, 0.5);
+        for p in [[0.0, 0.0], [10.0, 0.0], [0.0, -7.0], [3.0, 4.0]] {
+            let local = [
+                100.0 + cs * (p[0] * ca.cos() - p[1] * ca.sin()),
+                50.0 + cs * (p[0] * ca.sin() + p[1] * ca.cos()),
+            ];
+            let (want, got) = (apply(&pm, local), apply(&cm, p));
+            assert!(
+                (want[0] - got[0]).abs() < 1e-9 && (want[1] - got[1]).abs() < 1e-9,
+                "{p:?}: {want:?} vs {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn child_without_transform_runs_as_its_parent() {
+        let parent = particle_obj(
+            serde_json::json!({"origin": {"script": "x", "value": "1 2 3"},
+            "scale": "-2 1 1", "angles": "0 0 0.5", "instanceoverride": {"count": 0.5, "alpha": {"script": "y", "value": 1}}}),
+        );
+        let (children, _) = static_children(
+            &serde_json::json!({"children": [{"name": "particles/glow.json", "type": null}]}),
+            &parent,
+            1920.0,
+            1080.0,
+        );
+        let child = &children[0].2;
+        assert_eq!(child.origin, parent.origin);
+        assert_eq!(child.scale, parent.scale);
+        assert_eq!(child.angles, parent.angles);
+        assert_eq!(child.instanceoverride, parent.instanceoverride);
+    }
+
+    #[test]
+    fn event_children_are_left_out_with_one_warning() {
+        let (tmp, mut pkg) = child_fixture(
+            "events",
+            &[
+                (
+                    "ember.json",
+                    serde_json::json!({"count": 10, "children": [
+                {"name": "particles/glow.json", "type": "eventspawn"},
+                {"name": "particles/glow.json", "type": "eventdeath"},
+                {"name": "particles/glow.json", "type": "static"},
+                {"name": "particles/glow.json", "type": "eventfollow"}]}),
+                ),
+                ("glow.json", serde_json::json!({"count": 3})),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let layers = convert_system(
+            &tmp,
+            &mut pkg,
+            &particle_obj(serde_json::json!({})),
+            &mut warnings,
+        );
+        let ids: Vec<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["obj-18", "obj-18-child-2"]);
+        let event: Vec<&String> = warnings
+            .iter()
+            .filter(|w| w.contains("event-driven"))
+            .collect();
+        assert_eq!(
+            event,
+            ["Particle 'Ember': 3 event-driven child system(s) not converted"]
+        );
+    }
+
+    #[test]
+    fn self_referencing_children_terminate() {
+        let (tmp, mut pkg) = child_fixture(
+            "cycle",
+            &[
+                (
+                    "ember.json",
+                    serde_json::json!({"count": 10, "children": [{"name": "particles/a.json"}]}),
+                ),
+                (
+                    "a.json",
+                    serde_json::json!({"count": 2, "children": [{"name": "particles/a.json"}, {"name": "particles/ember.json"}]}),
+                ),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let layers = convert_system(
+            &tmp,
+            &mut pkg,
+            &particle_obj(serde_json::json!({})),
+            &mut warnings,
+        );
+        let ids: Vec<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["obj-18", "obj-18-child-0"]);
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.contains("nests itself"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn nested_children_stop_at_the_depth_cap() {
+        let chain: Vec<(String, serde_json::Value)> = (0..7)
+            .map(|i| (format!("c{i}.json"), serde_json::json!({"count": 1, "children": [{"name": format!("particles/c{}.json", i + 1)}]})))
+            .collect();
+        let mut files: Vec<(&str, serde_json::Value)> =
+            chain.iter().map(|(f, j)| (f.as_str(), j.clone())).collect();
+        files.push((
+            "ember.json",
+            serde_json::json!({"count": 1, "children": [{"name": "particles/c0.json"}]}),
+        ));
+        let (tmp, mut pkg) = child_fixture("depth", &files);
+        let mut warnings = Vec::new();
+        let layers = convert_system(
+            &tmp,
+            &mut pkg,
+            &particle_obj(serde_json::json!({})),
+            &mut warnings,
+        );
+        assert_eq!(layers.len(), 1 + MAX_CHILD_DEPTH);
+        assert_eq!(layers[2].id, "obj-18-child-0-child-0");
+        assert_eq!(layers[2].name, "Ember / c0 / c1");
+    }
+
+    #[test]
+    fn hidden_parent_hides_its_children_and_missing_child_keeps_parent() {
+        let (tmp, mut pkg) = child_fixture(
+            "hidden",
+            &[
+                (
+                    "ember.json",
+                    serde_json::json!({"count": 10, "children": [
+                {"name": "particles/missing.json"}, {"name": "particles/glow.json"}]}),
+                ),
+                ("glow.json", serde_json::json!({"count": 3})),
+            ],
+        );
+        let mut warnings = Vec::new();
+        let obj = particle_obj(serde_json::json!({"visible": false}));
+        let layers = convert_system(&tmp, &mut pkg, &obj, &mut warnings);
+        let ids: Vec<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["obj-18", "obj-18-child-1"]);
+        assert!(layers.iter().all(|l| !l.visible));
+        assert!(
+            warnings.iter().any(|w| w
+                == "Particle 'Ember / missing': file 'particles/missing.json' not found — skipped"),
+            "{warnings:?}"
+        );
     }
 }
 

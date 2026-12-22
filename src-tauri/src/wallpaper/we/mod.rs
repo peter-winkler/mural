@@ -1594,5 +1594,8 @@ mod conversion_note_tests {
             "Object 'Rays': unrecognized object type, skipped"
         ));
         assert!(!is_conversion_note("Camera shake roughness 0.29 is not modelled (measured only at 0); using a smooth shake"));
+        assert!(!is_conversion_note(
+            "Particle 'Ember': 2 event-driven child system(s) not converted"
+        ));
     }
 }
