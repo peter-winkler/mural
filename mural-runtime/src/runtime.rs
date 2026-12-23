@@ -1088,6 +1088,11 @@ fn setup_webview(webview: &WebView, _monitor_index: u32, entry_url: &str) {
         true
     });
 
+    // A right click must not open WebKit's browser menu (Back, Reload, ...) over
+    // the desktop. This stops only the native menu: the page still receives its
+    // mouse and `contextmenu` events, so a wallpaper can draw a menu of its own.
+    webview.connect_context_menu(|_, _, _, _| true); // handled: show nothing
+
     let entry = entry_url.to_string();
     webview.connect_decide_policy(move |_, decision, decision_type| {
         use webkit2gtk::{
