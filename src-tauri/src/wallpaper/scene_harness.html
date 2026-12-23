@@ -1295,7 +1295,10 @@
       // A point on the 3D shell, then scaled by `directions` without
       // renormalising: "1 0 0" spreads rain across a centre-heavy band, not
       // two clumps at +-distancemax (1313812430).
-      var gx = _weGauss(), gy = _weGauss(), gz = _weGauss();
+      // A round emitter without a z direction is a flat ring: 3644584286's
+      // vortex sparks sit on a clean circle at distancemin = distancemax.
+      var flat = !e.dirs[2] && e.dirs[0] === e.dirs[1];
+      var gx = _weGauss(), gy = _weGauss(), gz = flat ? 0 : _weGauss();
       var gn = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
       x = r * gx / gn * e.dirs[0]; y = r * gy / gn * e.dirs[1]; z = r * gz / gn * e.dirs[2];
       if (e.sign[0]) x = Math.abs(x) * e.sign[0];
@@ -1544,7 +1547,7 @@
             // field swept spark clouds across whole scenes. A twentieth of
             // it matched the WE references (1180799783, 2817688134, 2819207416).
             if (cn > 1e-9) {
-              f = op.speed * 0.05 * dt / cn;
+              f = op.speed * ov.speed * 0.05 * dt / cn;
               this.vx[i] += cx * f; this.vy[i] += cy * f; this.vz[i] += cz * f;
             }
             break;
@@ -1563,6 +1566,7 @@
             var spd = dist < op.di ? op.si : dist > op.dout ? op.so
               : op.si + (op.so - op.si) * (dist - op.di) / (op.dout - op.di + 0.1);
             var sgn = (op.name === "vortex" ? -1 : 1) * (op.ax[2] >= 0 ? 1 : -1);
+            spd *= ov.speed;
             this.vx[i] += sgn * -dy / dist * spd * dt; this.vy[i] += sgn * dx / dist * spd * dt;
             break;
           case "controlpointattract":
@@ -1573,7 +1577,7 @@
             dx = ac[0] + op.org[0] - this.px[i]; dy = ac[1] + op.org[1] - this.py[i]; dz = ac[2] + op.org[2] - this.pz[i];
             dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (dist >= _weNum(o.threshold, 512) || dist < 1e-9) break;
-            f = _weNum(o.scale, 512) * (op.name === "controlpointforce" ? -1 : 1) * dt / dist;
+            f = _weNum(o.scale, 512) * ov.speed * (op.name === "controlpointforce" ? -1 : 1) * dt / dist;
             this.vx[i] += dx * f; this.vy[i] += dy * f; this.vz[i] += dz * f;
             break;
         }

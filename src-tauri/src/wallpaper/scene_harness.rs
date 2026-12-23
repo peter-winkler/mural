@@ -1050,6 +1050,12 @@ mod tests {
         let html = generate_scene_harness(&empty_scene(), std::path::Path::new(".")).unwrap();
         assert!(html.contains("rate: _weNum(e.rate, 5) * this.ov.count,"));
         assert!(html.contains("this._step(Math.min(dt, 0.1) * this.ov.rate);"));
+        // Override speed scales the forces too, not only the first velocity.
+        assert!(html.contains("spd *= ov.speed;"));
+        assert!(html.contains("_weNum(o.scale, 512) * ov.speed"));
+        assert!(html.contains("op.speed * ov.speed * 0.05"));
+        // A round sphere emitter without a z direction is a flat ring.
+        assert!(html.contains("gz = flat ? 0 : _weGauss();"));
     }
 
     #[test]
